@@ -25,8 +25,14 @@ const SHELL_MAX_MS: u64 = 1_200_000;
 const SHELL_SLACK: Duration = Duration::from_secs(15);
 /// How long every other tool may take, round trip included.
 const QUICK_WAIT: Duration = Duration::from_secs(60);
-/// Most bytes of arguments one request frame carries.
-pub const MAX_ARGUMENT_BYTES: usize = 1024 * 1024;
+/// Most bytes of JSON one frame carries. NIP-44 holds 65535 bytes of plaintext;
+/// frames stay under this so the envelope always fits.
+pub const MAX_FRAME_BYTES: usize = 60_000;
+/// What the agent is told when a file is too big for one frame.
+pub const READ_FILE_TOO_LARGE: &str =
+    "File is larger than 60 KB; read it in parts (offset and limit).";
+/// What the agent is told when an image is too big for one frame.
+pub const VIEW_IMAGE_TOO_LARGE: &str = "Image is larger than 60 KB.";
 
 /// Who the proxy works for and where it keeps its files.
 pub struct ProxyConfig {
@@ -126,8 +132,11 @@ impl<T: Transport> Proxy<T> {
             .remove("need")
             .and_then(|value| value.as_str().and_then(clean_need));
         let arguments = Value::Object(std::mem::take(arguments));
-        if arguments.to_string().len() > MAX_ARGUMENT_BYTES {
-            return text_error("too_large", "the arguments are too big for one call.");
+        if arguments.to_string().len() > MAX_FRAME_BYTES {
+            return text_error(
+                "too_large",
+                "The arguments are larger than 60 KB; send less in one call.",
+            );
         }
         let wait = wait_override
             .unwrap_or_else(|| Self::wait_for(tool, arguments.as_object().unwrap_or(&Map::new())));
@@ -160,6 +169,18 @@ impl<T: Transport> Proxy<T> {
             Err(_) => Err(TransportError::Timeout),
         };
         match answer {
+            Ok(ResponsePayload::Ok { result, .. })
+                if result.to_string().len() > MAX_FRAME_BYTES =>
+            {
+                text_error(
+                    "too_large",
+                    match tool {
+                        "read_file" => READ_FILE_TOO_LARGE,
+                        "view_image" => VIEW_IMAGE_TOO_LARGE,
+                        _ => "The result is larger than 60 KB; ask for less.",
+                    },
+                )
+            }
             Ok(ResponsePayload::Ok { result, .. }) => {
                 serde_json::from_value::<CallToolResult>(result).unwrap_or_else(|_| {
                     text_error(
@@ -184,14 +205,19 @@ impl<T: Transport> Proxy<T> {
                     ),
                     MacError::TooLarge => (
                         "too_large",
-                        "the result was too big for one call. Ask for less, for example a smaller range of lines.",
+                        match tool {
+                            "read_file" => READ_FILE_TOO_LARGE,
+                            "view_image" => VIEW_IMAGE_TOO_LARGE,
+                            _ => "The result is larger than 60 KB; ask for less.",
+                        },
                     ),
                     MacError::Failed => ("failed", "the call failed on the Mac."),
                 };
+                // The Mac's own words for a refusal win; ours are the fallback.
                 let words = if message.trim().is_empty() {
                     words.to_owned()
                 } else {
-                    format!("{words} ({})", message.trim())
+                    message.trim().to_owned()
                 };
                 text_error(code, &words)
             }
@@ -325,6 +351,10 @@ mod tests {
             calls,
             seen,
         }
+    }
+
+    fn rig_for_calls() -> Rig {
+        rig(Behaviour::Answer(ok_payload()))
     }
 
     fn start_turn(rig: &Rig, author: &PublicKey) {
@@ -492,6 +522,60 @@ mod tests {
                 first_text(&result)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn too_large_uses_the_contract_words_per_tool() {
+        for (tool, call_args, words) in [
+            (
+                "read_file",
+                serde_json::json!({"path": "~/big.txt"}),
+                "File is larger than 60 KB; read it in parts (offset and limit).",
+            ),
+            (
+                "view_image",
+                serde_json::json!({"source": "~/big.png"}),
+                "Image is larger than 60 KB.",
+            ),
+        ] {
+            let rig = rig(Behaviour::Answer(ResponsePayload::Err {
+                v: 1,
+                ok: false,
+                error: MacError::TooLarge,
+                message: String::new(),
+            }));
+            start_turn(&rig, &rig.owner.public_key());
+            let result = rig.proxy.call(tool, args(call_args)).await;
+            assert_eq!(first_text(&result), format!("too_large: {words}"));
+        }
+        // A frame bigger than the cap is refused here, whatever the Mac said.
+        let huge = ResponsePayload::Ok {
+            v: 1,
+            ok: true,
+            result: serde_json::json!({"content":[{"type":"text","text":"x".repeat(MAX_FRAME_BYTES)}]}),
+        };
+        let rig = rig(Behaviour::Answer(huge));
+        start_turn(&rig, &rig.owner.public_key());
+        let result = rig
+            .proxy
+            .call("read_file", args(serde_json::json!({"path": "~/big.txt"})))
+            .await;
+        assert_eq!(
+            first_text(&result),
+            "too_large: File is larger than 60 KB; read it in parts (offset and limit)."
+        );
+        // And an oversized request never leaves the machine.
+        let rig = rig_for_calls();
+        start_turn(&rig, &rig.owner.public_key());
+        let result = rig
+            .proxy
+            .call(
+                "shell",
+                args(serde_json::json!({"command": "x".repeat(MAX_FRAME_BYTES + 1)})),
+            )
+            .await;
+        assert!(first_text(&result).starts_with("too_large"));
+        assert_eq!(rig.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

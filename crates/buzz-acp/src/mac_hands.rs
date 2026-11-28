@@ -42,6 +42,16 @@ pub(crate) const MAC_SERVER_COMMAND: &str = "colony-mac-mcp";
 pub(crate) const NEEDS_MAC_NOTICE: &str = "needsMac";
 /// Value of the notice tag once the task is finished.
 pub(crate) const NEEDS_MAC_DONE_NOTICE: &str = "needsMacDone";
+/// Value of the notice tag once the owner cancelled the task.
+pub(crate) const NEEDS_MAC_CANCELLED_NOTICE: &str = "needsMacCancelled";
+/// Tag of the owner message that cancels a waiting task, and its value.
+pub(crate) const ACTION_TAG_NAME: &str = "colony_action";
+pub(crate) const CANCEL_ACTION: &str = "cancelMacWait";
+/// Body of the card once cancelled.
+pub(crate) const CANCELLED_LINE: &str = "Cancelled";
+/// The new message that tells the owner a waiting task is finished, when the
+/// agent said nothing of its own.
+pub(crate) const DONE_FALLBACK: &str = "Finished.";
 /// Tag naming the relay row behind a card.
 pub(crate) const WAIT_TAG_NAME: &str = "mac_wait";
 /// Prompt tag of a request fed back to the agent when the Mac returns.
@@ -272,13 +282,22 @@ pub(crate) trait MacRelay {
         content: &str,
         wait_id: &str,
     ) -> Result<String, String>;
-    /// Edits the card into its Done form.
-    async fn edit_card_done(
+    /// Edits the card: `notice` is the new `colony_notice` value
+    /// (`needsMacDone` or `needsMacCancelled`).
+    async fn edit_card(
         &self,
         channel_id: Uuid,
         notice_event: &str,
         content: &str,
         wait_id: &str,
+        notice: &str,
+    ) -> Result<(), String>;
+    /// Posts a plain message into the request's thread (the one that notifies).
+    async fn post_message(
+        &self,
+        channel_id: Uuid,
+        thread: &ThreadTags,
+        content: &str,
     ) -> Result<(), String>;
     /// The original request, by event id.
     async fn fetch_event(&self, event_id: &str) -> Result<Option<Event>, String>;
@@ -430,17 +449,50 @@ impl MacRelay for RestRelay<'_> {
         Ok(id)
     }
 
-    async fn edit_card_done(
+    async fn edit_card(
         &self,
         channel_id: Uuid,
         notice_event: &str,
         content: &str,
         wait_id: &str,
+        notice: &str,
     ) -> Result<(), String> {
-        let event = build_done_edit(&self.rest.keys, channel_id, notice_event, content, wait_id)?;
+        let event = build_card_edit(
+            &self.rest.keys,
+            channel_id,
+            notice_event,
+            content,
+            wait_id,
+            notice,
+        )?;
         tokio::time::timeout(CALL_TIMEOUT, self.rest.submit_event(&event))
             .await
             .map_err(|_| "card edit timed out".to_owned())?
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    async fn post_message(
+        &self,
+        channel_id: Uuid,
+        thread: &ThreadTags,
+        content: &str,
+    ) -> Result<(), String> {
+        let event = buzz_sdk::build_message(
+            channel_id,
+            content,
+            thread_ref(thread).as_ref(),
+            &[],
+            false,
+            &[],
+            &[],
+        )
+        .map_err(|e| format!("build failed: {e}"))?
+        .sign_with_keys(&self.rest.keys)
+        .map_err(|e| format!("sign failed: {e}"))?;
+        tokio::time::timeout(CALL_TIMEOUT, self.rest.submit_event(&event))
+            .await
+            .map_err(|_| "message post timed out".to_owned())?
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -539,6 +591,49 @@ pub(crate) fn parse_wait_rows(answer: &serde_json::Value) -> Vec<WaitRow> {
         .collect()
 }
 
+// ── cancel ──────────────────────────────────────────────────────────────────
+
+/// An owner message that cancels a waiting task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CancelRequest {
+    pub(crate) wait_id: String,
+    /// The card, from the message's reply tag.
+    pub(crate) notice_event: Option<String>,
+}
+
+/// Reads a Cancel press: a chat message written by the owner, tagged
+/// `["colony_action","cancelMacWait"]` and `["mac_wait", id]`. Anyone else's
+/// message with those tags is an ordinary message, never a cancel.
+pub(crate) fn parse_cancel(event: &Event, owner: &PublicKey) -> Option<CancelRequest> {
+    if event.pubkey != *owner {
+        return None;
+    }
+    let value = |name: &str| {
+        event.tags.iter().find_map(|tag| {
+            let parts = tag.as_slice();
+            (parts.first().map(String::as_str) == Some(name))
+                .then(|| parts.get(1).cloned())
+                .flatten()
+        })
+    };
+    if value(ACTION_TAG_NAME).as_deref() != Some(CANCEL_ACTION) {
+        return None;
+    }
+    let wait_id = value(WAIT_TAG_NAME).filter(|id| !id.is_empty() && id.len() <= 64)?;
+    let notice_event = event.tags.iter().find_map(|tag| {
+        let parts = tag.as_slice();
+        (parts.first().map(String::as_str) == Some("e")
+            && parts.get(3).map(String::as_str) == Some("reply"))
+        .then(|| parts.get(1).cloned())
+        .flatten()
+        .filter(|id| EventId::from_hex(id).is_ok())
+    });
+    Some(CancelRequest {
+        wait_id,
+        notice_event,
+    })
+}
+
 // ── cards ───────────────────────────────────────────────────────────────────
 
 /// Body of the "Needs your Mac" card: what is needed, then the promise.
@@ -574,6 +669,21 @@ fn tag(parts: [&str; 2]) -> Result<nostr::Tag, String> {
     nostr::Tag::parse(parts).map_err(|e| format!("tag failed: {e}"))
 }
 
+/// The thread a reply into `thread` carries, when there is one.
+fn thread_ref(thread: &ThreadTags) -> Option<buzz_sdk::ThreadRef> {
+    let root = thread.root_event_id.as_deref()?;
+    let root_id = EventId::from_hex(root).ok()?;
+    let parent_id = thread
+        .parent_event_id
+        .as_deref()
+        .and_then(|p| EventId::from_hex(p).ok())
+        .unwrap_or(root_id);
+    Some(buzz_sdk::ThreadRef {
+        root_event_id: root_id,
+        parent_event_id: parent_id,
+    })
+}
+
 /// The signed card message, threaded under the request.
 pub(crate) fn build_card(
     keys: &Keys,
@@ -582,22 +692,10 @@ pub(crate) fn build_card(
     content: &str,
     wait_id: &str,
 ) -> Result<Event, String> {
-    let thread_ref = thread.root_event_id.as_deref().and_then(|root| {
-        let root_id = EventId::from_hex(root).ok()?;
-        let parent_id = thread
-            .parent_event_id
-            .as_deref()
-            .and_then(|p| EventId::from_hex(p).ok())
-            .unwrap_or(root_id);
-        Some(buzz_sdk::ThreadRef {
-            root_event_id: root_id,
-            parent_event_id: parent_id,
-        })
-    });
     buzz_sdk::build_message(
         channel_id,
         content,
-        thread_ref.as_ref(),
+        thread_ref(thread).as_ref(),
         &[],
         false,
         &[],
@@ -612,22 +710,20 @@ pub(crate) fn build_card(
     .map_err(|e| format!("sign failed: {e}"))
 }
 
-/// The signed edit that turns the card into its Done form.
-pub(crate) fn build_done_edit(
+/// The signed edit that turns the card into its Done or Cancelled form.
+pub(crate) fn build_card_edit(
     keys: &Keys,
     channel_id: Uuid,
     notice_event: &str,
     content: &str,
     wait_id: &str,
+    notice: &str,
 ) -> Result<Event, String> {
     let target = EventId::from_hex(notice_event).map_err(|e| format!("card id invalid: {e}"))?;
     buzz_sdk::build_edit(channel_id, target, content)
         .map_err(|e| format!("build failed: {e}"))?
         .tags([
-            tag([
-                crate::provider_failure::NOTICE_TAG_NAME,
-                NEEDS_MAC_DONE_NOTICE,
-            ])?,
+            tag([crate::provider_failure::NOTICE_TAG_NAME, notice])?,
             tag([WAIT_TAG_NAME, wait_id])?,
         ])
         .sign_with_keys(keys)
@@ -673,6 +769,26 @@ pub(crate) enum PendingOp {
         channel_id: Uuid,
         notice_event: String,
         content: String,
+        thread_root: Option<String>,
+        thread_parent: Option<String>,
+        result: String,
+    },
+    /// The finished task's result is not posted yet (the message that notifies).
+    #[serde(rename_all = "camelCase")]
+    PostResult {
+        id: String,
+        channel_id: Uuid,
+        thread_root: Option<String>,
+        thread_parent: Option<String>,
+        result: String,
+        notice_event: Option<String>,
+    },
+    /// The owner cancelled: the card still says "Needs your Mac".
+    #[serde(rename_all = "camelCase")]
+    CancelCard {
+        id: String,
+        channel_id: Uuid,
+        notice_event: String,
     },
 }
 
@@ -840,16 +956,30 @@ impl MacHands {
                 }
             },
         };
+        let words = agent_words.trim();
+        let result: String = if words.is_empty() {
+            DONE_FALLBACK.to_owned()
+        } else {
+            words.chars().take(DONE_TEXT_MAX_CHARS).collect()
+        };
+        let thread_root = info.thread.root_event_id.clone();
+        let thread_parent = info.thread.parent_event_id.clone();
         let op = match notice {
             Some(notice_event) => PendingOp::FinishCard {
                 id: wait.id.clone(),
                 channel_id: info.channel_id,
                 notice_event,
                 content,
+                thread_root,
+                thread_parent,
+                result,
             },
-            None => PendingOp::Update {
+            None => PendingOp::PostResult {
                 id: wait.id.clone(),
-                state: "done".into(),
+                channel_id: info.channel_id,
+                thread_root,
+                thread_parent,
+                result,
                 notice_event: None,
             },
         };
@@ -998,15 +1128,27 @@ impl MacHands {
                     channel_id,
                     notice_event,
                     content,
+                    thread_root,
+                    thread_parent,
+                    result,
                 } => {
                     let edited = relay
-                        .edit_card_done(channel_id, &notice_event, &content, &id)
+                        .edit_card(
+                            channel_id,
+                            &notice_event,
+                            &content,
+                            &id,
+                            NEEDS_MAC_DONE_NOTICE,
+                        )
                         .await;
                     match edited {
                         Ok(()) => {
-                            op = PendingOp::Update {
+                            op = PendingOp::PostResult {
                                 id,
-                                state: "done".into(),
+                                channel_id,
+                                thread_root,
+                                thread_parent,
+                                result,
                                 notice_event: Some(notice_event),
                             };
                         }
@@ -1016,8 +1158,99 @@ impl MacHands {
                         }
                     }
                 }
+                PendingOp::PostResult {
+                    id,
+                    channel_id,
+                    thread_root,
+                    thread_parent,
+                    result,
+                    notice_event,
+                } => {
+                    let thread = ThreadTags {
+                        root_event_id: thread_root,
+                        parent_event_id: thread_parent,
+                        mentioned_pubkeys: vec![],
+                    };
+                    let posted = relay.post_message(channel_id, &thread, &result).await;
+                    match posted {
+                        Ok(()) => {
+                            op = PendingOp::Update {
+                                id,
+                                state: "done".into(),
+                                notice_event,
+                            };
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not post the result of a task that waited for the Mac; keeping it for retry");
+                            return Some(op);
+                        }
+                    }
+                }
+                PendingOp::CancelCard {
+                    id,
+                    channel_id,
+                    notice_event,
+                } => {
+                    let edited = relay
+                        .edit_card(
+                            channel_id,
+                            &notice_event,
+                            CANCELLED_LINE,
+                            &id,
+                            NEEDS_MAC_CANCELLED_NOTICE,
+                        )
+                        .await;
+                    match edited {
+                        Ok(()) => {
+                            op = PendingOp::Update {
+                                id,
+                                state: "cancelled".into(),
+                                notice_event: Some(notice_event),
+                            };
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not turn the card to Cancelled; keeping it for retry");
+                            return Some(op);
+                        }
+                    }
+                }
             }
         }
+    }
+
+    /// The owner pressed Cancel: close the row, turn the card to Cancelled, post
+    /// nothing else. The task is forgotten here too, so a turn that is still
+    /// running for it cannot turn the card back to Done.
+    pub(crate) async fn cancel_wait<R: MacRelay>(
+        &self,
+        relay: &R,
+        channel_id: Uuid,
+        request: &CancelRequest,
+    ) {
+        self.active().retain(|_, wait| wait.id != request.wait_id);
+        let notice = match request.notice_event.clone() {
+            Some(notice) => Some(notice),
+            None => match relay.find_card(channel_id, &request.wait_id).await {
+                Ok(found) => found,
+                Err(error) => {
+                    tracing::warn!(%error, wait = %request.wait_id, "could not look up the card to cancel");
+                    None
+                }
+            },
+        };
+        let op = match notice {
+            Some(notice_event) => PendingOp::CancelCard {
+                id: request.wait_id.clone(),
+                channel_id,
+                notice_event,
+            },
+            None => PendingOp::Update {
+                id: request.wait_id.clone(),
+                state: "cancelled".into(),
+                notice_event: None,
+            },
+        };
+        self.run_and_keep(relay, op).await;
     }
 
     /// Boot: the waiting rows, as requests to feed back to the agent. A row
@@ -1363,18 +1596,31 @@ mod tests {
                 .push(format!("card {wait_id} {}", content.replace('\n', " | ")));
             Ok("c0".repeat(32))
         }
-        async fn edit_card_done(
+        async fn edit_card(
             &self,
             _channel_id: Uuid,
             notice_event: &str,
             content: &str,
             wait_id: &str,
+            notice: &str,
         ) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!(
-                "edit {wait_id} notice={} {}",
+                "edit {wait_id} {notice} notice={} {}",
                 &notice_event[..4],
                 content.replace('\n', " | ")
             ));
+            Ok(())
+        }
+        async fn post_message(
+            &self,
+            _channel_id: Uuid,
+            _thread: &ThreadTags,
+            content: &str,
+        ) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("message {content}"));
             Ok(())
         }
         async fn find_card(
@@ -1601,7 +1847,10 @@ mod tests {
 
         let calls = relay.calls();
         let edit = calls.iter().find(|c| c.starts_with("edit")).expect("edit");
-        assert!(edit.starts_with("edit wait-1 notice=c0c0"), "{edit}");
+        assert!(
+            edit.starts_with("edit wait-1 needsMacDone notice=c0c0"),
+            "{edit}"
+        );
         assert!(
             edit.contains("Your Mac came back at 14:05 UTC. | Downloads has 3 files"),
             "{edit}"
@@ -1639,7 +1888,10 @@ mod tests {
         let calls = relay.calls();
         assert!(calls.iter().any(|c| c == "find-card wait-5"), "{calls:?}");
         let edit = calls.iter().find(|c| c.starts_with("edit")).expect("edit");
-        assert!(edit.starts_with("edit wait-5 notice=d1d1"), "{edit}");
+        assert!(
+            edit.starts_with("edit wait-5 needsMacDone notice=d1d1"),
+            "{edit}"
+        );
         assert!(
             calls
                 .iter()
@@ -1699,6 +1951,112 @@ mod tests {
             !rig.dir.path().join(PENDING_FILE).exists(),
             "the write must not be kept forever"
         );
+    }
+
+    #[tokio::test]
+    async fn done_also_posts_the_result_as_a_new_message() {
+        let rig = rig();
+        let relay = Fake::default();
+        let ask = event_by(&rig.owner, "what is in my Downloads?", vec![]);
+        let first = info(&rig, &ask, "@mention");
+        offline(&rig, &first.turn_event, None);
+        rig.hands.after_turn(&relay, &first, "", 100).await;
+        let resumed = info(&rig, &ask, MAC_BACK_TAG);
+        rig.hands
+            .after_turn(&relay, &resumed, "Downloads has 3 files.", 200)
+            .await;
+        let calls = relay.calls();
+        let edit = calls.iter().position(|c| c.starts_with("edit")).unwrap();
+        let message = calls
+            .iter()
+            .position(|c| c == "message Downloads has 3 files.")
+            .expect("a new message notifies");
+        let done = calls
+            .iter()
+            .position(|c| c.starts_with("update wait-1 done"))
+            .unwrap();
+        assert!(edit < message && message < done, "{calls:?}");
+
+        // Nothing to say still notifies.
+        let relay = Fake::default();
+        let rig2 = self::rig();
+        let ask2 = event_by(&rig2.owner, "ask", vec![]);
+        let first = info(&rig2, &ask2, "@mention");
+        offline(&rig2, &first.turn_event, None);
+        rig2.hands.after_turn(&relay, &first, "", 100).await;
+        let resumed = info(&rig2, &ask2, MAC_BACK_TAG);
+        rig2.hands.after_turn(&relay, &resumed, "  ", 200).await;
+        assert!(relay.calls().iter().any(|c| c == "message Finished."));
+    }
+
+    #[tokio::test]
+    async fn cancel_edits_the_notice_and_cancels_the_row_and_nothing_else() {
+        let rig = rig();
+        let relay = Fake::default();
+        let ask = event_by(&rig.owner, "what is in my Downloads?", vec![]);
+        let first = info(&rig, &ask, "@mention");
+        offline(&rig, &first.turn_event, None);
+        rig.hands.after_turn(&relay, &first, "", 100).await;
+        let card = "c0".repeat(32);
+        let cancel = event_by(
+            &rig.owner,
+            "Cancel this, please.",
+            vec![
+                nostr::Tag::parse(["e", &card, "", "reply"]).unwrap(),
+                nostr::Tag::parse(["colony_action", "cancelMacWait"]).unwrap(),
+                nostr::Tag::parse(["mac_wait", "wait-1"]).unwrap(),
+            ],
+        );
+        let request = parse_cancel(&cancel, &rig.owner.public_key()).expect("a cancel");
+        assert_eq!(request.wait_id, "wait-1");
+        assert_eq!(request.notice_event.as_deref(), Some(card.as_str()));
+        rig.hands.cancel_wait(&relay, rig.channel, &request).await;
+
+        let calls = relay.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c == "edit wait-1 needsMacCancelled notice=c0c0 Cancelled"),
+            "{calls:?}"
+        );
+        assert_eq!(relay.count("update wait-1 cancelled"), 1, "{calls:?}");
+        assert_eq!(relay.count("message"), 0, "posts nothing else");
+        // A resumed turn that was already running cannot turn the card to Done.
+        let resumed = info(&rig, &ask, MAC_BACK_TAG);
+        rig.hands.after_turn(&relay, &resumed, "late", 300).await;
+        assert_eq!(relay.count("edit"), 1, "{:?}", relay.calls());
+        assert_eq!(relay.count("message"), 0);
+    }
+
+    #[test]
+    fn only_the_owner_can_cancel() {
+        let owner = Keys::generate();
+        let stranger = Keys::generate();
+        let tags = || {
+            vec![
+                nostr::Tag::parse(["colony_action", "cancelMacWait"]).unwrap(),
+                nostr::Tag::parse(["mac_wait", "wait-1"]).unwrap(),
+            ]
+        };
+        let mine = event_by(&owner, "Cancel this, please.", tags());
+        let theirs = event_by(&stranger, "Cancel this, please.", tags());
+        assert!(parse_cancel(&mine, &owner.public_key()).is_some());
+        assert!(parse_cancel(&theirs, &owner.public_key()).is_none());
+        let other_action = event_by(
+            &owner,
+            "x",
+            vec![
+                nostr::Tag::parse(["colony_action", "somethingElse"]).unwrap(),
+                nostr::Tag::parse(["mac_wait", "wait-1"]).unwrap(),
+            ],
+        );
+        assert!(parse_cancel(&other_action, &owner.public_key()).is_none());
+        let no_id = event_by(
+            &owner,
+            "x",
+            vec![nostr::Tag::parse(["colony_action", "cancelMacWait"]).unwrap()],
+        );
+        assert!(parse_cancel(&no_id, &owner.public_key()).is_none());
     }
 
     #[tokio::test]
@@ -1770,7 +2128,15 @@ mod tests {
         assert!(rows.contains(&vec!["mac_wait".into(), "wait-1".into()]));
         assert!(rows.iter().any(|r| r[0] == "e" && r[1] == root), "threaded");
 
-        let edit = build_done_edit(&keys, channel, &card.id.to_hex(), "done", "wait-1").unwrap();
+        let edit = build_card_edit(
+            &keys,
+            channel,
+            &card.id.to_hex(),
+            "done",
+            "wait-1",
+            "needsMacDone",
+        )
+        .unwrap();
         assert_eq!(edit.kind.as_u16(), 40003);
         let rows: Vec<Vec<String>> = edit.tags.iter().map(|t| t.as_slice().to_vec()).collect();
         assert!(rows.contains(&vec!["colony_notice".into(), "needsMacDone".into()]));

@@ -3722,6 +3722,30 @@ async fn tokio_main() -> Result<()> {
                                 continue;
                             }
 
+                            // The owner pressed Cancel on a "Needs your Mac" card: it is
+                            // an ordinary message with an action tag. Close the wait,
+                            // turn the card to Cancelled, never show it to the agent.
+                            if let Some(hands) = mac_hands::current() {
+                                if let Some(request) =
+                                    mac_hands::parse_cancel(&buzz_event.event, &hands.owner)
+                                {
+                                    let relay = mac_hands::RestRelay {
+                                        rest: &ctx.rest_client,
+                                    };
+                                    hands
+                                        .cancel_wait(&relay, buzz_event.channel_id, &request)
+                                        .await;
+                                    if let Some(ledger) = handled_wakes.as_mut() {
+                                        ledger.settle_answered(
+                                            &event_id_hex,
+                                            queue.pending_events(),
+                                            wake_ledger::unix_now(),
+                                        );
+                                    }
+                                    continue;
+                                }
+                            }
+
                             // Check: kind:9, content "!shutdown", from owner, mentions THIS agent.
                             let is_shutdown = is_owner_control_command(
                                 &buzz_event.event,
