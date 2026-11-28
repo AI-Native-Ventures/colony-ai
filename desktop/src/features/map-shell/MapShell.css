@@ -409,6 +409,14 @@
   overscroll-behavior: contain;
 }
 
+/* The team sits above the customers, with a rule between the two. */
+.map-shell-chats-divider {
+  height: 1px;
+  margin: 8px 8px 10px;
+  border: 0;
+  background: hsl(var(--colony-border));
+}
+
 .map-shell-group-heading {
   margin: 8px 0 6px 8px;
   color: hsl(var(--colony-muted));
