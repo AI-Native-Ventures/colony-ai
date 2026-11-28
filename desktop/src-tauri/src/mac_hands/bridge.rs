@@ -315,15 +315,7 @@ impl Bridge {
             return Outcome::Answered(Err(FrameError::RefusedNotOwner));
         }
         match self.authors.author_of(&tags.turn_event).await {
-            Ok(Some(author)) if author.eq_ignore_ascii_case(&owner_hex) => {}
-            Ok(_) => {
-                reply(
-                    FrameError::RefusedNotOwner,
-                    "Only your own messages can use your Mac.",
-                )
-                .await;
-                return Outcome::Answered(Err(FrameError::RefusedNotOwner));
-            }
+            Ok(_) => {}
             Err(error) => {
                 reply(
                     FrameError::Failed,
