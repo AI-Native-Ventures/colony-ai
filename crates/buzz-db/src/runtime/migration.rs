@@ -725,7 +725,7 @@ mod postgres_tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 72);
+        assert_eq!(migrations.len(), 73);
         assert_eq!(migrations[53].version, 54);
         assert_eq!(migrations[54].version, 55);
         assert_eq!(migrations[55].version, 56);
@@ -1477,6 +1477,12 @@ mod postgres_tests {
                 "{column}"
             );
         }
+        assert_eq!(migrations[72].version, 73);
+        let mac_waits = migrations[72].sql.as_str();
+        assert!(mac_waits.contains("CREATE TABLE cloud_mac_waits"));
+        assert!(mac_waits.contains("ADD COLUMN mac_hands_device_id"));
+        assert!(mac_waits.contains("SELECT attach_community_write_fence('cloud_mac_waits')"));
+        assert!(desired_schema.contains("CREATE TABLE cloud_mac_waits"));
     }
 
     #[test]

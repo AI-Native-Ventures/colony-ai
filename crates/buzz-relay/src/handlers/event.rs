@@ -694,6 +694,22 @@ pub async fn handle_event(event: Event, conn: Arc<ConnectionState>, state: Arc<A
         return;
     }
 
+    // Cloud brain, Mac hands: encrypted tool calls between a cloud agent and its
+    // owner's Mac, and the Mac's heartbeat. Ephemeral, never stored.
+    if crate::cloud_agents::mac_hands::is_mac_hands_kind(kind_u32) {
+        if !scopes.is_empty() && !scopes.contains(&buzz_auth::Scope::MessagesWrite) {
+            reject("scope");
+            conn.send(RelayMessage::ok(
+                &event_id_hex,
+                false,
+                "restricted: insufficient scope for mac hands frames",
+            ));
+            return;
+        }
+        crate::cloud_agents::mac_hands::handle_event(event, conn, state).await;
+        return;
+    }
+
     // Scope enforcement for ephemeral kinds: require MessagesWrite.
     // Persistent events skip this gate and rely on
     // ingest_event()'s per-kind scope allowlist instead, so a token with

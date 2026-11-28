@@ -46,6 +46,7 @@ import { normalizePubkey } from "@/shared/lib/pubkey";
 import { useChannelNavigation } from "@/shared/context/ChannelNavigationContext";
 import { parseImetaTags } from "@/shared/ui/markdown/parseImeta";
 import { useMessageEmoji } from "@/features/messages/lib/useMessageEmoji";
+import { MessageStepChips } from "./MessageStepChips";
 import { parseWaveMessageContent } from "@/features/messages/lib/waveMessage";
 import { resolveSnapshotSharedBy } from "@/features/messages/lib/snapshotSharedBy";
 import { resolveMentionProps } from "@/shared/lib/resolveMentionNames";
@@ -991,6 +992,10 @@ export const MessageRow = React.memo(
                   className={cn(bodyContainerClass, "c3c-body")}
                   data-testid="message-body"
                 >
+                  <MessageStepChips
+                    agentPubkey={message.isAgent ? message.pubkey : undefined}
+                    tags={message.tags}
+                  />
                   {messageBodyNode}
                 </div>
               </div>
@@ -1004,6 +1009,10 @@ export const MessageRow = React.memo(
                   className={cn(bodyContainerClass, "c3c-body")}
                   data-testid="message-body"
                 >
+                  <MessageStepChips
+                    agentPubkey={message.isAgent ? message.pubkey : undefined}
+                    tags={message.tags}
+                  />
                   {messageBodyNode}
                 </div>
               </div>

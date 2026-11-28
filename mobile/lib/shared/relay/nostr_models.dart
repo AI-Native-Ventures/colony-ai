@@ -120,6 +120,9 @@ abstract final class EventKind {
   static const agentPlacementHead = 30682;
   static const agentPlacementAction = 47071;
 
+  /// Owner-signed Notify me choice for one waiting Mac task (`d` = wait id).
+  static const macWaitPrefs = 30683;
+
   /// Company-record event kinds, outside the chat timeline until ask cards
   /// render in threads.
   static const companyRecordKinds = [

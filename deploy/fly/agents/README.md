@@ -10,7 +10,7 @@ step, and production stays locked until the owner unlocks it.
 ## What a machine gets
 
 - Image: `Dockerfile.colony-agent` (Sprig stages: `buzz-acp`, `buzz-agent`,
-  `buzz-dev-mcp`, `rg`, the `colony` CLI, git signing helpers, plus `jq`, and
+  `buzz-dev-mcp`, `colony-mac-mcp`, `rg`, the `colony` CLI, git signing helpers, plus `jq`, and
   OpenCode pinned to v1.19.6 with a checked SHA-256, used only for the free
   route below). No Claude Code, Codex or plan sign-ins, and no provider keys.
 - Config: only `COLONY_CLOUD_BOOT_URL` and a single-use `COLONY_CLOUD_BOOT_TOKEN`
@@ -129,6 +129,42 @@ ban unattended automated processes. All agent machines leave through Fly's
 shared egress, so OpenCode may rate-limit or block them. The free offer is
 time-limited. The `openrouterFree` fallback is what keeps agents answering when
 that happens.
+
+## Mac hands (cloud brain, Mac hands)
+
+A cloud agent can borrow its owner's Mac (shell and files) through the relay
+while the Mac is on (spec: `docs/superpowers/specs/2026-11-28-cloud-brain-mac-hands-design.md`).
+The image carries the agent's side:
+
+- `colony-mac-mcp` (a Sprig personality): a stdio MCP server named `mac`, so the
+  agent sees `mac__shell`, `mac__read_file`, `mac__str_replace` and
+  `mac__view_image` next to its own cloud tools. Each call becomes a NIP-44
+  encrypted ephemeral frame (kinds 24210 request, 24211 response) between the
+  agent key and the owner key. It is configured by the boot environment
+  (`COLONY_MAC_HANDS_DEVICE`, `COLONY_MAC_HANDS_NAME`); a machine without them
+  has no Mac tools.
+- Owner only, twice. `buzz-acp` attaches the `mac` server only to a session that
+  an owner turn creates, and writes `/data/run/turn.json` (`{turn_event, author}`)
+  before every turn; the proxy refuses any call whose `author` is not
+  `BUZZ_ACP_AGENT_OWNER`, sending nothing. The Mac refuses a frame whose turn was
+  not the owner's as well.
+- Mac off. A call that gets no answer ends as `mac_offline` (a shell call waits
+  for its own `timeout_ms` plus 15 s, so a Mac that sleeps mid-call cannot hang
+  the turn; a relay that refuses the request with `mac_offline` ends it at once).
+  The proxy leaves `/data/run/mac-offline.json`; after the turn the harness posts
+  one "Needs your Mac" card (`["colony_notice","needsMac"]`, `["mac_wait", id]`)
+  and records the wait with `POST /api/cloud-agents/{agent}/mac-waits`.
+- Mac back. The relay wakes the machine when the Mac's heartbeat returns while a
+  row is waiting. On boot the harness reads the waiting rows, feeds each original
+  request back as a new turn (prompt tag `mac_back`), and when that turn ends
+  edits the card to Done (`["colony_notice","needsMacDone"]`) and marks the row
+  `done`. A boot resumes one task at most three times (`/data/run/mac-resume.json`).
+- Relay writes that fail are kept in `/data/run/mac-wait-pending.json` and retried
+  at boot and after every turn (five tries, then given up and logged).
+
+The lending Mac is fixed for the life of a machine (it comes from the boot
+environment), so turning lending on takes effect at the next wake. Roll the image
+before turning lending on for an agent whose machine is running.
 
 ## Kill switch and cost guard
 

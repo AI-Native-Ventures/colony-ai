@@ -76,6 +76,56 @@ pub enum PlacementOp {
     RetryWake,
     /// Change the cloud model named in `cloud_model`.
     SetCloudModel,
+    /// Turn "Use this Mac when it's on" on (a Mac in `mac_hands`) or off (none).
+    /// Checks the generation but does not bump it, so lending never restarts
+    /// the cloud machine.
+    SetMacHands,
+}
+
+/// Longest device id in [`MacHands`], in characters.
+pub const MAX_MAC_DEVICE_ID_CHARS: usize = 64;
+/// Longest device name in [`MacHands`], in characters.
+pub const MAX_MAC_DEVICE_NAME_CHARS: usize = 80;
+
+/// The Mac an agent may borrow while it is on: the Mac's own device id and its
+/// computer name, as the owner's desktop reports them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MacHands {
+    /// Random id the desktop made once for this Mac, 1 to
+    /// [`MAX_MAC_DEVICE_ID_CHARS`] characters from `A-Za-z0-9-`.
+    pub device_id: String,
+    /// The Mac's computer name, 1 to [`MAX_MAC_DEVICE_NAME_CHARS`] characters.
+    pub device_name: String,
+}
+
+impl MacHands {
+    /// Checks the device id and name.
+    pub fn validate(&self) -> Result<(), PlacementError> {
+        if !is_valid_mac_device_id(&self.device_id) {
+            return Err(PlacementError::InvalidField("macHands.deviceId"));
+        }
+        let name_chars = self.device_name.chars().count();
+        if name_chars == 0
+            || name_chars > MAX_MAC_DEVICE_NAME_CHARS
+            || self.device_name.chars().any(char::is_control)
+        {
+            return Err(PlacementError::InvalidField("macHands.deviceName"));
+        }
+        Ok(())
+    }
+}
+
+/// Returns `true` when `id` is a usable Mac device id: 1 to
+/// [`MAX_MAC_DEVICE_ID_CHARS`] characters from `A-Za-z0-9-`.
+pub fn is_valid_mac_device_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_MAC_DEVICE_ID_CHARS
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Cloud machine state the interface shows. `None` on a head means `home` is `mac`.
@@ -116,12 +166,21 @@ pub struct PlacementAction {
     /// Model for [`PlacementOp::SetCloudModel`]; ignored otherwise.
     #[serde(default)]
     pub cloud_model: Option<String>,
+    /// The Mac to lend for [`PlacementOp::SetMacHands`]; `None` turns lending
+    /// off. Ignored by every other op.
+    #[serde(default)]
+    pub mac_hands: Option<MacHands>,
 }
 
 /// The relay-signed placement state of one agent, the content of a
 /// `KIND_AGENT_PLACEMENT_HEAD` event.
+///
+/// Unknown fields are accepted so a harness that is older than the relay still
+/// reads the head. `macHands` and `macOnline` are written only while they carry
+/// something, so a head that does not use them is byte-for-byte what an older
+/// reader expects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct PlacementHead {
     /// Wire schema version, [`PLACEMENT_SCHEMA_VERSION`].
     pub schema: u32,
@@ -144,6 +203,13 @@ pub struct PlacementHead {
     pub status: Option<PlacementStatus>,
     /// Time of the last change, in Unix seconds.
     pub updated_at: i64,
+    /// The Mac the agent may borrow while it is on; absent when lending is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_hands: Option<MacHands>,
+    /// `true` while that Mac's heartbeat is current. Changes only when the Mac
+    /// comes or goes (not on every heartbeat); absent while `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mac_online: bool,
 }
 
 /// The runnable part of a Mac agent record that a cloud machine boots from.
@@ -245,6 +311,11 @@ pub fn validate_placement_action(action: &PlacementAction) -> Result<(), Placeme
             None => return Err(PlacementError::MissingCloudModel),
             Some(model) => validate_cloud_model(model)?,
         },
+        PlacementOp::SetMacHands => {
+            if let Some(mac) = action.mac_hands.as_ref() {
+                mac.validate()?;
+            }
+        }
     }
     Ok(())
 }
@@ -357,6 +428,14 @@ mod tests {
             home: None,
             expected_generation: 3,
             cloud_model: None,
+            mac_hands: None,
+        }
+    }
+
+    fn mac() -> MacHands {
+        MacHands {
+            device_id: "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37".to_string(),
+            device_name: "Basheer's MacBook".to_string(),
         }
     }
 
@@ -492,6 +571,8 @@ mod tests {
             cloud_model: None,
             status: None,
             updated_at: 1,
+            mac_hands: None,
+            mac_online: false,
         };
         let value = serde_json::to_value(&head).expect("serialize");
         assert_eq!(value["status"], serde_json::Value::Null);
@@ -596,6 +677,108 @@ mod tests {
         assert_eq!(
             validate_config_snapshot(&s),
             Err(PlacementError::InvalidField("systemPrompt"))
+        );
+    }
+
+    #[test]
+    fn set_mac_hands_takes_a_mac_or_nothing() {
+        let mut a = action(PlacementOp::SetMacHands);
+        assert_eq!(validate_placement_action(&a), Ok(()), "null turns it off");
+        a.mac_hands = Some(mac());
+        assert_eq!(validate_placement_action(&a), Ok(()));
+        for (device_id, device_name, field) in [
+            ("", "Mac", "macHands.deviceId"),
+            ("has space", "Mac", "macHands.deviceId"),
+            ("a/b", "Mac", "macHands.deviceId"),
+            (&"a".repeat(65), "Mac", "macHands.deviceId"),
+            ("ok-id", "", "macHands.deviceName"),
+            ("ok-id", &"n".repeat(81), "macHands.deviceName"),
+            ("ok-id", "bad\nname", "macHands.deviceName"),
+        ] {
+            a.mac_hands = Some(MacHands {
+                device_id: device_id.to_string(),
+                device_name: device_name.to_string(),
+            });
+            assert_eq!(
+                validate_placement_action(&a),
+                Err(PlacementError::InvalidField(field)),
+                "{device_id:?} / {device_name:?}"
+            );
+        }
+        // The longest allowed values pass.
+        a.mac_hands = Some(MacHands {
+            device_id: "a".repeat(64),
+            device_name: "n".repeat(80),
+        });
+        assert_eq!(validate_placement_action(&a), Ok(()));
+    }
+
+    #[test]
+    fn set_mac_hands_parses_contract_json() {
+        let json = format!(
+            r#"{{"schema":1,"agent":"{AGENT}","op":"setMacHands","expectedGeneration":3,"macHands":{{"deviceId":"abc-123","deviceName":"Basheer's MacBook"}}}}"#
+        );
+        let parsed: PlacementAction = serde_json::from_str(&json).expect("contract json");
+        assert_eq!(parsed.op, PlacementOp::SetMacHands);
+        assert_eq!(
+            parsed.mac_hands,
+            Some(MacHands {
+                device_id: "abc-123".to_string(),
+                device_name: "Basheer's MacBook".to_string(),
+            })
+        );
+        let off = format!(
+            r#"{{"schema":1,"agent":"{AGENT}","op":"setMacHands","expectedGeneration":3,"macHands":null}}"#
+        );
+        let parsed: PlacementAction = serde_json::from_str(&off).expect("null json");
+        assert_eq!(parsed.mac_hands, None);
+        let extra = format!(
+            r#"{{"schema":1,"agent":"{AGENT}","op":"setMacHands","expectedGeneration":3,"macHands":{{"deviceId":"a","deviceName":"b","surprise":1}}}}"#
+        );
+        assert!(serde_json::from_str::<PlacementAction>(&extra).is_err());
+    }
+
+    #[test]
+    fn head_carries_mac_hands_only_while_it_has_something_to_say() {
+        let mut head = PlacementHead {
+            schema: 1,
+            agent: AGENT.to_string(),
+            owner: OWNER.to_string(),
+            home: Home::Cloud,
+            generation: 4,
+            cloud_ready: true,
+            config_version: 7,
+            cloud_model: None,
+            status: Some(PlacementStatus::Asleep),
+            updated_at: 1,
+            mac_hands: None,
+            mac_online: false,
+        };
+        let plain = serde_json::to_value(&head).expect("serialize");
+        assert!(plain.get("macHands").is_none() && plain.get("macOnline").is_none());
+        head.mac_hands = Some(mac());
+        head.mac_online = true;
+        let lent = serde_json::to_value(&head).expect("serialize");
+        assert_eq!(lent["macHands"]["deviceName"], "Basheer's MacBook");
+        assert_eq!(lent["macHands"]["deviceId"], mac().device_id);
+        assert_eq!(lent["macOnline"], true);
+        let back: PlacementHead = serde_json::from_value(lent).expect("parse back");
+        assert_eq!(back, head);
+    }
+
+    #[test]
+    fn an_older_head_without_the_new_fields_still_parses() {
+        let json = format!(
+            r#"{{"schema":1,"agent":"{AGENT}","owner":"{OWNER}","home":"cloud","generation":4,"cloudReady":true,"configVersion":7,"cloudModel":null,"status":"asleep","updatedAt":1}}"#
+        );
+        let head: PlacementHead = serde_json::from_str(&json).expect("old head");
+        assert_eq!((head.mac_hands, head.mac_online), (None, false));
+        let future = format!(
+            r#"{{"schema":1,"agent":"{AGENT}","owner":"{OWNER}","home":"cloud","generation":4,"cloudReady":true,"configVersion":7,"cloudModel":null,"status":"asleep","updatedAt":1,"somethingNew":true}}"#
+        );
+        assert!(
+            serde_json::from_str::<PlacementHead>(&future).is_ok(),
+            "a harness older than the relay must still read the head"
         );
     }
 

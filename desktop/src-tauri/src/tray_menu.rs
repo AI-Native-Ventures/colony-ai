@@ -31,6 +31,8 @@ const TRAY_ID: &str = "colony-tray";
 const OPEN_COLONY_ID: &str = "tray-open-colony";
 const NEW_CHANNEL_ID: &str = "tray-new-channel";
 const QUIT_ID: &str = "tray-quit";
+const MAC_HANDS_STOP_ID: &str = "tray-mac-hands-stop";
+const MAC_HANDS_DISABLE_ID: &str = "tray-mac-hands-disable";
 const OPEN_CHANNEL_PREFIX: &str = "tray-open-channel:";
 const OPEN_CHANNEL_ACTIVITY_SEPARATOR: char = '|';
 #[cfg(target_os = "macos")]
@@ -119,8 +121,19 @@ fn tray_colony_icon() -> Image<'static> {
     )
 }
 
+/// A cloud agent that is using this Mac right now (Mac hands).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MacHandsTray {
+    /// Agent pubkey, hex.
+    pub(crate) agent: String,
+    /// What the menu calls the agent.
+    pub(crate) agent_name: String,
+    /// One short phrase: what it is doing.
+    pub(crate) summary: String,
+}
+
 /// A running agent and its current channel.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayAgentActivity {
     activity_id: String,
@@ -144,6 +157,11 @@ struct TrayActionQueue {
 struct TrayMenuState<R: Runtime> {
     activity_items: Mutex<Vec<TrayActivityMenuItem<R>>>,
     action_queue: Mutex<TrayActionQueue>,
+    /// The activity lists the menu was last built from, so a change that is
+    /// not about activity (Mac hands) can rebuild the same menu.
+    last_activities: Mutex<(Vec<TrayAgentActivity>, Vec<TrayAgentActivity>)>,
+    /// The agent using this Mac now, when one is.
+    mac_hands: Mutex<Option<MacHandsTray>>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -243,6 +261,7 @@ fn build_menu<R: Runtime>(
     app: &AppHandle<R>,
     activities: &[TrayAgentActivity],
     recent_activities: &[TrayAgentActivity],
+    mac_hands: Option<&MacHandsTray>,
 ) -> tauri::Result<(Menu<R>, Vec<TrayActivityMenuItem<R>>)> {
     let menu = Menu::new(app)?;
     let mut activity_items =
@@ -263,6 +282,38 @@ fn build_menu<R: Runtime>(
         let recent = MenuItem::new(app, "Recent", false, None::<&str>)?;
         menu.append(&recent)?;
         append_activity_items(app, &menu, recent_activities, &mut activity_items)?;
+    }
+
+    // After every activity row on purpose: the macOS subtitle pass addresses
+    // those rows by index from the top, so nothing may be inserted above them.
+    if let Some(mac_hands) = mac_hands {
+        append_separator(app, &menu)?;
+        menu.append(&MenuItem::new(
+            app,
+            format!("{} is using this Mac", mac_hands.agent_name),
+            false,
+            None::<&str>,
+        )?)?;
+        menu.append(&MenuItem::new(
+            app,
+            &mac_hands.summary,
+            false,
+            None::<&str>,
+        )?)?;
+        menu.append(&MenuItem::with_id(
+            app,
+            MAC_HANDS_STOP_ID,
+            format!("Stop {}", mac_hands.agent_name),
+            true,
+            None::<&str>,
+        )?)?;
+        menu.append(&MenuItem::with_id(
+            app,
+            MAC_HANDS_DISABLE_ID,
+            format!("Don't let {} use this Mac", mac_hands.agent_name),
+            true,
+            None::<&str>,
+        )?)?;
     }
 
     append_separator(app, &menu)?;
@@ -392,6 +443,17 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
             show_main_window(app);
             queue_tray_action(app, TrayAction::NewChannel);
         }
+        MAC_HANDS_STOP_ID | MAC_HANDS_DISABLE_ID => {
+            let agent = app
+                .state::<TrayMenuState<R>>()
+                .mac_hands
+                .lock()
+                .ok()
+                .and_then(|current| current.as_ref().map(|item| item.agent.clone()));
+            if let Some(agent) = agent {
+                crate::mac_hands::stop_from_menu(app, agent);
+            }
+        }
         QUIT_ID => {
             if !crate::electron_host::emit_application_event(app, QUIT_APP, serde_json::Value::Null)
             {
@@ -424,13 +486,15 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let preview_recent_activities = preview_recent_activities();
     let activities = preview_activities.as_deref().unwrap_or(&[]);
     let recent_activities = preview_recent_activities.as_deref().unwrap_or(&[]);
-    let (menu, activity_items) = build_menu(app, activities, recent_activities)?;
+    let (menu, activity_items) = build_menu(app, activities, recent_activities, None)?;
     app.manage(TrayMenuState {
         activity_items: Mutex::new(activity_items),
         action_queue: Mutex::new(TrayActionQueue {
             community_generation: 0,
             pending_actions: Vec::new(),
         }),
+        last_activities: Mutex::new((activities.to_vec(), recent_activities.to_vec())),
+        mac_hands: Mutex::new(None),
     });
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -543,11 +607,20 @@ pub fn update_tray_agent_activity<R: Runtime>(
             .tray_by_id(TRAY_ID)
             .ok_or_else(|| "Colony tray icon is not available".to_string())?;
         apply_activity_presentation(&tray, activities, recent_activities)?;
+        if let Ok(mut last) = state.last_activities.lock() {
+            *last = (activities.to_vec(), recent_activities.to_vec());
+        }
         return Ok(());
     }
 
+    let mac_hands = state
+        .mac_hands
+        .lock()
+        .map_err(|_| "Colony tray menu state is unavailable".to_string())?
+        .clone();
     let (menu, next_activity_items) =
-        build_menu(&app, activities, recent_activities).map_err(|error| error.to_string())?;
+        build_menu(&app, activities, recent_activities, mac_hands.as_ref())
+            .map_err(|error| error.to_string())?;
     let tray = app
         .tray_by_id(TRAY_ID)
         .ok_or_else(|| "Colony tray icon is not available".to_string())?;
@@ -555,6 +628,59 @@ pub fn update_tray_agent_activity<R: Runtime>(
         .map_err(|error| error.to_string())?;
     apply_activity_presentation(&tray, activities, recent_activities)?;
     *activity_items = next_activity_items;
+    if let Ok(mut last) = state.last_activities.lock() {
+        *last = (activities.to_vec(), recent_activities.to_vec());
+    }
+    Ok(())
+}
+
+/// Shows "<agent> is using this Mac" with its Stop items in the menu bar.
+pub(crate) fn set_mac_hands_activity<R: Runtime>(
+    app: &AppHandle<R>,
+    activity: MacHandsTray,
+) -> Result<(), String> {
+    replace_mac_hands(app, Some(activity))
+}
+
+/// Takes the Mac hands section out of the menu bar menu.
+pub(crate) fn clear_mac_hands_activity<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(error) = replace_mac_hands(app, None) {
+        eprintln!("buzz-desktop: failed to clear the Mac hands menu items: {error}");
+    }
+}
+
+fn replace_mac_hands<R: Runtime>(
+    app: &AppHandle<R>,
+    activity: Option<MacHandsTray>,
+) -> Result<(), String> {
+    let state = app.state::<TrayMenuState<R>>();
+    {
+        let mut current = state
+            .mac_hands
+            .lock()
+            .map_err(|_| "Colony tray menu state is unavailable".to_string())?;
+        if *current == activity {
+            return Ok(());
+        }
+        *current = activity.clone();
+    }
+    let (activities, recent) = state
+        .last_activities
+        .lock()
+        .map_err(|_| "Colony tray menu state is unavailable".to_string())?
+        .clone();
+    let (menu, items) = build_menu(app, &activities, &recent, activity.as_ref())
+        .map_err(|error| error.to_string())?;
+    let tray = app
+        .tray_by_id(TRAY_ID)
+        .ok_or_else(|| "Colony tray icon is not available".to_string())?;
+    tray.set_menu(Some(menu))
+        .map_err(|error| error.to_string())?;
+    apply_activity_presentation(&tray, &activities, &recent)?;
+    *state
+        .activity_items
+        .lock()
+        .map_err(|_| "Colony tray menu state is unavailable".to_string())? = items;
     Ok(())
 }
 

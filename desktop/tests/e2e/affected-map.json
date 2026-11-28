@@ -210,7 +210,8 @@
         "mention-wake-after-launch.spec.ts",
         "mention-wake-stop-race.spec.ts",
         "agent-working-indicator.spec.ts",
-        "agent-avatar-everywhere.spec.ts"
+        "agent-avatar-everywhere.spec.ts",
+        "mac-hands-banner.spec.ts"
       ]
     },
     {

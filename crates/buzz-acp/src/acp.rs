@@ -1982,6 +1982,7 @@ impl AcpClient {
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown");
                 tracing::info!(target: "acp::tool", "tool_call: {title} ({kind})");
+                crate::step_labels::record(title, update.get("rawInput"));
                 true
             }
             "tool_call_update" => {

@@ -20,6 +20,7 @@ path = "src/main.rs"
 buzz-core = { workspace = true }
 buzz-sdk = { workspace = true }
 buzz-persona = { path = "../buzz-persona" }
+colony-mac-mcp = { path = "../colony-mac-mcp" }
 
 # Nostr
 nostr = { workspace = true }
@@ -82,6 +83,7 @@ evalexpr = { workspace = true }
 nix = { version = "0.31", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 httparse = "1"
 sqlx = { workspace = true }

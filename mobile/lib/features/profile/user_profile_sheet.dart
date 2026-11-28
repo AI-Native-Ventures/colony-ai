@@ -6,6 +6,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../shared/agent_placement/where_agent_works_card.dart';
 import '../../shared/animated_avatar.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
@@ -254,6 +255,11 @@ class UserProfileSheet extends HookConsumerWidget {
                         ),
                       ],
                     ),
+                    if (profile?.isAgent == true)
+                      WhereAgentWorksCard(
+                        agentPubkey: pk,
+                        agentName: displayName ?? shortPubkey(pubkey),
+                      ),
                     const SizedBox(height: Grid.xs),
 
                     // About / bio section

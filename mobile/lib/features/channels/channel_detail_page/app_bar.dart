@@ -207,7 +207,13 @@ class _DmAppBarTitle extends ConsumerWidget {
                 .watch(agentMentionPubkeysProvider(channel.id))
                 .contains(otherPubkey)) ||
         profile?.ownerPubkey != null;
-    final subtitle = isAgent ? 'Direct message · AI agent' : 'Direct message';
+    final placement = isAgent && otherPubkey != null
+        ? ref.watch(agentPlacementProvider(otherPubkey)).asData?.value
+        : null;
+    final cloudStatus = agentHeaderStatus(placement);
+    final subtitle =
+        cloudStatus ??
+        (isAgent ? 'Direct message · AI agent' : 'Direct message');
     final tokens = context.mobileTokens;
     final typography = context.mobileTypography;
 
@@ -236,10 +242,39 @@ class _DmAppBarTitle extends ConsumerWidget {
             ],
           ],
         ),
-        Text(
-          subtitle,
-          key: const ValueKey('dm-header-subtitle'),
-          style: typography.identityDetails.copyWith(color: tokens.muted),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (placement != null && placement.lendsMac) ...[
+              ExcludeSemantics(
+                child: Container(
+                  key: ValueKey(
+                    placement.macOnline
+                        ? 'dm-header-mac-dot-on'
+                        : 'dm-header-mac-dot-off',
+                  ),
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: placement.macOnline
+                        ? context.appColors.identityPresence
+                        : context.appColors.warning,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+              const SizedBox(width: Grid.half),
+            ],
+            Flexible(
+              child: Text(
+                subtitle,
+                key: const ValueKey('dm-header-subtitle'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: typography.identityDetails.copyWith(color: tokens.muted),
+              ),
+            ),
+          ],
         ),
       ],
     );
