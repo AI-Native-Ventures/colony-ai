@@ -17,7 +17,12 @@ import {
   homeNoticeContent,
   useTopUpDialog,
 } from "./AgentHomeNotices";
-import { freeAiBusyShowing, homeNoticeKind } from "./homeNoticeModel";
+import {
+  freeAiBusyShowing,
+  homeNoticeKind,
+  macWaitNotice,
+} from "./homeNoticeModel";
+import { useMacWaitPrefs } from "./macWaitPrefs";
 import { useAgentHome } from "./useAgentHome";
 
 /** How far back a message to an agent can be and still be "waiting". */
@@ -110,7 +115,41 @@ function HomeNoticeForAgent({
     return () => window.clearInterval(timer);
   }, [watchUnanswered]);
 
+  // The "Needs your Mac" card follows the agent's newest notice of that kind.
+  // Done is shown until the person writes next; Cancel sends a card away on
+  // this device.
+  const wait = React.useMemo(
+    () => macWaitNotice(messages, agentPubkey),
+    [messages, agentPubkey],
+  );
+  const waitKey = wait ? (wait.waitId ?? wait.eventId) : null;
+  const waitPrefs = useMacWaitPrefs(waitKey);
+  const [doneSeenAt, setDoneSeenAt] = React.useState<{
+    key: string;
+    at: number;
+  } | null>(null);
+  React.useEffect(() => {
+    if (wait?.state !== "needsMacDone" || !waitKey) return;
+    setDoneSeenAt((seen) =>
+      seen?.key === waitKey
+        ? seen
+        : { key: waitKey, at: Math.floor(Date.now() / 1000) },
+    );
+  }, [wait?.state, waitKey]);
+  const ownerWroteAfterDone =
+    wait?.state === "needsMacDone" &&
+    doneSeenAt?.key === waitKey &&
+    messages.some(
+      (message) =>
+        !message.pending &&
+        message.pubkey?.toLowerCase() === identity?.toLowerCase() &&
+        message.createdAt > doneSeenAt.at,
+    );
+  const macWait =
+    wait && !waitPrefs.prefs.dismissed && !ownerWroteAfterDone ? wait : null;
+
   const kind = homeNoticeKind({
+    macWait,
     placement: model.placement,
     cloudAvailable: model.cloudAvailable,
     owned: model.owned,
@@ -126,12 +165,21 @@ function HomeNoticeForAgent({
     freeAiBusy: freeAiBusyShowing(messages, agentPubkey),
   });
   if (!kind) return null;
-  const { message, actions } = homeNoticeContent(kind, model.name, {
-    moveToCloud: () => void model.choose("cloud"),
-    moveToMac: () => void model.choose("mac"),
-    retry: () => void model.retryWake(),
-    topUp: () => topUp.setOpen(true),
-  });
+  const { message, actions, title } = homeNoticeContent(
+    kind,
+    model.name,
+    {
+      moveToCloud: () => void model.choose("cloud"),
+      moveToMac: () => void model.choose("mac"),
+      retry: () => void model.retryWake(),
+      topUp: () => topUp.setOpen(true),
+      notifyMe: waitPrefs.toggleNotify,
+      cancelWait: waitPrefs.dismiss,
+    },
+    macWait
+      ? { text: macWait.text, notifyOn: waitPrefs.prefs.notify }
+      : undefined,
+  );
   return (
     <>
       <AgentHomeCard
@@ -139,6 +187,7 @@ function HomeNoticeForAgent({
         busy={model.pending}
         kind={kind}
         message={model.message ?? message}
+        title={title}
       />
       <TopUpDialog onOpenChange={topUp.setOpen} open={topUp.open} />
     </>

@@ -200,7 +200,8 @@ function resolveLabel(
   if (fromDescriptor) return fromDescriptor;
 
   for (const name of names) {
-    const base = name.replace(/^buzz_dev_mcp_/, "");
+    // `mac__shell` is the lending Mac's `shell`: the same plain label.
+    const base = name.replace(/^buzz_dev_mcp_/, "").replace(/^mac_/, "");
     const fromName = labelForToolName(base);
     if (fromName) return fromName;
   }

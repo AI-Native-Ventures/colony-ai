@@ -22,6 +22,8 @@ type Listener = (changes: PlacementChange[]) => void;
 const listeners = new Set<Listener>();
 const versionListeners = new Set<() => void>();
 let version = 0;
+/** The relay refused `setMacHands`: it is older than this desktop. */
+let macHandsRefused = false;
 
 function bump() {
   version += 1;
@@ -47,7 +49,10 @@ function same(first: AgentPlacement, second: AgentPlacement) {
     first.status === second.status &&
     first.cloudReady === second.cloudReady &&
     first.cloudModel === second.cloudModel &&
-    first.configVersion === second.configVersion
+    first.configVersion === second.configVersion &&
+    first.macOnline === second.macOnline &&
+    first.macHands?.deviceId === second.macHands?.deviceId &&
+    first.macHands?.deviceName === second.macHands?.deviceName
   );
 }
 
@@ -68,17 +73,41 @@ export function isCloudPlaced(agentPubkey: string): boolean {
  */
 export function applyPlacements(next: ReadonlyMap<string, AgentPlacement>) {
   const changes: PlacementChange[] = [];
+  let refusalCleared = false;
   for (const [rawPubkey, placement] of next) {
     const pubkey = normalizePubkey(rawPubkey);
     const before = placements.get(pubkey) ?? MAC_PLACEMENT;
     if (placement.generation < before.generation) continue;
+    // A head from a relay that reports lending state proves it knows the op.
+    if (macHandsRefused && (placement.macOnline || placement.macHands)) {
+      macHandsRefused = false;
+      refusalCleared = true;
+    }
     if (placements.has(pubkey) && same(before, placement)) continue;
     placements.set(pubkey, placement);
     changes.push({ pubkey, before, after: placement });
   }
-  if (changes.length === 0) return;
+  if (changes.length === 0) {
+    if (refusalCleared) bump();
+    return;
+  }
   bump();
   for (const listener of [...listeners]) listener(changes);
+}
+
+/**
+ * Whether this community's relay refused `setMacHands` as an unknown command
+ * (an old relay). The row then says "Update needed" instead of failing.
+ */
+export function relayRefusedMacHands(): boolean {
+  return macHandsRefused;
+}
+
+/** Records that the relay does not know `setMacHands`. */
+export function noteRelayRefusedMacHands() {
+  if (macHandsRefused) return;
+  macHandsRefused = true;
+  bump();
 }
 
 /** Calls `listener` with every change. Returns the unsubscribe. */
@@ -91,7 +120,12 @@ export function subscribePlacements(listener: Listener): () => void {
 
 /** The community changed: nothing known about its agents carries over. */
 export function resetPlacementStore() {
-  if (placements.size === 0) return;
+  const hadRefusal = macHandsRefused;
+  macHandsRefused = false;
+  if (placements.size === 0) {
+    if (hadRefusal) bump();
+    return;
+  }
   placements.clear();
   bump();
 }

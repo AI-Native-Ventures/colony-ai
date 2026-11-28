@@ -5,6 +5,8 @@ import {
   applyPlacements,
   getPlacement,
   isCloudPlaced,
+  noteRelayRefusedMacHands,
+  relayRefusedMacHands,
   resetPlacementStore,
   subscribePlacements,
 } from "./placementStore.ts";
@@ -60,6 +62,33 @@ describe("placement store", () => {
     applyPlacements(new Map([[AGENT, cloud(4)]]));
     applyPlacements(new Map([[AGENT, cloud(4, { status: "working" })]]));
     assert.equal(getPlacement(AGENT).status, "working");
+  });
+
+  it("same generation updates macHands and macOnline: setMacHands never bumps the generation", () => {
+    const device = { deviceId: "d-1", deviceName: "Mac" };
+    applyPlacements(new Map([[AGENT, cloud(4)]]));
+    applyPlacements(new Map([[AGENT, cloud(4, { macHands: device })]]));
+    assert.deepEqual(getPlacement(AGENT).macHands, device);
+    applyPlacements(
+      new Map([[AGENT, cloud(4, { macHands: device, macOnline: true })]]),
+    );
+    assert.equal(getPlacement(AGENT).macOnline, true);
+    applyPlacements(new Map([[AGENT, cloud(4, { macHands: null })]]));
+    assert.equal(getPlacement(AGENT).macHands, null);
+  });
+
+  it("a relay that refused setMacHands is remembered until the community resets", () => {
+    assert.equal(relayRefusedMacHands(), false);
+    noteRelayRefusedMacHands();
+    assert.equal(relayRefusedMacHands(), true);
+    resetPlacementStore();
+    assert.equal(relayRefusedMacHands(), false);
+  });
+
+  it("a head that carries a Mac field proves the relay understands it", () => {
+    noteRelayRefusedMacHands();
+    applyPlacements(new Map([[AGENT, cloud(4, { macOnline: true })]]));
+    assert.equal(relayRefusedMacHands(), false);
   });
 
   it("notifies subscribers only when something changed", () => {

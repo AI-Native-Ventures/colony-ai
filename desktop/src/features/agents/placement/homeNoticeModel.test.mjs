@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { freeAiBusyShowing, homeNoticeKind } from "./homeNoticeModel.ts";
+import {
+  freeAiBusyShowing,
+  homeNoticeKind,
+  macWaitNotice,
+} from "./homeNoticeModel.ts";
 import { homeNoticeContent } from "./homeNoticeContent.ts";
 
 const NOW = 1_800_000_000;
@@ -183,6 +187,174 @@ describe("free AI busy card", () => {
     assert.equal(
       homeNoticeContent("startFailure", "Scout", handlers).message,
       "Scout could not start in the cloud.",
+    );
+  });
+});
+
+describe("Needs your Mac card, then Done", () => {
+  const AGENT = "c".repeat(64);
+  const OWNER = "d".repeat(64);
+  const msg = (id, createdAt, pubkey, tags = [], body = "") => ({
+    id,
+    createdAt,
+    pubkey,
+    tags,
+    body,
+  });
+  const needs = (id = "e1", waitId = "w1", createdAt = NOW - 100) =>
+    msg(
+      id,
+      createdAt,
+      AGENT,
+      [
+        ["colony_notice", "needsMac"],
+        ["mac_wait", waitId],
+      ],
+      "Acme proposal v3.docx, as a PDF.",
+    );
+  const done = (id = "e1", waitId = "w1", createdAt = NOW - 100) =>
+    msg(
+      id,
+      createdAt,
+      AGENT,
+      [
+        ["colony_notice", "needsMacDone"],
+        ["mac_wait", waitId],
+      ],
+      "Your Mac came back at 19:04. Scout sent the proposal.",
+    );
+
+  it("needs_mac_card_then_done: the notice message is the card, and the edit turns it Done", () => {
+    const waiting = macWaitNotice([needs()], AGENT);
+    assert.equal(waiting?.state, "needsMac");
+    assert.equal(waiting?.waitId, "w1");
+    assert.equal(waiting?.need, "Acme proposal v3.docx, as a PDF.");
+
+    const finished = macWaitNotice([done()], AGENT);
+    assert.equal(finished?.state, "needsMacDone");
+    assert.equal(finished?.eventId, "e1");
+    assert.equal(
+      finished?.text,
+      "Your Mac came back at 19:04. Scout sent the proposal.",
+    );
+  });
+
+  it("the card kinds map from the notice, ahead of the Free AI card", () => {
+    const cloudBase = { ...base, placement: placement("cloud", "asleep") };
+    assert.equal(
+      homeNoticeKind({
+        ...cloudBase,
+        macWait: macWaitNotice([needs()], AGENT),
+      }),
+      "needsMac",
+    );
+    assert.equal(
+      homeNoticeKind({ ...cloudBase, macWait: macWaitNotice([done()], AGENT) }),
+      "needsMacDone",
+    );
+    assert.equal(
+      homeNoticeKind({
+        ...cloudBase,
+        placement: placement("cloud", "outOfCredit"),
+        macWait: macWaitNotice([needs()], AGENT),
+      }),
+      "outOfCredit",
+    );
+    // An agent on the Mac has no cloud card, whatever an old message says.
+    assert.equal(
+      homeNoticeKind({
+        ...base,
+        macWait: macWaitNotice([needs()], AGENT),
+        oldestUnansweredAt: null,
+      }),
+      null,
+    );
+  });
+
+  it("only the agent's own newest notice counts; a stranger's tagged message is ignored", () => {
+    const forged = msg("f1", NOW - 1, OWNER, [
+      ["colony_notice", "needsMac"],
+      ["mac_wait", "w9"],
+    ]);
+    assert.equal(macWaitNotice([forged], AGENT), null);
+    const older = needs("e1", "w1", NOW - 500);
+    const newer = done("e2", "w2", NOW - 50);
+    assert.equal(macWaitNotice([newer, older], AGENT)?.waitId, "w2");
+  });
+
+  it("a notice without a wait id is still shown (the card must not hide a real wait)", () => {
+    const bare = msg(
+      "e3",
+      NOW - 5,
+      AGENT,
+      [["colony_notice", "needsMac"]],
+      "A file.",
+    );
+    assert.equal(macWaitNotice([bare], AGENT)?.waitId, null);
+  });
+
+  it("the card's words and actions: Needs your Mac with Notify me and Cancel, Done with none", () => {
+    const calls = [];
+    const handlers = {
+      moveToCloud: () => {},
+      moveToMac: () => {},
+      retry: () => {},
+      topUp: () => {},
+      notifyMe: () => calls.push("notify"),
+      cancelWait: () => calls.push("cancel"),
+    };
+    const waiting = homeNoticeContent("needsMac", "Scout", handlers, {
+      title: "Needs your Mac",
+      text: "Acme proposal v3.docx, as a PDF.",
+      notifyOn: true,
+    });
+    assert.equal(waiting.title, "Needs your Mac");
+    assert.equal(
+      waiting.message,
+      "Acme proposal v3.docx, as a PDF. I'll finish this when your Mac is back.",
+    );
+    assert.deepEqual(
+      waiting.actions.map((a) => a.label),
+      ["Notify me", "Cancel"],
+    );
+    waiting.actions[0].onClick();
+    waiting.actions[1].onClick();
+    assert.deepEqual(calls, ["notify", "cancel"]);
+
+    const finished = homeNoticeContent("needsMacDone", "Scout", handlers, {
+      title: "Done",
+      text: "Your Mac came back at 19:04. Scout sent the proposal.",
+      notifyOn: true,
+    });
+    assert.equal(finished.title, "Done");
+    assert.equal(
+      finished.message,
+      "Your Mac came back at 19:04. Scout sent the proposal.",
+    );
+    assert.deepEqual(finished.actions, []);
+  });
+
+  it("the promise is not said twice when the notice already carries it", () => {
+    const content = homeNoticeContent(
+      "needsMac",
+      "Scout",
+      {
+        moveToCloud() {},
+        moveToMac() {},
+        retry() {},
+        topUp() {},
+        notifyMe() {},
+        cancelWait() {},
+      },
+      {
+        title: "x",
+        text: "A file. I'll finish this when your Mac is back.",
+        notifyOn: false,
+      },
+    );
+    assert.equal(
+      content.message,
+      "A file. I'll finish this when your Mac is back.",
     );
   });
 });

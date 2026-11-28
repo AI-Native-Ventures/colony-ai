@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Loader2 } from "lucide-react";
 
+import { usePlacement } from "@/features/agents/placement/placementQueries";
 import { useAgentTranscript } from "@/features/agents/ui/useObserverEvents";
 import {
   getActivityDetail,
@@ -59,6 +60,16 @@ export function BotActivityComposerAction({
     Boolean(singleWorkingAgent),
     singleWorkingAgent?.pubkey,
   );
+  // For an agent in the cloud, each step says where it ran: "on {mac}" or "in
+  // the cloud" (plan Task 4).
+  const placement = usePlacement(singleWorkingAgent?.pubkey);
+  const stepWhere = React.useMemo(
+    () => ({
+      cloud: placement.home === "cloud",
+      macName: placement.macHands?.deviceName ?? null,
+    }),
+    [placement.home, placement.macHands?.deviceName],
+  );
   const activityHeadlines = React.useMemo(() => {
     if (!singleWorkingAgent) {
       return [];
@@ -81,7 +92,7 @@ export function BotActivityComposerAction({
       if (!passFilter(item)) {
         continue;
       }
-      const headline = getActivityHeadline(item);
+      const headline = getActivityHeadline(item, stepWhere);
       if (!headline || seen.has(headline)) {
         continue;
       }
@@ -94,7 +105,7 @@ export function BotActivityComposerAction({
     }
 
     return headlines;
-  }, [channelId, singleWorkingAgent, transcript]);
+  }, [channelId, singleWorkingAgent, stepWhere, transcript]);
   const activityDetails = React.useMemo(() => {
     if (!singleWorkingAgent) {
       return [];
@@ -112,7 +123,7 @@ export function BotActivityComposerAction({
         continue;
       }
       const detail = getActivityDetail(item);
-      const label = getActivityHeadline(item);
+      const label = getActivityHeadline(item, stepWhere);
       if (!detail || !label || seen.has(detail)) {
         continue;
       }
@@ -125,7 +136,7 @@ export function BotActivityComposerAction({
     }
 
     return details;
-  }, [channelId, singleWorkingAgent, transcript]);
+  }, [channelId, singleWorkingAgent, stepWhere, transcript]);
   const [headlineIndex, setHeadlineIndex] = React.useState(0);
 
   const clearHoverTimer = React.useCallback(() => {

@@ -4,13 +4,14 @@ import type { RelayEvent } from "@/shared/api/types";
 
 import { fetchPlacements } from "./placementQueries";
 import { KIND_AGENT_PLACEMENT_ACTION } from "./placementTypes";
-import type { Home, PlacementOp } from "./placementTypes";
+import type { Home, MacHands, PlacementOp } from "./placementTypes";
 
 export type PlacementRefusalCode =
   | "generation_conflict"
   | "cloud_limit"
   | "not_cloud_ready"
   | "not_allowed"
+  | "update_needed"
   | "other";
 
 /** The relay refused a placement command. `code` says why, in words the UI
@@ -35,6 +36,8 @@ export function buildPlacementAction(input: {
   expectedGeneration: number;
   home?: Home;
   cloudModel?: string;
+  /** For `setMacHands`: the Mac to lend, or null to turn lending off. */
+  macHands?: MacHands | null;
 }) {
   return {
     schema: 1,
@@ -43,6 +46,8 @@ export function buildPlacementAction(input: {
     ...(input.home ? { home: input.home } : {}),
     expectedGeneration: input.expectedGeneration,
     cloudModel: input.cloudModel ?? null,
+    // Only `setMacHands` carries the field; an explicit null turns lending off.
+    ...(input.op === "setMacHands" ? { macHands: input.macHands ?? null } : {}),
   };
 }
 
@@ -59,6 +64,11 @@ export function classifyPlacementError(error: unknown): PlacementRefusal {
   }
   if (/not_cloud_ready/.test(message)) {
     return new PlacementRefusal("not_cloud_ready", message);
+  }
+  // An old relay cannot parse the new op or its field (its action types refuse
+  // unknown names), so the refusal is a parse error naming the Mac field.
+  if (/unknown (variant|field) `(setMacHands|macHands)`/.test(message)) {
+    return new PlacementRefusal("update_needed", message);
   }
   if (/not_allowed|flag_off|forbidden|restricted/.test(message)) {
     return new PlacementRefusal("not_allowed", message);
@@ -91,6 +101,7 @@ export function createPlacementPublisher(deps: PlacementPublisherDeps) {
     expectedGeneration: number,
     home?: Home,
     cloudModel?: string,
+    macHands?: MacHands | null,
   ): Promise<void> {
     const action = buildPlacementAction({
       agent,
@@ -98,6 +109,7 @@ export function createPlacementPublisher(deps: PlacementPublisherDeps) {
       expectedGeneration,
       home,
       cloudModel,
+      macHands,
     });
     const event = await deps.sign({
       kind: KIND_AGENT_PLACEMENT_ACTION,
