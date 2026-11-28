@@ -7,10 +7,66 @@ export type HomeNoticeKind =
   | "outOfCredit"
   | "startFailure"
   | "macOff"
-  | "freeAiBusy";
+  | "freeAiBusy"
+  | "needsMac"
+  | "needsMacDone";
 
 const NOTICE_TAG = "colony_notice";
 const FREE_AI_BUSY_VALUE = "freeAiBusy";
+const NEEDS_MAC_VALUE = "needsMac";
+const NEEDS_MAC_DONE_VALUE = "needsMacDone";
+const MAC_WAIT_TAG = "mac_wait";
+
+/** The agent's newest "Needs your Mac" notice, waiting or finished. */
+export type MacWaitNotice = {
+  state: "needsMac" | "needsMacDone";
+  /** The waiting task's id (tag `mac_wait`), or null when the notice has none. */
+  waitId: string | null;
+  /** The notice message's event id. Done is that same event, edited. */
+  eventId: string;
+  createdAt: number;
+  /** What the agent needs (waiting) or what it finished (done). */
+  text: string;
+  need: string;
+};
+
+/**
+ * The agent's newest notice of the "Needs your Mac" family. Only messages the
+ * agent itself wrote count: a tag on anyone else's message must never raise
+ * the card. Done is the harness editing the same notice event to carry
+ * `needsMacDone`, so the newest notice turning Done is the whole transition.
+ */
+export function macWaitNotice(
+  messages: ReadonlyArray<
+    Pick<TimelineMessage, "createdAt" | "pubkey" | "tags"> & {
+      id?: string;
+      body?: string;
+    }
+  >,
+  agentPubkey: string,
+): MacWaitNotice | null {
+  let newest: { message: (typeof messages)[number]; state: string } | null =
+    null;
+  for (const message of messages) {
+    if (message.pubkey?.toLowerCase() !== agentPubkey.toLowerCase()) continue;
+    const state = message.tags?.find((tag) => tag[0] === NOTICE_TAG)?.[1];
+    if (state !== NEEDS_MAC_VALUE && state !== NEEDS_MAC_DONE_VALUE) continue;
+    if (!newest || message.createdAt >= newest.message.createdAt) {
+      newest = { message, state };
+    }
+  }
+  if (!newest) return null;
+  const text = (newest.message.body ?? "").trim();
+  return {
+    state: newest.state as MacWaitNotice["state"],
+    waitId:
+      newest.message.tags?.find((tag) => tag[0] === MAC_WAIT_TAG)?.[1] ?? null,
+    eventId: newest.message.id ?? "",
+    createdAt: newest.message.createdAt,
+    text,
+    need: text,
+  };
+}
 
 /**
  * Whether the agent's newest message in the conversation is its tagged
@@ -66,11 +122,14 @@ export function homeNoticeKind(input: {
   nowSeconds: number;
   /** The agent's newest message is its "Free AI is busy" notice. */
   freeAiBusy?: boolean;
+  /** The agent's newest "Needs your Mac" notice, when it wrote one. */
+  macWait?: MacWaitNotice | null;
 }): HomeNoticeKind | null {
   const { placement } = input;
   if (placement.home === "cloud") {
     if (placement.status === "outOfCredit") return "outOfCredit";
     if (placement.status === "failed") return "startFailure";
+    if (input.macWait) return input.macWait.state;
     if (input.freeAiBusy) return "freeAiBusy";
     return null;
   }
