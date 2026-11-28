@@ -13,6 +13,7 @@ members = [
     "crates/buzz-acp",
     "crates/buzz-agent",
     "crates/sprig",
+    "crates/colony-mac-mcp",
     "crates/buzz-test-client",
     "crates/buzz-ws-client",
     "crates/buzz-admin",

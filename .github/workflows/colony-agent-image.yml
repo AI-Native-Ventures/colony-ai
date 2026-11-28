@@ -32,6 +32,7 @@ on:
       - crates/buzz-acp/**
       - crates/buzz-agent/**
       - crates/buzz-dev-mcp/**
+      - crates/colony-mac-mcp/**
       - crates/buzz-cli/**
       - crates/buzz-persona/**
       - crates/buzz-ws-client/**
@@ -52,6 +53,7 @@ on:
       - crates/buzz-acp/**
       - crates/buzz-agent/**
       - crates/buzz-dev-mcp/**
+      - crates/colony-mac-mcp/**
       - crates/buzz-cli/**
       - crates/buzz-persona/**
       - crates/buzz-ws-client/**
