@@ -2457,19 +2457,25 @@ mod tests {
         // The owner reads their own choices; the agent reads those addressed to it.
         let by_owner = Filter::new().kind(kind).author(owner);
         assert!(mac_wait_prefs_filters_authorized(
-            &[by_owner.clone()],
+            std::slice::from_ref(&by_owner),
             &owner_hex
         ));
         let to_agent = Filter::new()
             .kind(kind)
             .custom_tags(p_tag, [agent_hex.clone()]);
         assert!(mac_wait_prefs_filters_authorized(
-            &[to_agent.clone()],
+            std::slice::from_ref(&to_agent),
             &agent_hex
         ));
         // A stranger gets neither, a bare kind filter and an id lookup do not slip through.
-        assert!(!mac_wait_prefs_filters_authorized(&[by_owner], &agent_hex));
-        assert!(!mac_wait_prefs_filters_authorized(&[to_agent], &owner_hex));
+        assert!(!mac_wait_prefs_filters_authorized(
+            std::slice::from_ref(&by_owner),
+            &agent_hex
+        ));
+        assert!(!mac_wait_prefs_filters_authorized(
+            std::slice::from_ref(&to_agent),
+            &owner_hex
+        ));
         assert!(!mac_wait_prefs_filters_authorized(
             &[Filter::new().kind(kind)],
             &owner_hex
