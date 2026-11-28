@@ -974,9 +974,13 @@ pub async fn cmd_send_message(
 /// carries them as `["colony_step", label, place]` tags, plus
 /// `["colony_steps_more", n]`. No variable, or an unreadable file, means no tags.
 fn step_tags_from_env() -> Vec<nostr::Tag> {
-    let Some(path) = std::env::var_os("COLONY_STEPS_FILE") else {
-        return vec![];
-    };
+    match std::env::var_os("COLONY_STEPS_FILE") {
+        Some(path) => step_tags_from_file(std::path::Path::new(&path)),
+        None => vec![],
+    }
+}
+
+fn step_tags_from_file(path: &std::path::Path) -> Vec<nostr::Tag> {
     let Ok(bytes) = std::fs::read(path) else {
         return vec![];
     };
@@ -2848,5 +2852,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(relay.submitted().len(), 1);
+    }
+
+    #[test]
+    fn step_chips_come_from_the_step_file_and_only_from_a_valid_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("steps.json");
+        std::fs::write(
+            &path,
+            r#"{"steps":[{"label":"Ran ls","place":"mac"},{"label":"Read a.txt","place":"cloud"},{"label":"bad","place":"moon"}],"more":2}"#,
+        )
+        .unwrap();
+        let rows: Vec<Vec<String>> = step_tags_from_file(&path)
+            .iter()
+            .map(|tag| tag.as_slice().to_vec())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                vec!["colony_step", "Ran ls", "mac"],
+                vec!["colony_step", "Read a.txt", "cloud"],
+                vec!["colony_steps_more", "2"],
+            ]
+        );
+        std::fs::write(&path, "not json").unwrap();
+        assert!(step_tags_from_file(&path).is_empty());
+        assert!(step_tags_from_file(&dir.path().join("missing.json")).is_empty());
     }
 }
