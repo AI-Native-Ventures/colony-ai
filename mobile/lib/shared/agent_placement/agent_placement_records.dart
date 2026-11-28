@@ -85,7 +85,7 @@ AgentPlacement? parseAgentPlacementHead(NostrEvent event, String relaySelf) {
   if (!_hex64.hasMatch(relay) ||
       event.kind != EventKind.agentPlacementHead ||
       event.pubkey.toLowerCase() != relay ||
-      !_hasValidSignature(event)) {
+      !eventHasValidSignature(event)) {
     return null;
   }
   final dTags = [
@@ -192,7 +192,8 @@ MacHands? _readMacHands(Object? value) {
   return MacHands(deviceId: deviceId, deviceName: deviceName);
 }
 
-bool _hasValidSignature(NostrEvent event) {
+/// The event id and author match its signed form.
+bool eventHasValidSignature(NostrEvent event) {
   try {
     final verified = nostr.Event.fromJson(jsonEncode(event.toJson()));
     return verified.id == event.id &&

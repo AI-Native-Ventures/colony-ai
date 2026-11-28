@@ -50,7 +50,9 @@ import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/shared/agent_placement/agent_placement_provider.dart';
+import 'package:buzz/shared/agent_placement/mac_wait_prefs.dart';
 import 'package:buzz/shared/agent_placement/agent_placement_records.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/company/goals/goal_repository.dart';
@@ -11127,6 +11129,386 @@ void main() {
       expect(find.text('Mac is off'), findsOneWidget);
     });
 
+    testWidgets('the owner cancels a waiting task with one reply message', (
+      tester,
+    ) async {
+      final send = _RecordingSend();
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content: "Acme proposal. I'll finish this when your Mac is back.",
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          huddleCurrentPubkey: 'self',
+          extraOverrides: [sendMessageProvider.overrideWithValue(send)],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Notify me'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('mac-notice-cancel')));
+      await tester.pumpAndSettle();
+
+      expect(send.calls, hasLength(1));
+      final call = send.calls.single;
+      expect(call.channelId, _channelId);
+      expect(call.content, 'Cancel this, please.');
+      expect(call.parentEventId, 'notice1');
+      expect(call.mentionPubkeys, ['agent']);
+      expect(call.mediaTags, [
+        ['colony_action', 'cancelMacWait'],
+        ['mac_wait', 'wait-1'],
+      ]);
+      expect(find.text('Cancelling'), findsOneWidget);
+    });
+
+    testWidgets('Notify me is pressed by default and a tap turns it off', (
+      tester,
+    ) async {
+      final gateway = _RecordingPrefs();
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content: 'Need the Mac.',
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          huddleCurrentPubkey: 'self',
+          extraOverrides: [
+            macWaitPrefsGatewayProvider.overrideWithValue(gateway),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Finder check() => find.descendant(
+        of: find.byKey(const ValueKey('mac-notice-notify')),
+        matching: find.byIcon(LucideIcons.check),
+      );
+      expect(check(), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('mac-notice-notify')));
+      await tester.pumpAndSettle();
+
+      expect(gateway.published, hasLength(1));
+      expect(gateway.published.single.kind, 30683);
+      expect(jsonDecode(gateway.published.single.content), {
+        'v': 1,
+        'notify': false,
+      });
+      expect(gateway.published.single.tags, [
+        ['d', 'wait-1'],
+        ['p', 'agent'],
+        ['agent', 'agent'],
+      ]);
+      expect(check(), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('mac-notice-notify')));
+      await tester.pumpAndSettle();
+      expect(jsonDecode(gateway.published.last.content), {
+        'v': 1,
+        'notify': true,
+      });
+      expect(check(), findsOneWidget);
+    });
+
+    testWidgets('a stored Notify me choice of off shows unpressed', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content: 'Need the Mac.',
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          huddleCurrentPubkey: 'self',
+          extraOverrides: [
+            macWaitNotifyProvider((
+              waitId: 'wait-1',
+              owner: 'self',
+            )).overrideWith((ref) async => false),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Notify me'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('mac-notice-notify')),
+          matching: find.byIcon(LucideIcons.check),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets('a failed Notify me save keeps the old state and says so', (
+      tester,
+    ) async {
+      final gateway = _RecordingPrefs(fail: true);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content: 'Need the Mac.',
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          huddleCurrentPubkey: 'self',
+          extraOverrides: [
+            macWaitPrefsGatewayProvider.overrideWithValue(gateway),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('mac-notice-notify')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Could not save. Try again.'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('mac-notice-notify')),
+          matching: find.byIcon(LucideIcons.check),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('reply step chips show above the text with the Mac name', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'reply1',
+              pubkey: 'agent',
+              content: 'Your Mac is back. Here is the proposal.',
+              extraTags: const [
+                ['colony_step', 'Made a PDF of Acme proposal v3.docx', 'mac'],
+                ['colony_step', 'Read notes.md', 'cloud'],
+                ['colony_steps_more', '2'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          extraOverrides: [
+            agentPlacementProvider('agent').overrideWith(
+              (ref) => Stream.value(
+                const AgentPlacement(
+                  agent: 'agent',
+                  owner: 'self',
+                  home: AgentHome.cloud,
+                  generation: 1,
+                  macHands: MacHands(deviceId: 'd1', deviceName: 'Lerato Mac'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Made a PDF of Acme proposal v3.docx'), findsOneWidget);
+      expect(find.text('on Lerato Mac'), findsOneWidget);
+      expect(find.text('Read notes.md'), findsOneWidget);
+      expect(find.text('in the cloud'), findsOneWidget);
+      expect(find.text('+2 more'), findsOneWidget);
+      expect(
+        findRichText('Your Mac is back. Here is the proposal.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a message without step tags shows no chips', (tester) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [_textMsg(id: 'm1', pubkey: 'agent', content: 'Plain.')],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('step-chips')), findsNothing);
+    });
+
+    testWidgets('a failed cancel says so and offers Cancel again', (
+      tester,
+    ) async {
+      final send = _RecordingSend(fail: true);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content: 'Need the Mac.',
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          huddleCurrentPubkey: 'self',
+          extraOverrides: [sendMessageProvider.overrideWithValue(send)],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('mac-notice-cancel')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Could not cancel. Try again.'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+    });
+
+    testWidgets('someone who is not the owner gets no Cancel', (tester) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content: 'Need the Mac.',
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'someone-else',
+            ),
+          },
+          huddleCurrentPubkey: 'self',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('mac-notice-needs')), findsOneWidget);
+      expect(find.byKey(const ValueKey('mac-notice-cancel')), findsNothing);
+    });
+
+    testWidgets('the edit that adds needsMacCancelled turns it Cancelled', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content: 'Need the Mac.',
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+            _edit(
+              id: 'cancel1',
+              targetId: 'notice1',
+              content: 'Cancelled.',
+              extraTags: const [
+                ['colony_notice', 'needsMacCancelled'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          huddleCurrentPubkey: 'self',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('mac-notice-cancelled')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('mac-notice-cancel')), findsNothing);
+    });
+
     testWidgets('other notices keep their ordinary message text', (
       tester,
     ) async {
@@ -17200,6 +17582,80 @@ class _DetailCaptureSystemBars extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SendCall {
+  _SendCall({
+    required this.channelId,
+    required this.content,
+    required this.parentEventId,
+    required this.mentionPubkeys,
+    required this.mediaTags,
+  });
+
+  final String channelId;
+  final String content;
+  final String? parentEventId;
+  final List<String>? mentionPubkeys;
+  final List<List<String>> mediaTags;
+}
+
+class _RecordingSend extends Fake implements SendMessage {
+  _RecordingSend({this.fail = false});
+
+  final bool fail;
+  final calls = <_SendCall>[];
+
+  @override
+  Future<void> call({
+    required String channelId,
+    required String content,
+    String? parentEventId,
+    String? rootEventId,
+    List<String>? mentionPubkeys,
+    Channel? channel,
+    List<List<String>> mediaTags = const [],
+  }) async {
+    calls.add(
+      _SendCall(
+        channelId: channelId,
+        content: content,
+        parentEventId: parentEventId,
+        mentionPubkeys: mentionPubkeys,
+        mediaTags: mediaTags,
+      ),
+    );
+    if (fail) throw StateError('offline');
+  }
+}
+
+class _RecordingPrefs implements MacWaitPrefsGateway {
+  _RecordingPrefs({this.fail = false});
+
+  final bool fail;
+  final published = <({int kind, String content, List<List<String>> tags})>[];
+
+  @override
+  Future<List<NostrEvent>> fetch(NostrFilter filter) async => const [];
+
+  @override
+  Future<NostrEvent> publish({
+    required int kind,
+    required String content,
+    required List<List<String>> tags,
+  }) async {
+    if (fail) throw StateError('offline');
+    published.add((kind: kind, content: content, tags: tags));
+    return NostrEvent(
+      id: 'p${published.length}',
+      pubkey: 'self',
+      createdAt: 1,
+      kind: kind,
+      tags: tags,
+      content: content,
+      sig: '',
     );
   }
 }

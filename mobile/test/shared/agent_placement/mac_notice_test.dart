@@ -3,6 +3,7 @@ import 'package:buzz/shared/agent_placement/mac_notice.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _channel = '11111111-2222-4333-8444-555555555555';
@@ -142,14 +143,12 @@ void main() {
     expect(find.text('Needs your Mac'), findsNothing);
   });
 
-  testWidgets('actions show on a waiting card only when wired', (tester) async {
-    var notified = 0;
+  testWidgets('Cancel shows on a waiting card only when wired', (tester) async {
     var cancelled = 0;
 
     await tester.pumpWidget(
       _host(const MacNoticeCard(kind: MacNoticeKind.needsMac, body: 'Need.')),
     );
-    expect(find.text('Notify me'), findsNothing);
     expect(find.text('Cancel'), findsNothing);
 
     await tester.pumpWidget(
@@ -157,26 +156,122 @@ void main() {
         MacNoticeCard(
           kind: MacNoticeKind.needsMac,
           body: 'Need.',
-          onNotify: () => notified++,
           onCancel: () => cancelled++,
         ),
       ),
     );
-    await tester.tap(find.text('Notify me'));
+    expect(find.text('Notify me'), findsNothing);
     await tester.tap(find.text('Cancel'));
-    expect([notified, cancelled], [1, 1]);
+    expect(cancelled, 1);
+
+    for (final kind in [
+      MacNoticeKind.needsMacDone,
+      MacNoticeKind.needsMacCancelled,
+    ]) {
+      await tester.pumpWidget(
+        _host(MacNoticeCard(kind: kind, body: 'Over.', onCancel: () {})),
+      );
+      expect(find.text('Cancel'), findsNothing, reason: '$kind');
+    }
+  });
+
+  testWidgets('Notify me shows pressed, or plain once turned off', (
+    tester,
+  ) async {
+    var taps = 0;
+    for (final notifying in [true, false]) {
+      await tester.pumpWidget(
+        _host(
+          MacNoticeCard(
+            kind: MacNoticeKind.needsMac,
+            body: 'Need.',
+            onNotify: () => taps++,
+            notifying: notifying,
+            onCancel: () {},
+          ),
+        ),
+      );
+      expect(find.text('Notify me'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('mac-notice-notify')),
+          matching: find.byIcon(LucideIcons.check),
+        ),
+        notifying ? findsOneWidget : findsNothing,
+      );
+      await tester.tap(find.text('Notify me'));
+    }
+    expect(taps, 2);
 
     await tester.pumpWidget(
       _host(
         MacNoticeCard(
           kind: MacNoticeKind.needsMacDone,
-          body: 'Done.',
+          body: 'Over.',
           onNotify: () {},
-          onCancel: () {},
         ),
       ),
     );
     expect(find.text('Notify me'), findsNothing);
-    expect(find.text('Cancel'), findsNothing);
+  });
+
+  testWidgets('a cancel on its way disables the button and shows failures', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        MacNoticeCard(
+          kind: MacNoticeKind.needsMac,
+          body: 'Need.',
+          onCancel: () {},
+          cancelling: true,
+        ),
+      ),
+    );
+    expect(find.text('Cancelling'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.byKey(const ValueKey('mac-notice-cancel')),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    await tester.pumpWidget(
+      _host(
+        MacNoticeCard(
+          kind: MacNoticeKind.needsMac,
+          body: 'Need.',
+          onCancel: () {},
+          errorText: 'Could not cancel. Try again.',
+        ),
+      ),
+    );
+    expect(find.text('Could not cancel. Try again.'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+  });
+
+  testWidgets('needsMacCancelled draws a plain Cancelled card', (tester) async {
+    expect(
+      macNoticeFromTags(const [
+        ['colony_notice', 'needsMacCancelled'],
+        ['mac_wait', 'wait-1'],
+      ])?.kind,
+      MacNoticeKind.needsMacCancelled,
+    );
+
+    await tester.pumpWidget(
+      _host(
+        const MacNoticeCard(
+          kind: MacNoticeKind.needsMacCancelled,
+          body: 'Cancelled at your request.',
+        ),
+      ),
+    );
+
+    expect(find.byKey(const ValueKey('mac-notice-cancelled')), findsOneWidget);
+    expect(find.text('Cancelled'), findsOneWidget);
+    expect(find.text('Needs your Mac'), findsNothing);
   });
 }

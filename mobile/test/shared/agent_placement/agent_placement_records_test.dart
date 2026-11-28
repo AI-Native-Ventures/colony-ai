@@ -173,6 +173,8 @@ void main() {
       expect(whereAgentWorksTitle('Scout'), 'Where Scout works');
       expect(needsYourMacTitle, 'Needs your Mac');
       expect(needsMacFinishLine, "I'll finish this when your Mac is back.");
+      expect(cancelMacWaitMessage, 'Cancel this, please.');
+      expect(macTaskCancelledTitle, 'Cancelled');
     });
 
     test('writes a model the way the desktop does', () {
@@ -195,6 +197,14 @@ void main() {
         macIsOffLabel,
         inTheCloudLabel,
         notifyMeAction,
+        notifyFailedMessage,
+        onMacStep('Mac'),
+        inTheCloudStep,
+        moreSteps(2),
+        macTaskCancelledTitle,
+        cancellingLabel,
+        cancelFailedMessage,
+        cancelMacWaitMessage,
         cancelAction,
         macTaskDoneTitle,
       ];

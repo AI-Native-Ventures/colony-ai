@@ -26,6 +26,15 @@ const needsMacFinishLine = "I'll finish this when your Mac is back.";
 const notifyMeAction = 'Notify me';
 const cancelAction = 'Cancel';
 const macTaskDoneTitle = 'Done';
+const macTaskCancelledTitle = 'Cancelled';
+
+/// Cancel pending and failure lines (not in the plan copy list).
+const cancellingLabel = 'Cancelling';
+const cancelFailedMessage = 'Could not cancel. Try again.';
+const notifyFailedMessage = 'Could not save. Try again.';
+
+/// The owner message a Cancel tap sends (contract update U1).
+const cancelMacWaitMessage = 'Cancel this, please.';
 
 /// What a cloud agent is doing right now, as a short badge.
 String? agentStatusLabel(AgentPlacementStatus? status) => switch (status) {
@@ -82,3 +91,8 @@ String? agentHeaderStatus(AgentPlacement? placement) {
       ? '$inTheCloudLabel · $macConnectedLabel'
       : '$inTheCloudLabel · $macIsOffLabel';
 }
+
+/// Step chip tails, under the exact words of the plan.
+String onMacStep(String? mac) => 'on ${mac ?? 'your Mac'}';
+const inTheCloudStep = 'in the cloud';
+String moreSteps(int n) => '+$n more';

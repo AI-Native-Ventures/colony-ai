@@ -38,6 +38,7 @@ class _MessageBubble extends HookConsumerWidget {
       channelMessagePresentationProvider.select((items) => items[message.id]),
     );
     final macNotice = macNoticeFromTags(message.tags);
+    final stepChips = stepChipsFromTags(message.tags);
     final workItemReference = workItemReferenceFromTags(
       message.tags,
       clientId: currentChannelId,
@@ -252,10 +253,23 @@ class _MessageBubble extends HookConsumerWidget {
                                     ],
                                   ),
                                 ),
+                              if (stepChips != null)
+                                StepChipRow(
+                                  chips: stepChips,
+                                  agentPubkey: message.pubkey,
+                                ),
                               if (macNotice != null)
-                                MacNoticeCard(
-                                  kind: macNotice.kind,
+                                MacNoticeMessageCard(
+                                  notice: macNotice,
+                                  noticeEventId: message.id,
+                                  agentPubkey: message.pubkey,
+                                  channelId: currentChannelId,
                                   body: message.content,
+                                  ownerPubkey: profile?.ownerPubkey,
+                                  canCancel:
+                                      profile?.ownerPubkey != null &&
+                                      profile?.ownerPubkey?.toLowerCase() ==
+                                          currentPubkey?.toLowerCase(),
                                 )
                               else
                                 MessageContent(
