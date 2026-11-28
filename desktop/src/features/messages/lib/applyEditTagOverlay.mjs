@@ -31,13 +31,32 @@ import { isAgentAddressMentionTag } from "./agentAddressMention.mjs";
  *     `:shortcode:` that the original rendered fine. Preserving on empty is
  *     strictly safe: an orphaned emoji tag whose shortcode is no longer in the
  *     body resolves nothing, so it can't cause a stale render.
+ *   - a `colony_notice` tag comes from the edit only to move a "Needs your Mac"
+ *     card to Done (the harness edits its own notice to carry `needsMacDone`):
+ *     the original must already be a Mac notice and the edit's value a Mac
+ *     notice value. An edit can never turn a plain reply into a card, and no
+ *     other notice value is taken from an edit;
  *   - all other tag kinds (`h`, `e`, etc.) come exclusively from the original
  *     so the edit can't rewrite channel membership or thread references.
  *
  * When `editTags` is undefined, returns `originalTags` unchanged.
  */
+const MAC_NOTICE_VALUES = new Set([
+  "needsMac",
+  "needsMacDone",
+  "needsMacCancelled",
+]);
+
 export function applyEditTagOverlay(originalTags, editTags) {
   if (!editTags) return originalTags;
+  const originalIsMacNotice = originalTags.some(
+    (t) => t[0] === "colony_notice" && MAC_NOTICE_VALUES.has(t[1]),
+  );
+  const editNotice = originalIsMacNotice
+    ? editTags.find(
+        (t) => t[0] === "colony_notice" && MAC_NOTICE_VALUES.has(t[1]),
+      )
+    : undefined;
   const editEmoji = editTags.filter((t) => t[0] === "emoji");
   const hasMentionSnapshot = editTags.some(
     (t) => t[0] === "buzz:mention-snapshot",
@@ -53,6 +72,7 @@ export function applyEditTagOverlay(originalTags, editTags) {
   const droppedFromOriginal = (tag) => {
     if (tag[0] === "imeta") return false;
     if (editEmoji.length > 0 && tag[0] === "emoji") return false;
+    if (editNotice && tag[0] === "colony_notice") return false;
     if (
       hasMentionSnapshot &&
       tag[0] === "mention" &&
@@ -67,6 +87,7 @@ export function applyEditTagOverlay(originalTags, editTags) {
   );
   return [
     ...baseFromOriginal,
+    ...(editNotice ? [editNotice] : []),
     ...overlaidFromEdit,
     ...editEmoji,
     ...editMentions,

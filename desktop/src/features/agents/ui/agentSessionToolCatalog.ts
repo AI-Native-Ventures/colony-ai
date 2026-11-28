@@ -11,6 +11,12 @@ import {
   XCircle,
 } from "lucide-react";
 
+import {
+  STEP_ON_YOUR_MAC,
+  stepInTheCloud,
+  stepOnMac,
+} from "@/features/agents/placement/placementCopy";
+
 import type { BuzzToolInfo, ToolStatus } from "./agentSessionTypes";
 
 export function normalizeToolStatus(status: string): ToolStatus {
@@ -331,4 +337,32 @@ export function formatToolTitle(
  */
 export function plainifyToolIds(text: string): string {
   return text.replace(RAW_TOOL_ID_PATTERN, (id) => formatToolTitle(id));
+}
+
+/** What `toolStepWhere` needs from a tool item. */
+type ToolStepNames = {
+  toolName?: string | null;
+  title?: string | null;
+  buzzToolName?: string | null;
+};
+
+/** The MCP server `colony-mac-mcp` registers as: its tools are `mac__<tool>`. */
+const MAC_TOOL_PREFIX = /^mac__/i;
+
+/**
+ * Where one tool step of an agent ran, in the exact words of the plan: "on
+ * {mac}" for a tool of the lending Mac (MCP server `mac`), "in the cloud" for
+ * any other tool of a cloud agent, nothing for an agent that works on the Mac.
+ * The prefix is the server's own, never a loose match on the word "mac".
+ */
+export function toolStepWhere(
+  item: ToolStepNames,
+  context: { cloud: boolean; macName: string | null },
+): string | null {
+  if (!context.cloud) return null;
+  const onMac = [item.toolName, item.title, item.buzzToolName].some(
+    (name) => typeof name === "string" && MAC_TOOL_PREFIX.test(name.trim()),
+  );
+  if (!onMac) return stepInTheCloud();
+  return context.macName ? stepOnMac(context.macName) : STEP_ON_YOUR_MAC;
 }
