@@ -74,7 +74,8 @@ fn file_name(path: &str) -> String {
 
 /// The part of a tool name after the server prefix (`mac__shell` is `shell`).
 fn bare_name(name: &str) -> &str {
-    name.rsplit("__").next().unwrap_or(name)
+    // Server names never contain `__`, so the first one is the separator.
+    name.split_once("__").map_or(name, |(_, bare)| bare)
 }
 
 /// The chip text for a tool call, or `None` for calls that are not steps (the
