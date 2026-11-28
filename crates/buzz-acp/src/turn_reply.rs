@@ -360,6 +360,7 @@ fn build_reply(rest: &RestClient, plan: &ReplyPlan, content: &str) -> Result<nos
         &[],
     )
     .map_err(|error| format!("build failed: {error}"))?
+    .tags(crate::step_labels::current_tags())
     .sign_with_keys(&rest.keys)
     .map_err(|error| format!("sign failed: {error}"))
 }
