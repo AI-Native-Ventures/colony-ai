@@ -19,6 +19,7 @@ mod initial_window;
 mod key_backup;
 mod link_preview_tags;
 mod linux_media;
+mod mac_hands;
 #[cfg(target_os = "macos")]
 mod macos_notifications;
 mod managed_agents;
@@ -253,6 +254,7 @@ pub fn run() {
         .manage(terminal_runtime::TerminalSessions::default())
         .manage(factory_runtime::FactoryRuntime::default())
         .manage(archive::sync::ArchiveSyncState::default())
+        .manage(mac_hands::MacHandsHost::default())
         .manage(native_relay_client::NativeRelayClient::new(
             relay_operation_pacer,
         ))
@@ -966,6 +968,9 @@ pub fn run() {
             tray_menu::take_tray_actions,
             #[cfg(target_os = "macos")]
             tray_menu::update_tray_agent_activity,
+            mac_hands::mac_hands_device,
+            mac_hands::set_mac_hands_lending,
+            mac_hands::mac_hands_stop,
         ])
         .build(electron_host::context(tauri::generate_context!()))
         .expect("error while building tauri application");
