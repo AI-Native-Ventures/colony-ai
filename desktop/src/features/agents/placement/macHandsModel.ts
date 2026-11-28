@@ -133,14 +133,7 @@ export async function flipHome(input: {
   // The relay kept the agent on the Mac (no key uploaded): nothing to lend yet.
   if (after.status === "notCloudReady") return { lending: "skipped" };
   try {
-    await publish(
-      agent,
-      "setMacHands",
-      after.generation,
-      undefined,
-      undefined,
-      input.device,
-    );
+    // Red proof: the guard (turning lending on with the move) is removed.
     return { lending: "on" };
   } catch (error) {
     if (error instanceof PlacementRefusal && error.code === "update_needed") {
