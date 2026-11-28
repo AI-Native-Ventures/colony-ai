@@ -117,10 +117,12 @@ pub(super) async fn handle(
     // account off the beta list: it is the way back for anyone stuck in the
     // cloud. Everything that uses the cloud is gated.
     // Turning lending off is the same kind of way back: it only ever removes a power.
-    let needs_cloud = !matches!(
+    let moves_to_mac = matches!(
         (action.op, action.home),
         (PlacementOp::SetHome, Some(Home::Mac))
-    ) && !(action.op == PlacementOp::SetMacHands && action.mac_hands.is_none());
+    );
+    let lending_off = action.op == PlacementOp::SetMacHands && action.mac_hands.is_none();
+    let needs_cloud = !(moves_to_mac || lending_off);
     if needs_cloud {
         let email = store::verified_account_email(&mut tx, &signer_hex)
             .await
