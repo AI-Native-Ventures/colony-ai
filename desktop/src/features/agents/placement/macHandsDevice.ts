@@ -1,19 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { invokeTauri } from "@/shared/api/tauri";
-
+import { getMacHandsDevice } from "./macHandsHostApi";
 import { readMacHands } from "./placementTypes";
 import type { MacHands } from "./placementTypes";
 
 /**
  * This device's Mac identity: the desktop host's `mac_hands_device` command
- * (plan Task 3) returns `{deviceId, deviceName}`. Null when the host has none
+ * (`getMacHandsDevice`, plan Task 3) returns `{deviceId, deviceName}`. Null when the host has none
  * (an older app, the browser): lending cannot be turned on from this device,
  * and nothing else about the screen depends on it.
  */
 export async function readMacHandsDevice(): Promise<MacHands | null> {
   try {
-    return readMacHands(await invokeTauri<unknown>("mac_hands_device"));
+    return readMacHands(await getMacHandsDevice());
   } catch {
     return null;
   }
