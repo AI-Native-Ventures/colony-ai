@@ -57,6 +57,9 @@ pub(crate) const WAIT_TAG_NAME: &str = "mac_wait";
 /// Prompt tag of a request fed back to the agent when the Mac returns.
 pub(crate) const MAC_BACK_TAG: &str =
     "mac_back: your owner's Mac is on again, finish this request now";
+/// Owner-signed addressable event, `d` = wait id, content `{"v":1,"notify":bool}`:
+/// whether the owner wants a notification when the task is done. No event means yes.
+pub(crate) const KIND_MAC_WAIT_PREFS: u16 = 30683;
 /// The card's promise.
 pub(crate) const FINISH_LATER_LINE: &str = "I'll finish this when your Mac is back.";
 /// The card's title when the model gave no need.
@@ -292,13 +295,18 @@ pub(crate) trait MacRelay {
         wait_id: &str,
         notice: &str,
     ) -> Result<(), String>;
-    /// Posts a plain message into the request's thread (the one that notifies).
+    /// Posts a plain message into the request's thread. With `notify_owner`
+    /// (the owner's pubkey hex) it carries a `p` tag for the owner, which is what
+    /// notifies on every device.
     async fn post_message(
         &self,
         channel_id: Uuid,
         thread: &ThreadTags,
         content: &str,
+        notify_owner: Option<&str>,
     ) -> Result<(), String>;
+    /// The owner's latest Notify me choice for `wait_id`; `None` when they made none.
+    async fn wait_notify(&self, owner: &PublicKey, wait_id: &str) -> Result<Option<bool>, String>;
     /// The original request, by event id.
     async fn fetch_event(&self, event_id: &str) -> Result<Option<Event>, String>;
     /// The card the agent posted for `wait_id` in `channel_id`, found by its
@@ -477,17 +485,20 @@ impl MacRelay for RestRelay<'_> {
         channel_id: Uuid,
         thread: &ThreadTags,
         content: &str,
+        notify_owner: Option<&str>,
     ) -> Result<(), String> {
+        let mentions: Vec<&str> = notify_owner.into_iter().collect();
         let event = buzz_sdk::build_message(
             channel_id,
             content,
             thread_ref(thread).as_ref(),
-            &[],
+            &mentions,
             false,
             &[],
             &[],
         )
         .map_err(|e| format!("build failed: {e}"))?
+        .tags(crate::step_labels::current_tags())
         .sign_with_keys(&self.rest.keys)
         .map_err(|e| format!("sign failed: {e}"))?;
         tokio::time::timeout(CALL_TIMEOUT, self.rest.submit_event(&event))
@@ -516,6 +527,35 @@ impl MacRelay for RestRelay<'_> {
     async fn find_card(&self, channel_id: Uuid, wait_id: &str) -> Result<Option<String>, String> {
         self.find_card_event(channel_id, wait_id).await
     }
+
+    async fn wait_notify(&self, owner: &PublicKey, wait_id: &str) -> Result<Option<bool>, String> {
+        let filter = nostr::Filter::new()
+            .kind(nostr::Kind::Custom(KIND_MAC_WAIT_PREFS))
+            .author(*owner)
+            .pubkey(self.rest.keys.public_key())
+            .identifier(wait_id)
+            .limit(1);
+        let answer = tokio::time::timeout(CALL_TIMEOUT, self.rest.query(&[filter]))
+            .await
+            .map_err(|_| "preference lookup timed out".to_owned())?
+            .map_err(|e| e.to_string())?;
+        Ok(notify_in_response(&answer, owner))
+    }
+}
+
+/// The owner's Notify me choice from a `/query` answer: the newest preference
+/// event they signed. Anything not signed by the owner is ignored.
+pub(crate) fn notify_in_response(answer: &serde_json::Value, owner: &PublicKey) -> Option<bool> {
+    answer
+        .as_array()?
+        .iter()
+        .filter_map(|raw| serde_json::from_value::<Event>(raw.clone()).ok())
+        .filter(|event| {
+            event.pubkey == *owner && event.kind == nostr::Kind::Custom(KIND_MAC_WAIT_PREFS)
+        })
+        .max_by_key(|event| event.created_at)
+        .and_then(|event| serde_json::from_str::<serde_json::Value>(&event.content).ok())
+        .and_then(|content| content.get("notify").and_then(serde_json::Value::as_bool))
 }
 
 impl RestRelay<'_> {
@@ -772,6 +812,8 @@ pub(crate) enum PendingOp {
         thread_root: Option<String>,
         thread_parent: Option<String>,
         result: String,
+        #[serde(default)]
+        notify_owner: Option<String>,
     },
     /// The finished task's result is not posted yet (the message that notifies).
     #[serde(rename_all = "camelCase")]
@@ -782,6 +824,8 @@ pub(crate) enum PendingOp {
         thread_parent: Option<String>,
         result: String,
         notice_event: Option<String>,
+        #[serde(default)]
+        notify_owner: Option<String>,
     },
     /// The owner cancelled: the card still says "Needs your Mac".
     #[serde(rename_all = "camelCase")]
@@ -964,6 +1008,17 @@ impl MacHands {
         };
         let thread_root = info.thread.root_event_id.clone();
         let thread_parent = info.thread.parent_event_id.clone();
+        // Notify me is on unless the owner switched it off for this wait. A
+        // lookup that fails keeps the default: a missed result is worse than an
+        // extra ping.
+        let notify = match relay.wait_notify(&self.owner, &wait.id).await {
+            Ok(choice) => choice.unwrap_or(true),
+            Err(error) => {
+                tracing::warn!(%error, wait = %wait.id, "could not read the Notify me choice; notifying");
+                true
+            }
+        };
+        let notify_owner = notify.then(|| self.owner.to_hex());
         let op = match notice {
             Some(notice_event) => PendingOp::FinishCard {
                 id: wait.id.clone(),
@@ -973,6 +1028,7 @@ impl MacHands {
                 thread_root,
                 thread_parent,
                 result,
+                notify_owner,
             },
             None => PendingOp::PostResult {
                 id: wait.id.clone(),
@@ -981,6 +1037,7 @@ impl MacHands {
                 thread_parent,
                 result,
                 notice_event: None,
+                notify_owner,
             },
         };
         self.active().remove(&info.task_root);
@@ -1131,6 +1188,7 @@ impl MacHands {
                     thread_root,
                     thread_parent,
                     result,
+                    notify_owner,
                 } => {
                     let edited = relay
                         .edit_card(
@@ -1150,6 +1208,7 @@ impl MacHands {
                                 thread_parent,
                                 result,
                                 notice_event: Some(notice_event),
+                                notify_owner,
                             };
                         }
                         Err(error) => {
@@ -1165,13 +1224,16 @@ impl MacHands {
                     thread_parent,
                     result,
                     notice_event,
+                    notify_owner,
                 } => {
                     let thread = ThreadTags {
                         root_event_id: thread_root,
                         parent_event_id: thread_parent,
                         mentioned_pubkeys: vec![],
                     };
-                    let posted = relay.post_message(channel_id, &thread, &result).await;
+                    let posted = relay
+                        .post_message(channel_id, &thread, &result, notify_owner.as_deref())
+                        .await;
                     match posted {
                         Ok(()) => {
                             op = PendingOp::Update {
@@ -1522,6 +1584,8 @@ mod tests {
         next_id: StdMutex<u32>,
         /// What `find_card` answers.
         card: StdMutex<Option<String>>,
+        /// What `wait_notify` answers.
+        notify: StdMutex<Option<bool>>,
     }
 
     impl Fake {
@@ -1616,12 +1680,24 @@ mod tests {
             _channel_id: Uuid,
             _thread: &ThreadTags,
             content: &str,
+            notify_owner: Option<&str>,
         ) -> Result<(), String> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("message {content}"));
+            self.calls.lock().unwrap().push(format!(
+                "message {content}{}",
+                if notify_owner.is_some() {
+                    " [p owner]"
+                } else {
+                    ""
+                }
+            ));
             Ok(())
+        }
+        async fn wait_notify(
+            &self,
+            _owner: &PublicKey,
+            _wait_id: &str,
+        ) -> Result<Option<bool>, String> {
+            Ok(*self.notify.lock().unwrap())
         }
         async fn find_card(
             &self,
@@ -1969,7 +2045,7 @@ mod tests {
         let edit = calls.iter().position(|c| c.starts_with("edit")).unwrap();
         let message = calls
             .iter()
-            .position(|c| c == "message Downloads has 3 files.")
+            .position(|c| c == "message Downloads has 3 files. [p owner]")
             .expect("a new message notifies");
         let done = calls
             .iter()
@@ -1986,7 +2062,61 @@ mod tests {
         rig2.hands.after_turn(&relay, &first, "", 100).await;
         let resumed = info(&rig2, &ask2, MAC_BACK_TAG);
         rig2.hands.after_turn(&relay, &resumed, "  ", 200).await;
-        assert!(relay.calls().iter().any(|c| c == "message Finished."));
+        assert!(relay
+            .calls()
+            .iter()
+            .any(|c| c == "message Finished. [p owner]"));
+    }
+
+    #[tokio::test]
+    async fn notify_me_off_leaves_the_owner_tag_off_the_result() {
+        let rig = rig();
+        let relay = Fake::default();
+        *relay.notify.lock().unwrap() = Some(false);
+        let ask = event_by(&rig.owner, "ask", vec![]);
+        let first = info(&rig, &ask, "@mention");
+        offline(&rig, &first.turn_event, None);
+        rig.hands.after_turn(&relay, &first, "", 100).await;
+        let resumed = info(&rig, &ask, MAC_BACK_TAG);
+        rig.hands
+            .after_turn(&relay, &resumed, "All done.", 200)
+            .await;
+        let calls = relay.calls();
+        assert!(calls.iter().any(|c| c == "message All done."), "{calls:?}");
+        assert_eq!(
+            relay.count("edit wait-1 needsMacDone"),
+            1,
+            "the card edit happens either way"
+        );
+    }
+
+    #[test]
+    fn the_notify_choice_is_the_newest_one_the_owner_signed() {
+        let owner = Keys::generate();
+        let stranger = Keys::generate();
+        let prefs = |keys: &Keys, notify: bool, at: u64| {
+            EventBuilder::new(
+                Kind::Custom(KIND_MAC_WAIT_PREFS),
+                format!(r#"{{"v":1,"notify":{notify}}}"#),
+            )
+            .tags([nostr::Tag::parse(["d", "wait-1"]).unwrap()])
+            .custom_created_at(nostr::Timestamp::from(at))
+            .sign_with_keys(keys)
+            .unwrap()
+        };
+        let answer = serde_json::json!([
+            prefs(&owner, true, 10),
+            prefs(&owner, false, 20),
+            prefs(&stranger, true, 30)
+        ]);
+        assert_eq!(
+            notify_in_response(&answer, &owner.public_key()),
+            Some(false)
+        );
+        assert_eq!(
+            notify_in_response(&serde_json::json!([]), &owner.public_key()),
+            None
+        );
     }
 
     #[tokio::test]

@@ -2374,6 +2374,7 @@ pub async fn run_prompt_task(
     // Cloud machine that borrows the owner's Mac: tell the proxy who started
     // this turn before the agent can call it, and remember whether the owner
     // wrote all of it (only then does a new session get the Mac tools).
+    crate::step_labels::begin_turn();
     let mac_turn = crate::mac_hands::current().and_then(|hands| match &batch {
         Some(b) => {
             hands.begin_turn(b);

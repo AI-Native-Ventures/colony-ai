@@ -29,6 +29,7 @@ mod role_context;
 mod scope;
 mod setup_mode;
 mod startup_watch;
+mod step_labels;
 mod tool_permissions;
 mod turn_reply;
 mod usage;
@@ -2950,6 +2951,7 @@ async fn tokio_main() -> Result<()> {
     // owner's Mac through the `mac` MCP server (see `mac_hands`). Needs the
     // owner: without one nothing can be lent, and nothing is.
     if cloud_boot::home_token().is_some() {
+        step_labels::enable();
         if let (Some(lend), Some(owner)) = (
             mac_hands::MacLend::from_lookup(|name| std::env::var(name).ok()),
             startup_owner
@@ -7878,6 +7880,17 @@ fn build_mcp_servers(config: &Config) -> Vec<McpServer> {
                         });
                     }
                 }
+            }
+            // A cloud machine: tell the Colony CLI where the turn's step log is,
+            // so the agent's chat replies carry the same chips as the harness's.
+            if cloud_boot::home_token().is_some() {
+                env.push(EnvVar {
+                    name: step_labels::STEPS_FILE_VAR.into(),
+                    value: colony_mac_mcp::files::run_dir_from_env()
+                        .join(step_labels::STEPS_FILE)
+                        .to_string_lossy()
+                        .into_owned(),
+                });
             }
             env
         },

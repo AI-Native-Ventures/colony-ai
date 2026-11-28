@@ -952,6 +952,7 @@ pub async fn cmd_send_message(
         }
     };
 
+    let builder = builder.tags(step_tags_from_env());
     let event = client.sign_event(builder)?;
     let emitted_mentions = event_mention_pubkeys(&event);
     let resp = client.submit_event(event).await?;
@@ -965,6 +966,42 @@ pub async fn cmd_send_message(
     }
     println!("{output}");
     Ok(())
+}
+
+/// Step chips for a reply sent from a cloud machine: the harness keeps the
+/// running turn's tool calls in the file named by `COLONY_STEPS_FILE`
+/// (`{"steps":[{"label","place"}],"more":n}`), and every reply of that turn
+/// carries them as `["colony_step", label, place]` tags, plus
+/// `["colony_steps_more", n]`. No variable, or an unreadable file, means no tags.
+fn step_tags_from_env() -> Vec<nostr::Tag> {
+    let Some(path) = std::env::var_os("COLONY_STEPS_FILE") else {
+        return vec![];
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return vec![];
+    };
+    let Ok(log) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return vec![];
+    };
+    let mut tags: Vec<nostr::Tag> = log["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(3)
+        .filter_map(|step| {
+            let label = step["label"].as_str()?;
+            let place = step["place"]
+                .as_str()
+                .filter(|p| matches!(*p, "mac" | "cloud"))?;
+            nostr::Tag::parse(["colony_step", label, place]).ok()
+        })
+        .collect();
+    if let Some(more) = log["more"].as_u64().filter(|more| *more > 0) {
+        if let Ok(tag) = nostr::Tag::parse(["colony_steps_more", more.to_string().as_str()]) {
+            tags.push(tag);
+        }
+    }
+    tags
 }
 
 pub struct SendDiffParams {
