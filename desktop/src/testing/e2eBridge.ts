@@ -2238,6 +2238,8 @@ declare global {
       event: string,
       payload: unknown,
     ) => Promise<void>;
+    /** Agents the Mac hands banner's Stop button was pressed for. */
+    __BUZZ_E2E_MAC_HANDS_STOPS__?: string[];
     __BUZZ_E2E_SET_MOCK_HUDDLE_SNAPSHOT__?: (input: {
       members: MockHuddleMemberSeed[];
       transcriptionEnabled: boolean;
@@ -25524,6 +25526,16 @@ export function maybeInstallE2eTauriMocks() {
         return config?.mock?.colonyCreditsGatewayEnabled ?? false;
       case "set_placement_cache":
         return null;
+      case "set_mac_hands_lending":
+        return null;
+      case "mac_hands_stop": {
+        const stopArgs = payload as { agent?: string } | undefined;
+        window.__BUZZ_E2E_MAC_HANDS_STOPS__ = [
+          ...(window.__BUZZ_E2E_MAC_HANDS_STOPS__ ?? []),
+          String(stopArgs?.agent ?? ""),
+        ];
+        return null;
+      }
       case "get_cloud_capabilities":
         return (
           config?.mock?.cloudCapabilities ?? {

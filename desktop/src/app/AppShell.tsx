@@ -56,7 +56,9 @@ import { useAgentsDataRefresh } from "@/features/agents/lib/useAgentsDataRefresh
 import { useManagedAgentRuntimeReconciliation } from "@/features/agents/useManagedAgentRuntimeReconciliation";
 import { useAutoRestartPolicy } from "@/features/agents/lib/useAutoRestartPolicy";
 import { useCofounderScoutKeepAlive } from "@/features/cofounder/useCofounderScoutKeepAlive";
+import { MacHandsBanner } from "@/features/agents/placement/MacHandsBanner";
 import { useCloudBundleSync } from "@/features/agents/placement/useCloudBundleSync";
+import { useMacHandsLendingSync } from "@/features/agents/placement/useMacHandsLendingSync";
 import { usePlacementSync } from "@/features/agents/placement/usePlacementSync";
 import { useMentionReconciler } from "@/features/messages/ui/useMentionReconciler";
 import { usePersonaSync } from "@/features/agents/lib/usePersonaSync";
@@ -251,6 +253,8 @@ export function AppShell() {
   // Where each agent works (This Mac or the cloud): keeps this Mac from running
   // a second copy of an agent that works in the cloud.
   usePlacementSync();
+  // Tells the native host which cloud agents lend this Mac to them.
+  useMacHandsLendingSync();
   // Makes this Mac's agents cloud-ready in the background, when the relay says
   // this account may use cloud agents.
   useCloudBundleSync();
@@ -800,6 +804,7 @@ export function AppShell() {
   });
   return (
     <PreventSleepProvider>
+      <MacHandsBanner />
       <AppShellTrayMenu
         channels={channels}
         goChannel={goChannel}
