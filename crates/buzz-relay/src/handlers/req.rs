@@ -1576,18 +1576,25 @@ pub(crate) fn engram_filters_authorized(filters: &[Filter], authed_pubkey_hex: &
 ///
 /// The owner signs a "Notify me" choice and the agent is in `#p`, so only those
 /// two may enumerate them: `authors=[self]` (the owner's devices) or `#p=[self]`
-/// (the agent). Unlike engrams there is no `ids` exemption.
+/// (the agent). A filter that names the kind gets no `ids` exemption; a kindless
+/// id lookup is exempt, as it is for the p-gate.
 pub(crate) fn mac_wait_prefs_filters_authorized(
     filters: &[Filter],
     authed_pubkey_hex: &str,
 ) -> bool {
     let p_tag = nostr::SingleLetterTag::lowercase(nostr::Alphabet::P);
     filters.iter().all(|filter| {
-        let can_match = filter.kinds.as_ref().is_none_or(|ks| {
+        let names_kind = filter.kinds.as_ref().is_some_and(|ks| {
             ks.iter()
                 .any(|k| k.as_u16() as u32 == buzz_core::kind::KIND_MAC_WAIT_PREFS)
         });
+        let can_match = names_kind || filter.kinds.is_none();
         if !can_match {
+            return true;
+        }
+        // A kindless id lookup is exempt, like the p-gate's (a result is only
+        // reachable by knowing its id); a filter that names this kind is not.
+        if !names_kind && filter.ids.as_ref().is_some_and(|ids| !ids.is_empty()) {
             return true;
         }
         let authors_ok = filter.authors.as_ref().is_some_and(|authors| {
@@ -2484,6 +2491,11 @@ mod tests {
             &[Filter::new()
                 .kind(kind)
                 .id(nostr::EventId::from_hex(&"00".repeat(32)).unwrap())],
+            &owner_hex
+        ));
+        // A kindless id lookup stays exempt (the NIP-DV bypass tests rely on it).
+        assert!(mac_wait_prefs_filters_authorized(
+            &[Filter::new().id(nostr::EventId::from_hex(&"00".repeat(32)).unwrap())],
             &owner_hex
         ));
         // Other kinds are not affected.
