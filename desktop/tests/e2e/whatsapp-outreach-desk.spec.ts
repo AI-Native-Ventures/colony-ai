@@ -416,6 +416,80 @@ test.describe("Outreach desk", () => {
       .toBe(true);
   });
 
+  test("a stop the owner cannot lift is one short notice per tab, and the desk stays readable", async ({
+    page,
+  }) => {
+    // GUARD: the Outreach tabs must not be buried under their own notices. The owner's desk
+    // had the same four-line stop notice on every tab, a second copy as a card on Needs you,
+    // and in Chats the notice pushed the chat list off the screen.
+    await installWhatsAppMockBridge(page, "light", {
+      deskFixture: true,
+      queuedFixture: true,
+      qualityStop: 263,
+    });
+    await installLogoPreview(page);
+    // The owner's window.
+    await page.setViewportSize({ width: 1728, height: 1117 });
+    await openOutreachFromHome(page);
+    const shot = (name: string) =>
+      captureSafetyShot(
+        page,
+        `${process.env.OUTREACH_UI_SHOT_LABEL ?? "after"}-${name}.png`,
+      );
+    const banner = page.getByTestId("whatsapp-send-health-banner");
+    const bannerHeight = async () =>
+      (await banner.boundingBox())?.height ?? Number.POSITIVE_INFINITY;
+
+    // Needs you.
+    await expect(page.getByTestId("outreach-desk-needs-you")).toBeVisible();
+    await expect(banner).toBeVisible();
+    await shot("needs-you");
+    await expect(banner).toContainText("263 messages are waiting");
+    expect(await bannerHeight()).toBeLessThanOrEqual(64);
+    // Nothing here needs the owner, so there is no second copy as a card and no count for it.
+    await expect(page.getByTestId("outreach-needs-send-health")).toHaveCount(0);
+    // The explanation and the steps are one press away, not always on screen.
+    await expect(banner.getByText("Open WhatsApp Manager")).toBeHidden();
+    await banner.getByText("Details").click();
+    await expect(banner.getByText("Open WhatsApp Manager")).toBeVisible();
+    await banner.getByText("Details").click();
+
+    // Pipeline.
+    await page.getByTestId("channel-view-tab-pipeline").click();
+    await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
+    await expect(banner).toBeVisible();
+    await shot("pipeline");
+    expect(await bannerHeight()).toBeLessThanOrEqual(64);
+    const queuedCard = page
+      .locator('.c3wa-pipeline-column[data-stage="queued"]')
+      .getByTestId(`outreach-pipeline-card-${QUEUED_LEAD_WA_ID}`);
+    await expect(queuedCard).toBeVisible();
+    // A long batch note is one line on the card, not a paragraph.
+    expect((await queuedCard.boundingBox())?.height ?? 999).toBeLessThan(230);
+    // A card does not repeat the name of the column it is in.
+    await expect(
+      page
+        .locator('.c3wa-pipeline-column[data-stage="contacted"]')
+        .locator(".c3wa-pipeline-stage-chip.is-contacted"),
+    ).toHaveCount(0);
+
+    // Chats: the notice is one line above the list, and the list starts high on the screen.
+    await page.getByTestId("channel-view-tab-chats").click();
+    await expect(banner).toBeVisible();
+    await shot("chats");
+    expect(await bannerHeight()).toBeLessThanOrEqual(64);
+    const firstChat = page
+      .locator('[data-testid^="whatsapp-contact-"]')
+      .first();
+    await expect(firstChat).toBeVisible();
+    expect((await firstChat.boundingBox())?.y ?? 9999).toBeLessThan(420);
+    // The filters are one row.
+    const filters = page.getByRole("tablist", { name: "Filter contacts" });
+    expect((await filters.boundingBox())?.height ?? 999).toBeLessThanOrEqual(
+      48,
+    );
+  });
+
   test("Meta engagement limits show Not delivered and schedule a delayed per-contact retry", async ({
     page,
   }) => {

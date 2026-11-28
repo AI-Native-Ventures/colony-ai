@@ -55,6 +55,7 @@ import {
   resolveOutreachContactIdentity,
 } from "./outreachDeskUtils";
 import {
+  accountRecoveryCount,
   WhatsAppSendHealthBanner,
   WhatsAppSendHealthNeedsCard,
 } from "./WhatsAppSendHealthNotice";
@@ -456,12 +457,15 @@ function NeedsContactCard({
           </span>
         </div>
         <p className="c3wa-desk-contact-meta">
-          {identity.personName ? `${identity.personName} · ` : ""}
-          {identity.phone}
-          {identity.location
-            ? ` · ${identity.location.split(",")[0].trim()}`
-            : ""}
-          {dateLabel ? ` · ${dateLabel}` : ""}
+          {[
+            identity.personName,
+            // A contact with no name is titled by its number: do not print it twice.
+            identity.phone === identity.displayName ? null : identity.phone,
+            identity.location?.split(",")[0].trim(),
+            dateLabel,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
         {readyToCall ? (
           <WhatsAppCallBriefSummary
@@ -611,7 +615,12 @@ export function OutreachDeskNeedsYou({
   );
   const pendingBatches = batchesQuery.data ?? [];
   const unknownSends = unknownSendsQuery.data ?? [];
-  const hasSendHealthNeed = canManage && Boolean(status?.sendHealth);
+  // A stop is something that needs the owner only when there is something to press. One that
+  // lifts by itself is a notice, not a task, and is not counted.
+  const hasSendHealthNeed =
+    canManage &&
+    Boolean(status?.sendHealth) &&
+    accountRecoveryCount(status) > 0;
   const needsCount =
     pendingBatches.length +
     unknownSends.length +
@@ -776,7 +785,7 @@ export function OutreachDeskNeedsYou({
 
   return (
     <main
-      className="c3wa-root c3wa-desk c3wa-desk-needs"
+      className={`c3wa-root c3wa-desk c3wa-desk-needs${mapDesk ? " is-map-desk" : ""}`}
       data-testid="outreach-desk-needs-you"
     >
       {mapDesk ? (
@@ -797,7 +806,12 @@ export function OutreachDeskNeedsYou({
       )}
       {!mapDesk ? <WhatsAppRateLimitNotice /> : null}
       {status ? (
-        <WhatsAppSendHealthBanner canManage={canManage} status={status} />
+        <WhatsAppSendHealthBanner
+          canManage={canManage}
+          // The card below already says it, with the button.
+          showStop={!hasSendHealthNeed}
+          status={status}
+        />
       ) : null}
 
       {actionError ? (

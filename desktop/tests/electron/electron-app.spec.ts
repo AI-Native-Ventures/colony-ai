@@ -90,6 +90,41 @@ function hasChannelTag(tags: string[][], channelId: string) {
   return tags.some((tag) => tag[0] === "h" && tag[1] === channelId);
 }
 
+test("an update quit closes the window and ends the app instead of leaving it running hidden", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  // GUARD: quit-coordinator.mjs as wired in main.mjs, in the real app. Once an update is
+  // staged, Electron's updater says so (`before-quit-for-update`), closes every window and
+  // quits only when all of them are closed. The main window used to refuse the close on macOS
+  // and hide instead, so the app stayed alive with no window and the installer waited for
+  // ever. This does exactly what the updater does and expects the app to end.
+  const userDataDir = createUserDataDir(testInfo);
+  const applications: RunningElectron[] = [];
+  try {
+    const running = await launchElectron(userDataDir);
+    applications.push(running);
+    const ended = new Promise<"ended">((resolve) =>
+      running.application.once("close", () => resolve("ended")),
+    );
+    await running.application.evaluate(({ autoUpdater, BrowserWindow }) => {
+      autoUpdater.emit("before-quit-for-update");
+      for (const window of BrowserWindow.getAllWindows()) window.close();
+    });
+    // No real installer asks the app to terminate here, so the app quits by itself after its
+    // ten second wait for one.
+    const outcome = await Promise.race([
+      ended,
+      new Promise<"still running">((resolve) =>
+        setTimeout(() => resolve("still running"), 45_000),
+      ),
+    ]);
+    expect(outcome).toBe("ended");
+    running.closed = true;
+  } finally {
+    await finishElectronTest(testInfo, userDataDir, applications);
+  }
+});
+
 test("real Electron reaches the onboarding landing without a native startup error", async ({
   browserName: _browserName,
 }, testInfo) => {
