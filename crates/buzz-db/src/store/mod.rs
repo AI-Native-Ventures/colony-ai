@@ -22,6 +22,8 @@ pub mod channel;
 pub mod channel_members;
 /// Cloud agent registry, boot tokens and the durable Fly operation journal.
 pub mod cloud_agents;
+/// Tasks of cloud agents that wait for the owner's Mac to come back.
+pub mod cloud_mac_waits;
 /// Community lifecycle and host-map persistence.
 /// Durable queue of wakes for Scout in co-founder mode.
 pub mod cofounder_wakes;

@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-use buzz_core::agent_placement::{Home, PlacementStatus};
+use buzz_core::agent_placement::{Home, MacHands, PlacementStatus};
 use buzz_core::CommunityId;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -35,7 +35,8 @@ macro_rules! agent_columns {
         "community_id, agent_pubkey, owner_pubkey, home, generation, \
          cloud_model, status, wrapped_dek, sealed_nsec, nonce, kek_id, auth_tag, config, \
          config_version, fly_machine_id, fly_volume_id, home_token_hash, wake_attempts, \
-         last_wake_at, last_error, created_at, updated_at"
+         last_wake_at, last_error, created_at, updated_at, \
+         mac_hands_device_id, mac_hands_device_name, mac_online"
     };
 }
 
@@ -69,6 +70,8 @@ impl fmt::Debug for BundleRow {
         f.debug_struct("BundleRow")
             .field("community", &self.community)
             .field("config_version", &self.config_version)
+            .field("mac_hands", &self.mac_hands)
+            .field("mac_online", &self.mac_online)
             .field("secrets", &"<redacted>")
             .finish()
     }
@@ -153,6 +156,11 @@ pub struct CloudAgentRow {
     pub created_at: DateTime<Utc>,
     /// Last change time.
     pub updated_at: DateTime<Utc>,
+    /// The Mac the owner lends to this agent while it is on, when lending is on.
+    pub mac_hands: Option<MacHands>,
+    /// `true` while the head says that Mac is connected. Flips only when the
+    /// Mac comes or goes, never on a single heartbeat.
+    pub mac_online: bool,
 }
 
 impl fmt::Debug for CloudAgentRow {
@@ -301,7 +309,24 @@ fn agent_from_row(row: &PgRow) -> Result<CloudAgentRow> {
         last_error: row.try_get("last_error")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
+        mac_hands: mac_hands_from_row(row)?,
+        mac_online: row.try_get("mac_online")?,
     })
+}
+
+fn mac_hands_from_row(row: &PgRow) -> Result<Option<MacHands>> {
+    let device_id: Option<String> = row.try_get("mac_hands_device_id")?;
+    let device_name: Option<String> = row.try_get("mac_hands_device_name")?;
+    match (device_id, device_name) {
+        (Some(device_id), Some(device_name)) => Ok(Some(MacHands {
+            device_id,
+            device_name,
+        })),
+        (None, None) => Ok(None),
+        _ => Err(DbError::InvalidData(
+            "mac hands device id and name must be set together".to_string(),
+        )),
+    }
 }
 
 fn check_pubkey(name: &str, value: &[u8]) -> Result<()> {
@@ -958,6 +983,11 @@ impl Db {
             .bind(agent)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM cloud_mac_waits WHERE community_id = $1 AND agent_pubkey = $2")
+            .bind(community.as_uuid())
+            .bind(agent)
+            .execute(&mut *tx)
+            .await?;
         let deleted =
             sqlx::query("DELETE FROM cloud_agents WHERE community_id = $1 AND agent_pubkey = $2")
                 .bind(community.as_uuid())
@@ -1147,6 +1177,91 @@ pub async fn set_cloud_model_in(
     .execute(conn)
     .await?;
     Ok(result.rows_affected() == 1)
+}
+
+/// Turn "Use this Mac when it's on" on (`Some`) or off (`None`) for an agent that
+/// has a bundle. Does not touch the generation: lending never restarts the cloud
+/// machine. The online mirror goes back to `false` unless the same Mac stays
+/// named, so the head never says a Mac is connected that nobody named. Returns
+/// `false` when the agent has no row.
+pub async fn set_mac_hands_in(
+    conn: &mut sqlx::PgConnection,
+    community: CommunityId,
+    agent: &[u8],
+    mac: Option<&MacHands>,
+) -> Result<bool> {
+    let result = sqlx::query(
+        "UPDATE cloud_agents SET mac_hands_device_id = $3, mac_hands_device_name = $4, \
+             mac_online = CASE WHEN $3::text IS NOT NULL AND mac_hands_device_id = $3 \
+                               THEN mac_online ELSE false END, \
+             updated_at = now() \
+         WHERE community_id = $1 AND agent_pubkey = $2",
+    )
+    .bind(community.as_uuid())
+    .bind(agent)
+    .bind(mac.map(|m| m.device_id.as_str()))
+    .bind(mac.map(|m| m.device_name.as_str()))
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// One agent whose head currently says its Mac is connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacOnlineRow {
+    /// Community the agent belongs to.
+    pub community: CommunityId,
+    /// Agent pubkey, 32 bytes.
+    pub agent_pubkey: Vec<u8>,
+    /// The Mac that is named.
+    pub device_id: String,
+}
+
+impl Db {
+    /// Move the "Mac connected" mirror for the Mac named `device_id`. Returns
+    /// `true` only when the value changed, so the caller re-publishes the head
+    /// on the edge and never on a repeat. A Mac that is no longer the named one
+    /// changes nothing.
+    pub async fn set_mac_online(
+        &self,
+        community: CommunityId,
+        agent: &[u8],
+        device_id: &str,
+        online: bool,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE cloud_agents SET mac_online = $4, updated_at = now() \
+             WHERE community_id = $1 AND agent_pubkey = $2 AND mac_hands_device_id = $3 \
+               AND mac_online <> $4",
+        )
+        .bind(community.as_uuid())
+        .bind(agent)
+        .bind(device_id)
+        .bind(online)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Every agent whose head says its Mac is connected, across communities.
+    /// The sweep that notices a Mac going away reads it once a minute.
+    pub async fn list_mac_online_agents(&self) -> Result<Vec<MacOnlineRow>> {
+        let rows = sqlx::query(
+            "SELECT community_id, agent_pubkey, mac_hands_device_id FROM cloud_agents \
+             WHERE mac_online AND mac_hands_device_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(MacOnlineRow {
+                    community: CommunityId::from_uuid(row.try_get("community_id")?),
+                    agent_pubkey: row.try_get("agent_pubkey")?,
+                    device_id: row.try_get("mac_hands_device_id")?,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Clear a failed wake so the next message or `Try again` starts fresh: the
