@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
 import 'package:image_picker/image_picker.dart';
@@ -49,6 +50,8 @@ import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/shared/agent_placement/agent_placement_provider.dart';
+import 'package:buzz/shared/agent_placement/agent_placement_records.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/company/goals/goal_repository.dart';
 import 'package:buzz/shared/company/goals/goal_records.dart';
@@ -212,6 +215,7 @@ NostrEvent _edit({
   required String targetId,
   required String content,
   int createdAt = 2000,
+  List<List<String>> extraTags = const [],
 }) => NostrEvent(
   id: id,
   pubkey: 'abc123',
@@ -220,6 +224,7 @@ NostrEvent _edit({
   tags: [
     ['h', _channelId],
     ['e', targetId],
+    ...extraTags,
   ],
   content: content,
   sig: '',
@@ -287,6 +292,7 @@ Widget _buildTestable({
   String profileDisplayName = 'Self',
   bool showCaptureSystemBars = false,
   bool debugShowCheckedModeBanner = true,
+  List<Override> extraOverrides = const [],
 }) {
   final resolvedChannel = channel ?? _testChannel;
   final navigatorKey = GlobalKey<NavigatorState>();
@@ -447,6 +453,7 @@ Widget _buildTestable({
       ),
       // Compose bar drafts persist through SharedPreferences.
       savedPrefsProvider.overrideWithValue(_testPrefs),
+      ...extraOverrides,
     ],
     child: MaterialApp(
       debugShowCheckedModeBanner: debugShowCheckedModeBanner,
@@ -10884,6 +10891,270 @@ void main() {
       expect(findRichText('One'), findsNothing);
       expect(findRichText('Two'), findsOneWidget);
       expect(findRichText('Three'), findsNothing);
+    });
+  });
+
+  group('Cloud brain, Mac hands', () {
+    const agent = 'alice';
+    AgentPlacement placement({
+      AgentHome home = AgentHome.cloud,
+      MacHands? macHands,
+      bool macOnline = false,
+    }) => AgentPlacement(
+      agent: agent,
+      owner: 'self',
+      home: home,
+      generation: 1,
+      status: home == AgentHome.cloud ? AgentPlacementStatus.asleep : null,
+      macHands: macHands,
+      macOnline: macOnline,
+    );
+
+    Future<void> pumpDm(WidgetTester tester, AgentPlacement? value) async {
+      final dmChannel = Channel(
+        id: _channelId,
+        name: 'DM',
+        channelType: 'dm',
+        visibility: 'private',
+        description: 'Direct message',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        participants: const ['Self', 'Scout'],
+        participantPubkeys: const ['self', agent],
+        isMember: true,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: dmChannel,
+          users: const {
+            agent: UserProfile(
+              pubkey: agent,
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          extraOverrides: [
+            agentPlacementProvider(
+              agent,
+            ).overrideWith((ref) => Stream.value(value)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('chat header reads "In the cloud · Mac is off"', (
+      tester,
+    ) async {
+      await pumpDm(
+        tester,
+        placement(
+          macHands: const MacHands(deviceId: 'd1', deviceName: 'Lerato Mac'),
+        ),
+      );
+
+      expect(find.text('In the cloud · Mac is off'), findsOneWidget);
+      expect(find.text('Direct message · AI agent'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('dm-header-mac-dot-off')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('chat header reads "Mac connected" while the Mac is on', (
+      tester,
+    ) async {
+      await pumpDm(
+        tester,
+        placement(
+          macHands: const MacHands(deviceId: 'd1', deviceName: 'Lerato Mac'),
+          macOnline: true,
+        ),
+      );
+
+      expect(find.text('In the cloud · Mac connected'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('dm-header-mac-dot-on')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('chat header says only "In the cloud" without lending', (
+      tester,
+    ) async {
+      await pumpDm(tester, placement());
+
+      expect(find.text('In the cloud'), findsOneWidget);
+      expect(find.byKey(const ValueKey('dm-header-mac-dot-off')), findsNothing);
+    });
+
+    testWidgets('chat header keeps its usual line for a Mac agent', (
+      tester,
+    ) async {
+      await pumpDm(tester, placement(home: AgentHome.mac));
+      expect(find.text('Direct message · AI agent'), findsOneWidget);
+
+      await pumpDm(tester, null);
+      expect(find.text('Direct message · AI agent'), findsOneWidget);
+    });
+
+    testWidgets('a needsMac message renders the Needs your Mac card', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content:
+                  "Acme proposal v3.docx, as a PDF. I'll finish this when your Mac is back.",
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('mac-notice-needs')), findsOneWidget);
+      expect(find.text('Needs your Mac'), findsOneWidget);
+      expect(
+        find.text(
+          "Acme proposal v3.docx, as a PDF. I'll finish this when your Mac is back.",
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('mac-notice-done')), findsNothing);
+    });
+
+    testWidgets('the edit that adds needsMacDone turns the card to Done', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'notice1',
+              pubkey: 'agent',
+              content: "Acme proposal. I'll finish this when your Mac is back.",
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+            _edit(
+              id: 'done1',
+              targetId: 'notice1',
+              content: 'Your Mac came back at 19:04. Scout sent the proposal.',
+              createdAt: 2000,
+              extraTags: const [
+                ['colony_notice', 'needsMacDone'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('mac-notice-done')), findsOneWidget);
+      expect(find.byKey(const ValueKey('mac-notice-needs')), findsNothing);
+      expect(find.text('Done'), findsOneWidget);
+      expect(find.text('Needs your Mac'), findsNothing);
+      expect(
+        find.text('Your Mac came back at 19:04. Scout sent the proposal.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('an agent profile sheet shows where the agent works', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(id: 'm1', pubkey: 'agent', content: 'Hello from Scout'),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          extraOverrides: [
+            agentPlacementProvider('agent').overrideWith(
+              (ref) => Stream.value(
+                const AgentPlacement(
+                  agent: 'agent',
+                  owner: 'self',
+                  home: AgentHome.cloud,
+                  generation: 1,
+                  status: AgentPlacementStatus.asleep,
+                  macHands: MacHands(deviceId: 'd1', deviceName: 'Lerato Mac'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(AvatarImageContent).first);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(UserProfileSheet), findsOneWidget);
+      expect(find.text('WHERE SCOUT WORKS'), findsOneWidget);
+      expect(find.text('Mac is off'), findsOneWidget);
+    });
+
+    testWidgets('other notices keep their ordinary message text', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'busy1',
+              pubkey: 'agent',
+              content: 'Free AI is busy right now.',
+              extraTags: const [
+                ['colony_notice', 'freeAiBusy'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('mac-notice-needs')), findsNothing);
+      expect(findRichText('Free AI is busy right now.'), findsOneWidget);
     });
   });
 

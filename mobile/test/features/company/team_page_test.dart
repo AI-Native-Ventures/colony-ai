@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:buzz/features/company/team_page.dart';
+import 'package:buzz/shared/agent_placement/agent_placement_provider.dart';
+import 'package:buzz/shared/agent_placement/agent_placement_records.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_membership_provider.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -16,6 +18,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 
 const _owner =
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -55,6 +58,76 @@ void main() {
     expect(find.text('Agent Test'), findsOneWidget);
     expect(find.text('Member Test'), findsOneWidget);
     expect(find.text('Operations lead · Terminated'), findsOneWidget);
+  });
+
+  testWidgets('an AI employee in the cloud shows where it works', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _teamApp(
+        extraOverrides: [
+          agentPlacementProvider(_employee).overrideWith(
+            (ref) => Stream.value(
+              const AgentPlacement(
+                agent: _employee,
+                owner: _owner,
+                home: AgentHome.cloud,
+                generation: 2,
+                status: AgentPlacementStatus.asleep,
+                macHands: MacHands(
+                  deviceId: 'dev-1',
+                  deviceName: "Lerato's MacBook Pro",
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Agent Test'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('WHERE AGENT TEST WORKS'), findsOneWidget);
+    expect(find.text("Use this Mac when it's on"), findsOneWidget);
+    expect(find.text('Mac is off'), findsOneWidget);
+    expect(
+      find.text(
+        'Agent Test works on its cloud computer until your Mac is back',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a human member never shows where it works', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _teamApp(
+        extraOverrides: [
+          agentPlacementProvider(_member).overrideWith(
+            (ref) => Stream.value(
+              const AgentPlacement(
+                agent: _member,
+                owner: _owner,
+                home: AgentHome.cloud,
+                generation: 2,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Member Test'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('HUMAN MEMBER'), findsOneWidget);
+    expect(find.textContaining('WORKS'), findsNothing);
   });
 
   testWidgets('opens profile, shows direct reports, and opens a conversation', (
@@ -286,6 +359,7 @@ Widget _teamApp({
   onStartConversation,
   _TeamPositionGateway? gateway,
   List<CompanyWorkHeadRecord> workRecords = const [],
+  List<Override> extraOverrides = const [],
 }) => ProviderScope(
   key: ValueKey(teamData ?? currentPubkey ?? 'team-app'),
   overrides: [
@@ -294,6 +368,7 @@ Widget _teamApp({
     userCacheProvider.overrideWith(_TeamUserCache.new),
     myPubkeyProvider.overrideWith((ref) => currentPubkey ?? _owner),
     companyMemberWorkProvider.overrideWith((ref, _) async => workRecords),
+    ...extraOverrides,
     if (gateway != null)
       memberPositionRepositoryProvider.overrideWith(
         (ref) => MemberPositionRepository(gateway),
