@@ -456,6 +456,15 @@ export type MockAgentPlacement = {
     | "outOfCredit"
     | "notCloudReady"
     | null;
+  /** The Mac this cloud agent may borrow (head `macHands`); null is off. */
+  macHands?: { deviceId: string; deviceName: string } | null;
+  /** The lending Mac's heartbeat is current (head `macOnline`). */
+  macOnline?: boolean;
+  /**
+   * False plays an old relay: its head has neither Mac field and it refuses
+   * `setMacHands` as an unknown command. Default true.
+   */
+  relayKnowsMacHands?: boolean;
 };
 
 export type MockCompanyFunctionHead = {
@@ -1383,6 +1392,11 @@ type E2eConfig = {
     colonyCreditsGatewayEnabled?: boolean;
     /** Relay-signed agent placement heads (kind 30682); flips mutate them. */
     agentPlacements?: MockAgentPlacement[];
+    /**
+     * This Mac's identity, as the desktop host's `mac_hands_device` command
+     * returns it. Absent plays a host that has none.
+     */
+    macHandsDevice?: { deviceId: string; deviceName: string };
     /** What the relay says about cloud agents; absent means switched off. */
     cloudCapabilities?: {
       enabled: boolean;
@@ -7319,6 +7333,12 @@ function mockPlacementHead(placement: MockAgentPlacement): RelayEvent {
             ? "notCloudReady"
             : null,
       updatedAt: Math.floor(Date.now() / 1000),
+      ...(placement.relayKnowsMacHands === false
+        ? {}
+        : {
+            macHands: placement.macHands ?? null,
+            macOnline: placement.macOnline ?? false,
+          }),
     },
     placement.agent,
   );
@@ -7363,6 +7383,7 @@ function acceptMockAgentPlacementAction(
     home?: string;
     expectedGeneration?: number;
     cloudModel?: string | null;
+    macHands?: { deviceId: string; deviceName: string } | null;
   };
   try {
     action = JSON.parse(event.content) as typeof action;
@@ -7387,7 +7408,21 @@ function acceptMockAgentPlacementAction(
     reject("rejected: generation_conflict");
     return;
   }
-  if (action.op === "retryWake") {
+  if (action.op === "setMacHands") {
+    if (current.relayKnowsMacHands === false) {
+      // What an old relay says: its action type has no such variant.
+      reject(
+        "invalid: placement command: unknown variant `setMacHands`, expected one of `setHome`, `retryWake`, `setCloudModel` at line 1 column 40",
+      );
+      return;
+    }
+    if (current.home !== "cloud") {
+      reject("invalid: the agent is not placed in the cloud");
+      return;
+    }
+    // A compare-and-swap on the generation that never bumps it.
+    current.macHands = action.macHands ?? null;
+  } else if (action.op === "retryWake") {
     current.status = "waking";
     current.generation += 1;
   } else if (action.op === "setCloudModel") {
@@ -25524,6 +25559,11 @@ export function maybeInstallE2eTauriMocks() {
         return config?.mock?.colonyCreditsGatewayEnabled ?? false;
       case "set_placement_cache":
         return null;
+      case "mac_hands_device": {
+        const device = config?.mock?.macHandsDevice;
+        if (!device) throw new Error("no Mac identity on this host");
+        return device;
+      }
       case "get_cloud_capabilities":
         return (
           config?.mock?.cloudCapabilities ?? {
