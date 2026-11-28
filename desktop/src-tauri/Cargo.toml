@@ -7,7 +7,7 @@ members = ["crates/buzz-terminal"]
 
 [package]
 name = "buzz-desktop"
-version = "3.0.80"
+version = "3.0.81"
 description = "Buzz desktop app"
 authors = ["you"]
 edition = "2021"
