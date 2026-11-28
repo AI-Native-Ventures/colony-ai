@@ -111,6 +111,12 @@ type WhatsAppMockActor = {
   paymentFailedCount?: number;
   /** Seed Meta's recipient engagement refusal (131049) and its delayed-retry affordance. */
   engagementLimit?: boolean;
+  /**
+   * Sending is held by Meta's RED quality rating, with this many messages waiting. Nothing
+   * the owner can press lifts it. Also seeds undelivered messages and a long batch note on
+   * the queued contact, the way a real busy desk looks.
+   */
+  qualityStop?: number;
   /** Make the relay refuse a manual owner pause command. */
   rejectSendingPause?: boolean;
   /** Safe normalized plan usage for AI plan reserve UI tests. */
@@ -1156,6 +1162,7 @@ export async function installWhatsAppMockBridge(
         initiallyConnected,
         paymentRetryCount,
         paymentFailedCount,
+        qualityStop,
         engagementLimit,
         rejectSendingPause,
         ...baseSeed
@@ -1558,7 +1565,9 @@ export async function installWhatsAppMockBridge(
           stage: "queued",
           stageSetBy: "auto",
           stageChangedAt: "2026-10-29T10:52:00+02:00",
-          queuedFrom: "Batch: Message 12 guesthouses in Melville",
+          queuedFrom: qualityStop
+            ? "Batch: Campaign Unmessaged new-site 1/2. New-site offer, part 1 of 2. No website, social link only, dead domain, error or parked page. Never-messaged SA mobiles, website template only, no posts. Left out: already messaged or in WhatsApp contacts, landlines/VoIP, no phone, Kenya numbers, repeats."
+            : "Batch: Message 12 guesthouses in Melville",
           outreachStatus: "queued",
           unanswered: true,
           awaitingApproval: false,
@@ -1855,6 +1864,29 @@ export async function installWhatsAppMockBridge(
           });
           state.threads[planeTreeWaId].contact = clone(failureContact);
         }
+      }
+      if (qualityStop && qualityStop > 0) {
+        Object.assign(state.status, {
+          sendingPaused: true,
+          pauseReason: "Quality rating is RED. Sending stopped.",
+          sendHealth: {
+            code: "quality_red",
+            message:
+              "Meta's rating follows how people reacted to your messages over the last 7 days. Blocks and reports lower it.",
+            banner: `WhatsApp is not sending. Meta rates this number's quality as low (RED). Nothing was lost: ${qualityStop} messages are waiting. Sending starts again by itself when the rating improves.`,
+            fixSteps: [
+              "Open WhatsApp Manager, then Phone numbers, to see the rating.",
+              "The rating is checked regularly, and this stop lifts by itself when it leaves RED.",
+            ],
+            fixUrl:
+              "https://business.facebook.com/latest/whatsapp_manager/phone_numbers",
+            at: null,
+            paused: true,
+            resumeRequestedAt: null,
+            waitingCount: 0,
+          },
+          healthSummary: { notDeliveredByMeta: 31 },
+        });
       }
       if (engagementLimit) {
         Object.assign(state.status, {
@@ -2394,6 +2426,7 @@ export async function installWhatsAppMockBridge(
       deskFollowUpRows,
       deskPipelineAdditionalContacts,
       paymentRetryCount: actor.paymentRetryCount ?? 0,
+      qualityStop: actor.qualityStop ?? 0,
       paymentFailedCount: actor.paymentFailedCount,
       engagementLimit: actor.engagementLimit === true,
       rejectSendingPause: actor.rejectSendingPause === true,

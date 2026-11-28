@@ -411,6 +411,24 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
     chatsPopover.getByRole("heading", { name: "Your team" }),
   ).toBeVisible();
   await expect(chatsPopover.getByRole("heading")).toHaveCount(2);
+  // The team comes first, then a rule, then the customers.
+  await expect(chatsPopover.getByRole("heading").first()).toHaveText(
+    "Your team",
+  );
+  const sectionOrder = await chatsPopover
+    .locator(".map-shell-chats-list > *")
+    .evaluateAll((nodes) =>
+      nodes.map((node) =>
+        node.tagName === "HR"
+          ? "rule"
+          : (node.getAttribute("aria-labelledby") ?? node.tagName),
+      ),
+    );
+  expect(sectionOrder).toEqual([
+    "map-shell-team-heading",
+    "rule",
+    "map-shell-customers-heading",
+  ]);
   await expect(
     chatsPopover.getByTestId("map-shell-wa-27821234567"),
   ).toBeVisible();
