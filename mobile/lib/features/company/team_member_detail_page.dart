@@ -5,6 +5,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../shared/agent_placement/where_agent_works_card.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/company/work/company_work_records.dart';
 import '../../shared/company/team/company_team_repository.dart';
@@ -286,6 +287,8 @@ class _TeamActiveDetail extends ConsumerWidget {
           ),
         ],
         if (positionSaved) const SizedBox(height: Grid.xxs),
+        if (member.kind == MemberPositionKind.employee)
+          WhereAgentWorksCard(agentPubkey: member.pubkey, agentName: name),
         _TeamInfoRow(label: 'Reports to', value: managerLabel),
         _TeamInfoRow(label: 'Status', value: member.status.displayLabel),
         if (member.status == MemberPositionStatus.active) ...[
