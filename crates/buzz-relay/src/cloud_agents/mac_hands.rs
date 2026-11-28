@@ -481,16 +481,7 @@ pub async fn on_heartbeat(
         return Err("placement head not published; the next heartbeat retries".to_owned());
     }
 
-    let wake = if state
-        .db
-        .has_waiting_mac_wait(community, agent)
-        .await
-        .map_err(|error| format!("waiting tasks unreadable: {error}"))?
-    {
-        Some(doorbell::ring_mac_back(state, presence, tenant, agent).await)
-    } else {
-        None
-    };
+    let wake = Some(doorbell::ring_mac_back(state, presence, tenant, agent).await);
     Ok(HeartbeatOutcome::Recorded { came_online, wake })
 }
 
