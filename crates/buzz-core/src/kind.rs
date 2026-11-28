@@ -863,6 +863,10 @@ pub const KIND_QUALIFY_OBSERVATION_ACTION: u32 = 47070;
 pub const KIND_AGENT_PLACEMENT_HEAD: u32 = 30682;
 /// Owner-signed agent placement command (flip home, retry wake, set cloud model), brokered by the relay.
 pub const KIND_AGENT_PLACEMENT_ACTION: u32 = 47071;
+/// Owner-signed "Notify me" choice for one task waiting for the owner's Mac (addressable, stored;
+/// `d` = the wait id, `p` and `agent` = the agent). Content `{"v":1,"notify":true|false}`; no event
+/// means notify. Readable by the owner (author) and the agent (`p`) only.
+pub const KIND_MAC_WAIT_PREFS: u32 = 30683;
 
 // Money rails payment kinds. 30680 is the co-founder lead head, 30681 and 47070 belong to
 // qualification, and 30684, 30685, 47075 and 47076 belong to outreach lists, so these four sit after them. Only the payment
@@ -1427,6 +1431,7 @@ pub const ALL_KINDS: &[u32] = &[
     KIND_QUALIFY_OBSERVATION_ACTION,
     KIND_AGENT_PLACEMENT_HEAD,
     KIND_AGENT_PLACEMENT_ACTION,
+    KIND_MAC_WAIT_PREFS,
     KIND_OUTREACH_LIST_HEAD,
     KIND_OUTREACH_LIST_ACTION,
     KIND_DISCOVERY_CAMPAIGN_HEAD,
@@ -1667,6 +1672,7 @@ const _: () = assert!(is_parameterized_replaceable(KIND_MONEY_CONNECTION_HEAD));
 const _: () = assert!(is_parameterized_replaceable(KIND_COFOUNDER_LEAD_HEAD)); // 30680 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_QUALIFY_OBSERVATION_HEAD)); // 30681 in 30000..=39999
 const _: () = assert!(is_parameterized_replaceable(KIND_AGENT_PLACEMENT_HEAD)); // 30682 in 30000..=39999
+const _: () = assert!(is_parameterized_replaceable(KIND_MAC_WAIT_PREFS)); // 30683 in 30000..=39999
 const _: () = assert!(is_parameterized_replaceable(KIND_OUTREACH_LIST_HEAD)); // 30684 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_DISCOVERY_CAMPAIGN_HEAD)); // 30685 ∈ 30000–39999
 
@@ -1785,6 +1791,18 @@ mod tests {
         assert!(is_business_command_kind(KIND_QUALIFY_OBSERVATION_ACTION));
         assert!(is_command_kind(KIND_QUALIFY_OBSERVATION_ACTION));
         assert!(!is_relay_only_kind(KIND_QUALIFY_OBSERVATION_ACTION));
+    }
+
+    #[test]
+    fn mac_wait_prefs_is_a_stored_addressable_kind_the_owner_can_read() {
+        assert_eq!(KIND_MAC_WAIT_PREFS, 30683);
+        assert!(is_parameterized_replaceable(KIND_MAC_WAIT_PREFS));
+        assert!(!is_ephemeral(KIND_MAC_WAIT_PREFS));
+        assert!(ALL_KINDS.contains(&KIND_MAC_WAIT_PREFS));
+        // The owner signs it and the agent is in `p`: the plain p-gate would lock
+        // the owner out, so it has its own author-or-p read gate instead.
+        assert!(!P_GATED_KINDS.contains(&KIND_MAC_WAIT_PREFS));
+        assert!(!is_relay_only_kind(KIND_MAC_WAIT_PREFS));
     }
 
     #[test]

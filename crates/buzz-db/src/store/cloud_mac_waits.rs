@@ -258,6 +258,25 @@ impl Db {
         rows.iter().map(row_from).collect()
     }
 
+    /// `true` when the agent has a task row with this id in any state. Gates the
+    /// owner's "Notify me" choice so it can only name a real task.
+    pub async fn mac_wait_exists(
+        &self,
+        community: CommunityId,
+        agent: &[u8],
+        id: Uuid,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM cloud_mac_waits \
+             WHERE community_id = $1 AND agent_pubkey = $2 AND id = $3)",
+        )
+        .bind(community.as_uuid())
+        .bind(agent)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// `true` while the agent has a task waiting for its Mac. The doorbell asks
     /// this when the Mac's heartbeat returns: heartbeats alone never start a
     /// machine, only a heartbeat with a waiting row does.
@@ -323,6 +342,12 @@ mod postgres_tests {
             "one task, one row"
         );
         assert!(db.has_waiting_mac_wait(community, &agent).await.unwrap());
+        assert!(db.mac_wait_exists(community, &agent, id).await.unwrap());
+        assert!(!db.mac_wait_exists(community, &key(2), id).await.unwrap());
+        assert!(!db
+            .mac_wait_exists(community, &agent, Uuid::new_v4())
+            .await
+            .unwrap());
         // Another agent in the same community sees nothing.
         assert!(!db.has_waiting_mac_wait(community, &key(2)).await.unwrap());
 

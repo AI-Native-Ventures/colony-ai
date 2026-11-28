@@ -527,6 +527,8 @@ fn required_scope_for_kind(kind: u32, event: &Event) -> Result<Scope, &'static s
         // Agent placement: the owner's command is a member write (the broker checks that
         // the signer owns the agent); the head is relay-only and refused before this point.
         buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION | buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD => Ok(Scope::MessagesWrite),
+        // The owner's "Notify me" choice for a task waiting for the Mac (the validator checks ownership).
+        buzz_core::kind::KIND_MAC_WAIT_PREFS => Ok(Scope::MessagesWrite),
         // Company records (goals and asks): member commands; the broker owns authority.
         k if buzz_core::kind::COMPANY_RECORD_KINDS.contains(&k) => Ok(Scope::MessagesWrite),
         // WhatsApp outreach commands: the handler owns role and Outreach membership checks.
@@ -803,6 +805,8 @@ pub(crate) fn is_global_only_kind(kind: u32) -> bool {
             // Agent placement is per agent, community-wide: the owner's command and the relay's head carry no `h` tag.
             | buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD
             | buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION
+            // The owner's "Notify me" choice for a waiting task is per agent, never channel-scoped.
+            | buzz_core::kind::KIND_MAC_WAIT_PREFS
             // NIP-34: git events use `a` tags (repo reference), not `h` tags (channel scope).
             // Parameterized replaceable kinds are keyed by (pubkey, kind, d_tag).
             | KIND_GIT_REPO_ANNOUNCEMENT
@@ -2944,6 +2948,40 @@ async fn ingest_event_inner(
             return Err(IngestError::AuthFailed(
                 "restricted: agent-turn-metric `p` tag must be the registered owner of this agent"
                     .into(),
+            ));
+        }
+    }
+
+    if kind_u32 == buzz_core::kind::KIND_MAC_WAIT_PREFS {
+        let prefs = crate::cloud_agents::mac_hands::wait_prefs(&event)
+            .map_err(|e| IngestError::Rejected(format!("invalid: {e}")))?;
+        let agent_bytes = prefs.agent.to_bytes().to_vec();
+        let owner_bytes = event.pubkey.to_bytes().to_vec();
+        let is_owner = state
+            .db
+            .is_agent_owner(tenant.community(), &agent_bytes, &owner_bytes)
+            .await
+            .map_err(|e| {
+                IngestError::Internal(format!(
+                    "error: db error checking mac-wait-prefs ownership: {e}"
+                ))
+            })?;
+        if !is_owner {
+            return Err(IngestError::AuthFailed(
+                "restricted: only the agent's owner can set Notify me for its tasks".into(),
+            ));
+        }
+        // Only a task that exists can have a choice: no event spam for made-up ids.
+        let known = state
+            .db
+            .mac_wait_exists(tenant.community(), &agent_bytes, prefs.wait_id)
+            .await
+            .map_err(|e| {
+                IngestError::Internal(format!("error: db error checking waiting task: {e}"))
+            })?;
+        if !known {
+            return Err(IngestError::Rejected(
+                "invalid: that task is not waiting for the Mac".into(),
             ));
         }
     }

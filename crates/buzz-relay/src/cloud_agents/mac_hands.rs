@@ -345,6 +345,58 @@ pub fn heartbeat_tags(event: &Event) -> Result<HeartbeatTags, String> {
     })
 }
 
+/// The owner's "Notify me" choice for one waiting task, as the relay reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitPrefs {
+    /// The agent the task belongs to.
+    pub agent: PublicKey,
+    /// The waiting task (`d` tag).
+    pub wait_id: uuid::Uuid,
+    /// Whether the result should notify the owner.
+    pub notify: bool,
+}
+
+/// Longest `KIND_MAC_WAIT_PREFS` content the relay reads, in bytes.
+const MAX_WAIT_PREFS_CONTENT_BYTES: usize = 256;
+
+/// Checks the shape of a `KIND_MAC_WAIT_PREFS` event: `d` = wait id, `p` and
+/// `agent` both name the agent, content `{"v":1,"notify":bool}`. Whether the
+/// signer owns the agent and the task exists are database questions the caller
+/// asks.
+pub fn wait_prefs(event: &Event) -> Result<WaitPrefs, String> {
+    if u32::from(event.kind.as_u16()) != buzz_core::kind::KIND_MAC_WAIT_PREFS {
+        return Err("not a Notify me choice".into());
+    }
+    let wait_id = uuid::Uuid::parse_str(single_tag(event, "d")?)
+        .map_err(|_| "Notify me d tag must be the task id".to_owned())?;
+    let agent = pubkey_tag(event, OBSERVER_AGENT_TAG)?;
+    if pubkey_tag(event, "p")? != agent {
+        return Err("Notify me p tag must be the agent".into());
+    }
+    if agent == event.pubkey {
+        return Err("Notify me comes from the owner, not the agent".into());
+    }
+    if event.content.len() > MAX_WAIT_PREFS_CONTENT_BYTES {
+        return Err("Notify me content is too large".into());
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Content {
+        v: u32,
+        notify: bool,
+    }
+    let content: Content = serde_json::from_str(&event.content)
+        .map_err(|_| "Notify me content must be {\"v\":1,\"notify\":true|false}".to_owned())?;
+    if content.v != 1 {
+        return Err("Notify me content has an unknown version".into());
+    }
+    Ok(WaitPrefs {
+        agent,
+        wait_id,
+        notify: content.notify,
+    })
+}
+
 /// Why a heartbeat changed nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ignored {
@@ -951,6 +1003,64 @@ mod tests {
                 "{name}={bad:?} must not route"
             );
         }
+    }
+
+    fn prefs_event(signer: &Keys, agent: &PublicKey, p: &PublicKey, content: &str) -> Event {
+        EventBuilder::new(
+            Kind::Custom(buzz_core::kind::KIND_MAC_WAIT_PREFS as u16),
+            content,
+        )
+        .tags([
+            tag(["d", CALL]),
+            tag(["p", &p.to_hex()]),
+            tag([OBSERVER_AGENT_TAG, &agent.to_hex()]),
+        ])
+        .sign_with_keys(signer)
+        .expect("sign")
+    }
+
+    #[test]
+    fn a_notify_me_choice_names_the_task_the_agent_and_a_boolean() {
+        let owner = Keys::generate();
+        let agent = Keys::generate();
+        let ok = |content: &str| {
+            wait_prefs(&prefs_event(
+                &owner,
+                &agent.public_key(),
+                &agent.public_key(),
+                content,
+            ))
+        };
+        let on = ok(r#"{"v":1,"notify":true}"#).expect("on");
+        assert_eq!(on.agent, agent.public_key());
+        assert_eq!(on.wait_id.to_string(), CALL);
+        assert!(on.notify);
+        assert!(!ok(r#"{"v":1,"notify":false}"#).expect("off").notify);
+        for bad in [
+            "",
+            "{}",
+            r#"{"v":2,"notify":true}"#,
+            r#"{"v":1,"notify":"yes"}"#,
+            r#"{"v":1,"notify":true,"extra":1}"#,
+        ] {
+            assert!(ok(bad).is_err(), "{bad:?}");
+        }
+        // `p` must be the agent, and the agent cannot set its own choice.
+        let stranger = Keys::generate();
+        assert!(wait_prefs(&prefs_event(
+            &owner,
+            &agent.public_key(),
+            &stranger.public_key(),
+            r#"{"v":1,"notify":true}"#
+        ))
+        .is_err());
+        assert!(wait_prefs(&prefs_event(
+            &agent,
+            &agent.public_key(),
+            &agent.public_key(),
+            r#"{"v":1,"notify":true}"#
+        ))
+        .is_err());
     }
 
     #[test]
