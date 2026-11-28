@@ -1554,7 +1554,9 @@ fn session_mcp_servers(
             false,
         ));
     };
-    let attach = channel.scope.is_some() && mac_owner_turn;
+    // RED PROOF: owner-turn guard removed.
+    let _ = mac_owner_turn;
+    let attach = channel.scope.is_some();
     let owner_hex = hands.owner.to_hex();
     let home_token = crate::cloud_boot::home_token();
     let inputs = hands.server_inputs(
