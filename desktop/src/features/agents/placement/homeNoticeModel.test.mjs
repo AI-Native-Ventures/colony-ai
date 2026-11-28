@@ -293,19 +293,20 @@ describe("Needs your Mac card, then Done", () => {
     assert.equal(macWaitNotice([bare], AGENT)?.waitId, null);
   });
 
-  it("the card's words and actions: Needs your Mac with Notify me and Cancel, Done with none", () => {
+  it("the card's words and actions: Needs your Mac with Notify me and Cancel, Done and Cancelled with none", () => {
     const calls = [];
     const handlers = {
       moveToCloud: () => {},
       moveToMac: () => {},
       retry: () => {},
       topUp: () => {},
-      notifyMe: () => calls.push("notify"),
       cancelWait: () => calls.push("cancel"),
+      notifyMe: () => calls.push("notify"),
     };
     const waiting = homeNoticeContent("needsMac", "Scout", handlers, {
-      title: "Needs your Mac",
       text: "Acme proposal v3.docx, as a PDF.",
+      cancelling: false,
+      canCancel: true,
       notifyOn: true,
     });
     assert.equal(waiting.title, "Needs your Mac");
@@ -314,17 +315,33 @@ describe("Needs your Mac card, then Done", () => {
       "Acme proposal v3.docx, as a PDF. I'll finish this when your Mac is back.",
     );
     assert.deepEqual(
-      waiting.actions.map((a) => a.label),
-      ["Notify me", "Cancel"],
+      waiting.actions.map((a) => [a.label, a.pressed ?? null]),
+      [
+        ["Notify me", true],
+        ["Cancel", null],
+      ],
     );
     waiting.actions[0].onClick();
     waiting.actions[1].onClick();
     assert.deepEqual(calls, ["notify", "cancel"]);
+    const off = homeNoticeContent("needsMac", "Scout", handlers, {
+      text: "x",
+      canCancel: true,
+      notifyOn: false,
+    });
+    assert.equal(off.actions[0].pressed, false);
+
+    // A notice with no wait id can neither be cancelled nor have prefs.
+    const noId = homeNoticeContent("needsMac", "Scout", handlers, {
+      text: "A file.",
+      cancelling: false,
+      canCancel: false,
+      notifyOn: true,
+    });
+    assert.deepEqual(noId.actions, []);
 
     const finished = homeNoticeContent("needsMacDone", "Scout", handlers, {
-      title: "Done",
       text: "Your Mac came back at 19:04. Scout sent the proposal.",
-      notifyOn: true,
     });
     assert.equal(finished.title, "Done");
     assert.equal(
@@ -332,6 +349,45 @@ describe("Needs your Mac card, then Done", () => {
       "Your Mac came back at 19:04. Scout sent the proposal.",
     );
     assert.deepEqual(finished.actions, []);
+
+    const cancelled = homeNoticeContent(
+      "needsMacCancelled",
+      "Scout",
+      handlers,
+      {
+        text: "Acme proposal v3.docx, as a PDF.",
+      },
+    );
+    assert.equal(cancelled.title, "Cancelled");
+    assert.equal(cancelled.message, "Acme proposal v3.docx, as a PDF.");
+    assert.deepEqual(cancelled.actions, []);
+  });
+
+  it("a cancelled notice is a card of its own kind, and an edit can move a waiting card to it", () => {
+    const cancelled = macWaitNotice(
+      [
+        msg(
+          "e1",
+          NOW - 100,
+          AGENT,
+          [
+            ["colony_notice", "needsMacCancelled"],
+            ["mac_wait", "w1"],
+          ],
+          "Acme proposal.",
+        ),
+      ],
+      AGENT,
+    );
+    assert.equal(cancelled?.state, "needsMacCancelled");
+    assert.equal(
+      homeNoticeKind({
+        ...base,
+        placement: placement("cloud", "asleep"),
+        macWait: cancelled,
+      }),
+      "needsMacCancelled",
+    );
   });
 
   it("the promise is not said twice when the notice already carries it", () => {
@@ -343,13 +399,12 @@ describe("Needs your Mac card, then Done", () => {
         moveToMac() {},
         retry() {},
         topUp() {},
-        notifyMe() {},
         cancelWait() {},
       },
       {
-        title: "x",
         text: "A file. I'll finish this when your Mac is back.",
-        notifyOn: false,
+        cancelling: false,
+        canCancel: true,
       },
     );
     assert.equal(

@@ -1,4 +1,4 @@
-import { Check, CircleAlert, Laptop } from "lucide-react";
+import { Check, CircleAlert, Laptop, X } from "lucide-react";
 import * as React from "react";
 
 import { CreditCheckout } from "@/features/credits/CreditCheckout";
@@ -39,12 +39,16 @@ export function AgentHomeCard({
   message: string;
   title?: string;
 }) {
-  if (kind === "needsMac" || kind === "needsMacDone") {
+  if (
+    kind === "needsMac" ||
+    kind === "needsMacDone" ||
+    kind === "needsMacCancelled"
+  ) {
     return (
       <MacWaitCard
         actions={actions}
         busy={busy}
-        done={kind === "needsMacDone"}
+        state={kind}
         message={message}
         title={title ?? ""}
       />
@@ -75,7 +79,7 @@ export function AgentHomeCard({
           onClick={action.onClick}
           size="sm"
           type="button"
-          variant={action.primary ? "default" : "outline"}
+          variant={action.primary || action.pressed ? "default" : "outline"}
         >
           {action.label}
         </Button>
@@ -92,23 +96,24 @@ export function AgentHomeCard({
 function MacWaitCard({
   actions,
   busy,
-  done,
+  state,
   message,
   title,
 }: {
   actions: HomeNoticeAction[];
   busy: boolean;
-  done: boolean;
+  state: "needsMac" | "needsMacDone" | "needsMacCancelled";
   message: string;
   title: string;
 }) {
-  const Icon = done ? Check : Laptop;
+  const done = state === "needsMacDone";
+  const Icon = done ? Check : state === "needsMacCancelled" ? X : Laptop;
   return (
     <section
       aria-label={title}
       aria-live="polite"
       className="mx-5 mb-2 rounded-[var(--colony-radius-card,0.75rem)] bg-colony-pop px-4 py-3 text-sm text-colony-fg shadow-colony-menu"
-      data-notice={done ? "needsMacDone" : "needsMac"}
+      data-notice={state}
       data-testid="agent-home-card"
     >
       <div className="flex items-start gap-3">
@@ -117,7 +122,9 @@ function MacWaitCard({
           className={
             done
               ? "flex size-9 shrink-0 items-center justify-center rounded-colony-control bg-colony-success-bg text-colony-success"
-              : "flex size-9 shrink-0 items-center justify-center rounded-colony-control bg-colony-need-bg text-colony-need"
+              : state === "needsMacCancelled"
+                ? "flex size-9 shrink-0 items-center justify-center rounded-colony-control bg-colony-idle text-colony-fg-secondary"
+                : "flex size-9 shrink-0 items-center justify-center rounded-colony-control bg-colony-need-bg text-colony-need"
           }
         >
           <Icon className="size-4" />
@@ -143,14 +150,12 @@ function MacWaitCard({
               {actions.map((action) => (
                 <Button
                   aria-pressed={action.pressed}
-                  disabled={busy}
+                  disabled={busy || action.disabled}
                   key={action.label}
                   onClick={action.onClick}
                   size="sm"
                   type="button"
-                  variant={
-                    action.pressed || action.primary ? "default" : "outline"
-                  }
+                  variant={action.primary ? "default" : "outline"}
                 >
                   {action.pressed ? (
                     <Check aria-hidden="true" className="size-3.5" />

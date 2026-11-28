@@ -21,6 +21,7 @@ import {
 } from "@/features/cofounder/cofounderRecords";
 import {
   KIND_AGENT_PLACEMENT_ACTION,
+  KIND_MAC_WAIT_PREFS,
   KIND_AGENT_PLACEMENT_HEAD,
   KIND_COFOUNDER_LEAD_HEAD,
 } from "@/shared/constants/kinds";
@@ -7344,6 +7345,38 @@ function mockPlacementHead(placement: MockAgentPlacement): RelayEvent {
     },
     placement.agent,
   );
+}
+
+/** Owner-signed "Notify me" prefs (kind 30683): the newest per author and wait. */
+const mockMacWaitPrefs: RelayEvent[] = [];
+
+function acceptMockMacWaitPrefs(socket: MockSocket, event: RelayEvent) {
+  if (!verifyEvent(event)) {
+    sendWsText(socket.handler, ["OK", event.id, false, "invalid: signature"]);
+    return;
+  }
+  const dTag = event.tags.find((tag) => tag[0] === "d")?.[1];
+  const index = mockMacWaitPrefs.findIndex(
+    (known) =>
+      known.pubkey === event.pubkey &&
+      known.tags.some((tag) => tag[0] === "d" && tag[1] === dTag),
+  );
+  if (index >= 0) mockMacWaitPrefs.splice(index, 1);
+  mockMacWaitPrefs.push(event);
+  sendWsText(socket.handler, ["OK", event.id, true, ""]);
+}
+
+function filterMockMacWaitPrefs(filter: MockFilter): RelayEvent[] {
+  const authors = filter.authors?.map((author) => author.toLowerCase());
+  const dTags = filter["#d"];
+  return mockMacWaitPrefs
+    .filter((event) => !authors || authors.includes(event.pubkey.toLowerCase()))
+    .filter(
+      (event) =>
+        !dTags ||
+        event.tags.some((tag) => tag[0] === "d" && dTags.includes(tag[1])),
+    )
+    .slice(0, filter.limit ?? 20);
 }
 
 function filterMockAgentPlacements(filter: MockFilter): RelayEvent[] {
@@ -20856,6 +20889,14 @@ function sendToMockSocket(args: {
       return;
     }
 
+    if (filter.kinds?.includes(KIND_MAC_WAIT_PREFS)) {
+      for (const event of filterMockMacWaitPrefs(filter)) {
+        sendWsText(socket.handler, ["EVENT", subId, event]);
+      }
+      sendWsText(socket.handler, ["EOSE", subId]);
+      return;
+    }
+
     if (filter.kinds?.includes(KIND_AGENT_PLACEMENT_HEAD)) {
       for (const event of filterMockAgentPlacements(filter)) {
         sendWsText(socket.handler, ["EVENT", subId, event]);
@@ -21221,6 +21262,10 @@ function sendToMockSocket(args: {
     }
     if (event.kind === KIND_AGENT_PLACEMENT_ACTION) {
       acceptMockAgentPlacementAction(socket, event, getConfig());
+      return;
+    }
+    if (event.kind === KIND_MAC_WAIT_PREFS) {
+      acceptMockMacWaitPrefs(socket, event);
       return;
     }
     if (event.kind === KIND_COFOUNDER_ACTION) {

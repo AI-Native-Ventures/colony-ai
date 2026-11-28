@@ -41,7 +41,11 @@ import { isAgentAddressMentionTag } from "./agentAddressMention.mjs";
  *
  * When `editTags` is undefined, returns `originalTags` unchanged.
  */
-const MAC_NOTICE_VALUES = new Set(["needsMac", "needsMacDone"]);
+const MAC_NOTICE_VALUES = new Set([
+  "needsMac",
+  "needsMacDone",
+  "needsMacCancelled",
+]);
 
 export function applyEditTagOverlay(originalTags, editTags) {
   if (!editTags) return originalTags;

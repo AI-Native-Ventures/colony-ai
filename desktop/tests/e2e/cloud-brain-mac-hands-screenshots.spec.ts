@@ -275,5 +275,100 @@ for (const size of WIDTHS) {
       await expect(card).toHaveAttribute("data-notice", "needsMacDone");
       await shot(page, `${size.name}-chat-done`);
     });
+
+    test("chat: Cancelled", async ({ page }) => {
+      await open(page, { macOnline: false }, "dm");
+      const now = Math.floor(Date.now() / 1000);
+      await emitScout(page, {
+        content: "Acme proposal v3.docx, as a PDF.",
+        id: NOTICE_ID,
+        createdAt: now - 120,
+        extraTags: [
+          ["colony_notice", "needsMacCancelled"],
+          ["mac_wait", "w1"],
+        ],
+      });
+      await expect(page.getByTestId("agent-home-card")).toHaveAttribute(
+        "data-notice",
+        "needsMacCancelled",
+      );
+      await shot(page, `${size.name}-chat-cancelled`);
+    });
+
+    test("chat: step chips on a reply", async ({ page }) => {
+      await open(page, {}, "dm");
+      await emitScout(page, {
+        content: "Your Mac is back. Here is the proposal.",
+        createdAt: Math.floor(Date.now() / 1000) - 10,
+        extraTags: [
+          ["colony_step", "Read Acme proposal v3.docx", "mac"],
+          ["colony_step", "Ran pdflatex proposal.tex", "cloud"],
+        ],
+      });
+      await expect(page.getByTestId("step-chip")).toHaveCount(2);
+      await shot(page, `${size.name}-chat-step-chips`);
+    });
+
+    test("chat: live step chip", async ({ page }) => {
+      await open(page, {}, "dm");
+      await page.evaluate(
+        ({ agentPubkey, channelId }) =>
+          (
+            window as Window & {
+              __BUZZ_E2E_SEED_ACTIVE_TURNS__?: (seed: {
+                agentPubkey: string;
+                channelId: string;
+                turnId: string;
+              }) => void;
+            }
+          ).__BUZZ_E2E_SEED_ACTIVE_TURNS__?.({
+            agentPubkey,
+            channelId,
+            turnId: "turn-proof",
+          }),
+        { agentPubkey: SCOUT, channelId: REFERENCE_CHANNEL_IDS.scoutDm },
+      );
+      await page.evaluate(
+        ({ agentPubkey, channelId }) =>
+          (
+            window as Window & {
+              __BUZZ_E2E_SEED_OBSERVER_EVENTS__?: (input: {
+                agentPubkey: string;
+                events: unknown[];
+              }) => void;
+            }
+          ).__BUZZ_E2E_SEED_OBSERVER_EVENTS__?.({
+            agentPubkey,
+            events: [
+              {
+                seq: 91,
+                timestamp: new Date().toISOString(),
+                kind: "acp_read",
+                agentIndex: 0,
+                channelId,
+                sessionId: "sess-1",
+                turnId: "turn-proof",
+                payload: {
+                  method: "session/update",
+                  params: {
+                    sessionId: "sess-1",
+                    update: {
+                      sessionUpdate: "tool_call",
+                      toolCallId: "call-live",
+                      status: "executing",
+                      title: "mac__read_file",
+                      kind: "other",
+                      rawInput: { path: "Acme proposal v3.docx" },
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+        { agentPubkey: SCOUT, channelId: REFERENCE_CHANNEL_IDS.scoutDm },
+      );
+      await expect(page.getByTestId("live-step-chip")).toBeVisible();
+      await shot(page, `${size.name}-chat-live-step`);
+    });
   });
 }

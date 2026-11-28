@@ -377,10 +377,11 @@ test.describe("Needs your Mac card", () => {
     await expect(card.getByTestId("agent-home-card-message")).toHaveText(
       "Acme proposal v3.docx, as a PDF. I'll finish this when your Mac is back.",
     );
+    await expect(card.getByRole("button")).toHaveCount(2);
+    await expect(card.getByRole("button", { name: "Cancel" })).toBeVisible();
     await expect(
       card.getByRole("button", { name: "Notify me" }),
     ).toHaveAttribute("aria-pressed", "true");
-    await expect(card.getByRole("button", { name: "Cancel" })).toBeVisible();
     await waitForAnimations(page);
 
     // The harness edits the same notice event to carry needsMacDone.
@@ -401,7 +402,7 @@ test.describe("Needs your Mac card", () => {
     await expect(card.getByRole("button")).toHaveCount(0);
   });
 
-  test("Cancel sends the card away on this device, and Notify me toggles", async ({
+  test("notify_prefs_event: Notify me is on by default and flips with one owner-signed event", async ({
     page,
   }) => {
     await openDm(page, { placement: { macOnline: false } });
@@ -412,17 +413,102 @@ test.describe("Needs your Mac card", () => {
       createdAt: Math.floor(Date.now() / 1000) - 30,
       extraTags: [
         ["colony_notice", "needsMac"],
+        ["mac_wait", "w3"],
+      ],
+    });
+    const notify = page
+      .getByTestId("agent-home-card")
+      .getByRole("button", { name: "Notify me" });
+    await expect(notify).toHaveAttribute("aria-pressed", "true");
+    await notify.click();
+    await expect(notify).toHaveAttribute("aria-pressed", "false");
+    const prefs = await page.evaluate(() =>
+      (
+        (
+          window as Window & {
+            __BUZZ_E2E_SIGNED_EVENTS__?: Array<{
+              kind: number;
+              content: string;
+              tags: string[][];
+            }>;
+          }
+        ).__BUZZ_E2E_SIGNED_EVENTS__ ?? []
+      ).filter((event) => event.kind === 30683),
+    );
+    expect(prefs).toHaveLength(1);
+    expect(JSON.parse(prefs[0].content)).toEqual({ v: 1, notify: false });
+    expect(prefs[0].tags).toEqual(
+      expect.arrayContaining([
+        ["d", "w3"],
+        ["p", SCOUT],
+        ["agent", SCOUT],
+      ]),
+    );
+    // The read after the save agrees, so another device would see the same.
+    await expect(notify).toHaveAttribute("aria-pressed", "false");
+    await notify.click();
+    await expect(notify).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("cancel_publishes_owner_message: Cancel sends an owner reply to the notice, then the edit shows Cancelled", async ({
+    page,
+  }) => {
+    await openDm(page, { placement: { macOnline: false } });
+    await waitForScoutDmSubscription(page);
+    const now = Math.floor(Date.now() / 1000);
+    await emitScout(page, {
+      content: "A file that is only on the Mac.",
+      id: NOTICE_ID,
+      createdAt: now - 30,
+      extraTags: [
+        ["colony_notice", "needsMac"],
         ["mac_wait", "w2"],
       ],
     });
     const card = page.getByTestId("agent-home-card");
-    const notify = card.getByRole("button", { name: "Notify me" });
-    await notify.click();
-    await expect(notify).toHaveAttribute("aria-pressed", "false");
-    await notify.click();
-    await expect(notify).toHaveAttribute("aria-pressed", "true");
     await card.getByRole("button", { name: "Cancel" }).click();
-    await expect(page.getByTestId("agent-home-card")).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+    const sent = await page.evaluate(() =>
+      (
+        (
+          window as Window & {
+            __BUZZ_E2E_SIGNED_EVENTS__?: Array<{
+              kind: number;
+              content: string;
+              tags: string[][];
+            }>;
+          }
+        ).__BUZZ_E2E_SIGNED_EVENTS__ ?? []
+      ).filter((event) => event.kind === 9),
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0].content).toBe("Cancel this, please.");
+    expect(sent[0].tags).toEqual(
+      expect.arrayContaining([
+        ["h", REFERENCE_CHANNEL_IDS.scoutDm],
+        ["e", NOTICE_ID, "", "reply"],
+        ["p", SCOUT],
+        ["colony_action", "cancelMacWait"],
+        ["mac_wait", "w2"],
+      ]),
+    );
+
+    // The harness edits the notice to needsMacCancelled.
+    await emitScout(page, {
+      content: "A file that is only on the Mac.",
+      kind: 40003,
+      createdAt: now,
+      extraTags: [
+        ["e", NOTICE_ID],
+        ["colony_notice", "needsMacCancelled"],
+      ],
+    });
+    await expect(card).toHaveAttribute("data-notice", "needsMacCancelled");
+    await expect(card.getByTestId("agent-home-card-title")).toHaveText(
+      "Cancelled",
+    );
+    await expect(card.getByRole("button")).toHaveCount(0);
   });
 
   test("a notice tag on someone else's message raises no card", async ({
@@ -454,5 +540,134 @@ test.describe("Needs your Mac card", () => {
     );
     await expect(page.getByText("Forged.")).toBeVisible();
     await expect(page.getByTestId("agent-home-card")).toHaveCount(0);
+  });
+});
+
+test.describe("Step chips in the chat", () => {
+  test("chips_render_in_order: a reply shows its steps, where they ran, and +N more", async ({
+    page,
+  }) => {
+    await openDm(page);
+    await waitForScoutDmSubscription(page);
+    await emitScout(page, {
+      content: "Your Mac is back. Here is the proposal.",
+      createdAt: Math.floor(Date.now() / 1000) - 10,
+      extraTags: [
+        ["colony_step", "Read Acme proposal v3.docx", "mac"],
+        ["colony_step", "Ran pdflatex proposal.tex", "cloud"],
+        ["colony_step", "Edited notes.md", "mac"],
+        ["colony_steps_more", "2"],
+      ],
+    });
+    const chips = page.getByTestId("step-chip");
+    await expect(chips).toHaveCount(3);
+    await expect(chips.nth(0)).toContainText("Read Acme proposal v3.docx");
+    await expect(chips.nth(0)).toContainText(`on ${MAC}`);
+    await expect(chips.nth(0)).toHaveAttribute("data-where", "mac");
+    await expect(chips.nth(1)).toContainText("Ran pdflatex proposal.tex");
+    await expect(chips.nth(1)).toContainText("in the cloud");
+    await expect(chips.nth(2)).toContainText(`on ${MAC}`);
+    await expect(page.getByTestId("step-chips")).toContainText("+2 more");
+    await expect(
+      page.getByText("Your Mac is back. Here is the proposal."),
+    ).toBeVisible();
+  });
+
+  test("a reply with no step tags has no chips", async ({ page }) => {
+    await openDm(page);
+    await waitForScoutDmSubscription(page);
+    await emitScout(page, {
+      content: "Plain answer.",
+      createdAt: Math.floor(Date.now() / 1000) - 10,
+      extraTags: [],
+    });
+    await expect(page.getByText("Plain answer.")).toBeVisible();
+    await expect(page.getByTestId("step-chips")).toHaveCount(0);
+  });
+
+  test("live chip: a running step shows with a pulsing dot, and goes when the turn ends", async ({
+    page,
+  }) => {
+    await openDm(page);
+    const turnId = "turn-live-1";
+    const frame = (seq: number, update: Record<string, unknown>) => ({
+      seq,
+      timestamp: new Date().toISOString(),
+      kind: "acp_read",
+      agentIndex: 0,
+      channelId: REFERENCE_CHANNEL_IDS.scoutDm,
+      sessionId: "sess-1",
+      turnId,
+      payload: {
+        method: "session/update",
+        params: { sessionId: "sess-1", update },
+      },
+    });
+    await page.evaluate(
+      ({ agentPubkey, channelId, turn, event }) => {
+        const bridge = window as Window & {
+          __BUZZ_E2E_SEED_ACTIVE_TURNS__?: (seed: {
+            agentPubkey: string;
+            channelId: string;
+            turnId: string;
+            kind?: string;
+          }) => void;
+          __BUZZ_E2E_SEED_OBSERVER_EVENTS__?: (input: {
+            agentPubkey: string;
+            events: unknown[];
+          }) => void;
+        };
+        bridge.__BUZZ_E2E_SEED_ACTIVE_TURNS__?.({
+          agentPubkey,
+          channelId,
+          turnId: turn,
+        });
+        bridge.__BUZZ_E2E_SEED_OBSERVER_EVENTS__?.({
+          agentPubkey,
+          events: [event],
+        });
+      },
+      {
+        agentPubkey: SCOUT,
+        channelId: REFERENCE_CHANNEL_IDS.scoutDm,
+        turn: turnId,
+        event: frame(1, {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-live",
+          status: "executing",
+          title: "mac__read_file",
+          kind: "other",
+          rawInput: { path: "/Users/l/Documents/Acme proposal v3.docx" },
+        }),
+      },
+    );
+    const chip = page.getByTestId("live-step-chip");
+    await expect(chip).toContainText("Read Acme proposal v3.docx");
+    await expect(chip).toContainText(`on ${MAC}`);
+
+    await page.evaluate(
+      ({ agentPubkey, channelId, turn }) =>
+        (
+          window as Window & {
+            __BUZZ_E2E_SEED_ACTIVE_TURNS__?: (seed: {
+              agentPubkey: string;
+              channelId: string;
+              turnId: string;
+              kind?: string;
+            }) => void;
+          }
+        ).__BUZZ_E2E_SEED_ACTIVE_TURNS__?.({
+          agentPubkey,
+          channelId,
+          turnId: turn,
+          kind: "turn_completed",
+        }),
+      {
+        agentPubkey: SCOUT,
+        channelId: REFERENCE_CHANNEL_IDS.scoutDm,
+        turn: turnId,
+      },
+    );
+    await expect(page.getByTestId("live-step-chip")).toHaveCount(0);
   });
 });

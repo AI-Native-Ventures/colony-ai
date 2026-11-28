@@ -145,9 +145,13 @@ export function macHandsLendingFailedMessage(name: string): string {
 
 export const NEEDS_MAC_TITLE = "Needs your Mac";
 export const NEEDS_MAC_PROMISE = "I'll finish this when your Mac is back.";
-export const NOTIFY_ME_ACTION = "Notify me";
 export const CANCEL_ACTION = "Cancel";
+export const NOTIFY_ME_ACTION = "Notify me";
 export const DONE_TITLE = "Done";
+export const CANCELLED_TITLE = "Cancelled";
+/** The one line the owner's Cancel message says (contract U1). */
+export const CANCEL_MESSAGE_TEXT = "Cancel this, please.";
+export const CANCEL_FAILED_MESSAGE = "Could not cancel. Try again.";
 
 export function macBackAtLine(time: string): string {
   return `Your Mac came back at ${time}.`;

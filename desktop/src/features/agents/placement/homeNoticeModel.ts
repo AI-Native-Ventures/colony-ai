@@ -9,17 +9,19 @@ export type HomeNoticeKind =
   | "macOff"
   | "freeAiBusy"
   | "needsMac"
-  | "needsMacDone";
+  | "needsMacDone"
+  | "needsMacCancelled";
 
 const NOTICE_TAG = "colony_notice";
 const FREE_AI_BUSY_VALUE = "freeAiBusy";
 const NEEDS_MAC_VALUE = "needsMac";
 const NEEDS_MAC_DONE_VALUE = "needsMacDone";
+const NEEDS_MAC_CANCELLED_VALUE = "needsMacCancelled";
 const MAC_WAIT_TAG = "mac_wait";
 
 /** The agent's newest "Needs your Mac" notice, waiting or finished. */
 export type MacWaitNotice = {
-  state: "needsMac" | "needsMacDone";
+  state: "needsMac" | "needsMacDone" | "needsMacCancelled";
   /** The waiting task's id (tag `mac_wait`), or null when the notice has none. */
   waitId: string | null;
   /** The notice message's event id. Done is that same event, edited. */
@@ -50,7 +52,13 @@ export function macWaitNotice(
   for (const message of messages) {
     if (message.pubkey?.toLowerCase() !== agentPubkey.toLowerCase()) continue;
     const state = message.tags?.find((tag) => tag[0] === NOTICE_TAG)?.[1];
-    if (state !== NEEDS_MAC_VALUE && state !== NEEDS_MAC_DONE_VALUE) continue;
+    if (
+      state !== NEEDS_MAC_VALUE &&
+      state !== NEEDS_MAC_DONE_VALUE &&
+      state !== NEEDS_MAC_CANCELLED_VALUE
+    ) {
+      continue;
+    }
     if (!newest || message.createdAt >= newest.message.createdAt) {
       newest = { message, state };
     }

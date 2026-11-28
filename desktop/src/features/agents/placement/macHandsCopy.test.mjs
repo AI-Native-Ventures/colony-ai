@@ -9,7 +9,9 @@ import {
   MAC_IS_OFF,
   NEEDS_MAC_PROMISE,
   NEEDS_MAC_TITLE,
+  CANCELLED_TITLE,
   NOTIFY_ME_ACTION,
+  CANCEL_FAILED_MESSAGE,
   UPDATE_NEEDED,
   cloudUntilMacBackLine,
   macBackAtLine,
@@ -39,6 +41,7 @@ describe("cloud brain, Mac hands copy (plan, Global Constraints)", () => {
     assert.equal(NEEDS_MAC_TITLE, "Needs your Mac");
     assert.equal(NEEDS_MAC_PROMISE, "I'll finish this when your Mac is back.");
     assert.equal(NOTIFY_ME_ACTION, "Notify me");
+    assert.equal(CANCELLED_TITLE, "Cancelled");
     assert.equal(CANCEL_ACTION, "Cancel");
     assert.equal(DONE_TITLE, "Done");
     assert.equal(macBackAtLine("19:04"), "Your Mac came back at 19:04.");
@@ -57,6 +60,8 @@ describe("cloud brain, Mac hands copy (plan, Global Constraints)", () => {
       cloudUntilMacBackLine("Scout"),
       NEEDS_MAC_TITLE,
       NEEDS_MAC_PROMISE,
+      CANCELLED_TITLE,
+      CANCEL_FAILED_MESSAGE,
       macBackAtLine("19:04"),
       UPDATE_NEEDED,
       macHandsLendingFailedMessage("Scout"),

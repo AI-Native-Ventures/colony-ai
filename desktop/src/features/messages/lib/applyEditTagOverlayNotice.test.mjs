@@ -29,6 +29,16 @@ describe("colony_notice edits (needs_mac_card_then_done)", () => {
     );
   });
 
+  it("an edit can move a waiting card to Cancelled", () => {
+    const tags = applyEditTagOverlay(original, [
+      ["colony_notice", "needsMacCancelled"],
+    ]);
+    assert.deepEqual(
+      tags.filter((tag) => tag[0] === "colony_notice"),
+      [["colony_notice", "needsMacCancelled"]],
+    );
+  });
+
   it("an edit with no notice leaves the original's notice alone", () => {
     const tags = applyEditTagOverlay(original, [
       ["emoji", "x", "https://e/x.png"],
