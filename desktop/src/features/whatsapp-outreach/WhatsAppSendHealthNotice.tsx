@@ -1,3 +1,5 @@
+import type * as React from "react";
+
 import { Button } from "@/shared/ui/button";
 import { WhatsAppResumeAndRetryAction } from "./WhatsAppRetryActions";
 import type { WhatsAppContact, WhatsAppStatus } from "./whatsappOutreachModels";
@@ -14,28 +16,73 @@ export function accountRecoveryCount(status: WhatsAppStatus | undefined) {
   );
 }
 
+/**
+ * One short line with the rest behind "Details". A notice sits above every Outreach tab, so
+ * it must never push the tab's own content down the screen or repeat itself as a paragraph.
+ */
+function Notice({
+  actions,
+  children,
+  summary,
+  testId,
+  tone,
+}: {
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+  summary: React.ReactNode;
+  testId: string;
+  tone: "stop" | "note";
+}) {
+  return (
+    <section
+      className={`c3wa-notice is-${tone}`}
+      data-testid={testId}
+      role={tone === "stop" ? "alert" : "status"}
+    >
+      <details className="c3wa-notice-disclosure">
+        <summary>
+          <span aria-hidden="true" className="c3wa-notice-dot" />
+          <span className="c3wa-notice-summary">{summary}</span>
+          <span className="c3wa-notice-more">Details</span>
+        </summary>
+        <div className="c3wa-notice-body">{children}</div>
+      </details>
+      {actions ? <div className="c3wa-notice-actions">{actions}</div> : null}
+    </section>
+  );
+}
+
 function DeliveryHealthSummary({ status }: { status: WhatsAppStatus }) {
   const count = status.healthSummary.notDeliveredByMeta;
   if (count < 1) return null;
   return (
-    <p
-      className="c3wa-readonly-note"
-      data-testid="whatsapp-delivery-health-summary"
+    <Notice
+      summary={
+        <strong>
+          {count} {count === 1 ? "message was" : "messages were"} not delivered
+          by Meta.
+        </strong>
+      }
+      testId="whatsapp-delivery-health-summary"
+      tone="note"
     >
-      <strong>
-        {count} {count === 1 ? "message was" : "messages were"} not delivered by
-        Meta.
-      </strong>{" "}
-      <span>
+      <p>
         Meta is limiting marketing delivery to some recipients. Review the
         failed chats before changing your template or number strategy.
-      </span>
-    </p>
+      </p>
+    </Notice>
   );
 }
 
-/** Owner/admin recovery notice rendered at the top of every Outreach destination. */
-export function WhatsAppSendHealthBanner({ canManage, status }: HealthProps) {
+/**
+ * Owner/admin notice at the top of every Outreach destination. `showStop` is false where the
+ * same stop is already shown as a card (Needs you, when there is something to press).
+ */
+export function WhatsAppSendHealthBanner({
+  canManage,
+  showStop = true,
+  status,
+}: HealthProps & { showStop?: boolean }) {
   const health = status.sendHealth;
   const resumeCount = health
     ? Math.max(health.waitingCount, status.accountRetryCount)
@@ -43,15 +90,31 @@ export function WhatsAppSendHealthBanner({ canManage, status }: HealthProps) {
   if (!canManage || (!health && status.healthSummary.notDeliveredByMeta < 1)) {
     return null;
   }
+  const metaLink = health?.fixUrl ? (
+    <Button asChild size="sm" type="button" variant="outline">
+      <a href={health.fixUrl} rel="noreferrer" target="_blank">
+        Open Meta settings
+      </a>
+    </Button>
+  ) : null;
   return (
-    <>
-      {health ? (
-        <section
-          className="c3wa-alert"
-          data-testid="whatsapp-send-health-banner"
-          role="alert"
+    <div className="c3wa-notices">
+      {health && showStop ? (
+        <Notice
+          // Something to press stays in sight. A stop that lifts by itself has nothing to
+          // press, so its link waits with the explanation.
+          actions={
+            resumeCount > 0 ? (
+              <>
+                {metaLink}
+                <WhatsAppResumeAndRetryAction count={resumeCount} />
+              </>
+            ) : null
+          }
+          summary={health.banner}
+          testId="whatsapp-send-health-banner"
+          tone="stop"
         >
-          <strong>{health.banner}</strong>
           <p>{health.message}</p>
           {health.fixSteps.length ? (
             <ol>
@@ -60,22 +123,11 @@ export function WhatsAppSendHealthBanner({ canManage, status }: HealthProps) {
               ))}
             </ol>
           ) : null}
-          <div className="c3wa-draft-actions">
-            {health.fixUrl ? (
-              <Button asChild size="sm" type="button" variant="outline">
-                <a href={health.fixUrl} rel="noreferrer" target="_blank">
-                  Open Meta settings
-                </a>
-              </Button>
-            ) : null}
-            {resumeCount > 0 ? (
-              <WhatsAppResumeAndRetryAction count={resumeCount} />
-            ) : null}
-          </div>
-        </section>
+          {resumeCount > 0 ? null : metaLink}
+        </Notice>
       ) : null}
       <DeliveryHealthSummary status={status} />
-    </>
+    </div>
   );
 }
 
@@ -101,7 +153,6 @@ export function WhatsAppSendHealthNeedsCard({
         <div>
           <p className="c3wa-desk-prepared-at">WhatsApp needs your attention</p>
           <h2>WhatsApp stopped sending</h2>
-          <p>{health.message}</p>
         </div>
         <span className="c3wa-desk-batch-kind">Send health</span>
       </div>

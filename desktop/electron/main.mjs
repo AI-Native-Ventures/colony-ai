@@ -8,6 +8,7 @@ import {
   Menu,
   WebContentsView,
   app,
+  autoUpdater as nativeAutoUpdater,
   dialog,
   ipcMain,
   net,
@@ -38,6 +39,7 @@ import {
 import { browserAgentEnabled } from "./browser-broker/feature-flag.mjs";
 import { NativeHost } from "./native-host.mjs";
 import { createBuzzMediaProtocolHandler } from "./protocols.mjs";
+import { createQuitCoordinator } from "./quit-coordinator.mjs";
 import { revealElectronWindow } from "./window-activation.mjs";
 import {
   nativeProfileId,
@@ -155,13 +157,32 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let host = null;
-let quitting = false;
 let mainWindow = null;
 let updaterService = null;
 let chatGpt = null;
 let browserAgentHost = null;
 let chatGptRuntime = null;
-let quitApp = async () => app.quit();
+/** Open-window registry keyed by webContents id. */
+const windows = new Map();
+
+// One way out of the app for the person, the app itself and the updater: stop the native
+// host, let every window close, then quit. See quit-coordinator.mjs for why the updater
+// needs this.
+const quitCoordinator = createQuitCoordinator({
+  app,
+  updateEvents: nativeAutoUpdater,
+  platform: process.platform,
+  hasHost: () => host !== null,
+  teardown: async () => {
+    updaterService?.stop();
+    browserHost.disposeAll();
+    await Promise.allSettled([...windows.values()].map((e) => e.dispose()));
+    await shutdown();
+    for (const entry of windows.values())
+      if (!entry.window.isDestroyed()) entry.window.destroy();
+  },
+});
+const quitApp = () => quitCoordinator.quit();
 
 const deepLinks = createDeepLinkRouter({
   schemes: deepLinkSchemes,
@@ -236,9 +257,6 @@ const SHELL_EVENTS = {
   openHuddle: "electron-shell:open-huddle-window",
   closeHuddle: "electron-shell:close-huddle-window",
 };
-
-/** Open-window registry keyed by webContents id. */
-const windows = new Map();
 
 function windowByLabel(label) {
   for (const entry of windows.values()) if (entry.label === label) return entry;
@@ -417,7 +435,7 @@ async function boot() {
   }
 
   host.on("disconnected", (message) => {
-    if (quitting) return;
+    if (quitCoordinator.isQuitting()) return;
     // A clean host exit is a native quit request (tray or app menu Quit).
     if (host.child.exitCode === 0) {
       void quitApp();
@@ -503,28 +521,11 @@ async function boot() {
     }),
   );
 
-  window.on("close", (event) => {
-    if (quitting) return;
-    event.preventDefault();
-    // Upstream keeps the app running on macOS so it can be reopened from the
-    // dock or tray; elsewhere closing the main window quits.
-    if (process.platform === "darwin") {
-      window.hide();
-      return;
-    }
-    void quitApp();
-  });
-  quitApp = async () => {
-    if (quitting) return;
-    quitting = true;
-    updaterService?.stop();
-    browserHost.disposeAll();
-    await Promise.allSettled([...windows.values()].map((e) => e.dispose()));
-    await shutdown();
-    for (const entry of windows.values())
-      if (!entry.window.isDestroyed()) entry.window.destroy();
-    app.quit();
-  };
+  // Closing the main window keeps the app on macOS and quits it elsewhere. During a quit,
+  // an update included, the window really closes.
+  window.on("close", (event) =>
+    quitCoordinator.handleWindowClose(event, window),
+  );
 
   await host.ready;
   protocol.handle(
@@ -598,7 +599,7 @@ async function boot() {
   await main.load(appUrl);
   if (smoke) {
     console.log("colony-electron-smoke: ok");
-    quitting = true;
+    quitCoordinator.markQuitting();
     await shutdown();
     app.exit(0);
     return;
@@ -631,11 +632,7 @@ async function shutdown() {
 }
 
 // Quitting from the dock menu or Cmd+Q must also stop the native host.
-app.on("before-quit", (event) => {
-  if (quitting || !host) return;
-  event.preventDefault();
-  void quitApp();
-});
+app.on("before-quit", (event) => quitCoordinator.handleBeforeQuit(event));
 app.on("activate", () => {
   revealWindow();
   void deepLinks.retryPending().catch((error) => {
@@ -645,7 +642,7 @@ app.on("activate", () => {
     );
   });
 });
-app.on("window-all-closed", () => app.quit());
+app.on("window-all-closed", () => quitCoordinator.handleAllWindowsClosed());
 
 if (primaryInstance)
   void boot().catch(async (error) => {
@@ -653,7 +650,7 @@ if (primaryInstance)
       "Colony Electron startup failed:",
       error instanceof Error ? error.message : error,
     );
-    quitting = true;
+    quitCoordinator.markQuitting();
     await shutdown();
     app.exit(1);
   });

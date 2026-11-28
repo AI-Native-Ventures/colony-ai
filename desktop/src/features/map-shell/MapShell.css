@@ -409,6 +409,14 @@
   overscroll-behavior: contain;
 }
 
+/* The team sits above the customers, with a rule between the two. */
+.map-shell-chats-divider {
+  height: 1px;
+  margin: 8px 8px 10px;
+  border: 0;
+  background: hsl(var(--colony-border));
+}
+
 .map-shell-group-heading {
   margin: 8px 0 6px 8px;
   color: hsl(var(--colony-muted));
@@ -517,6 +525,12 @@
   border-color: hsl(var(--colony-border));
   border-radius: 24px 24px 0 0;
   background: hsl(var(--colony-surface));
+}
+
+/* A full sheet scrolls. Nothing in it is squeezed to make room: the Close button used to
+   shrink below a finger's width once the team list grew. */
+.map-shell-mobile-sheet > * {
+  flex-shrink: 0;
 }
 
 .map-shell-mobile-sheet > button {

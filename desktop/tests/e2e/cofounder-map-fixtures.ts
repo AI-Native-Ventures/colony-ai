@@ -314,16 +314,20 @@ export async function seedCompanyMapWhatsApp(
   outreachChannelId: string | null,
   includeCallRequest = true,
   connected = true,
+  /** Sending is held by Meta's RED quality rating, as on a real busy desk. */
+  qualityStop = false,
 ) {
   await page.addInitScript(
     ({
       channelId,
       connected,
       includeCallRequest,
+      qualityStop,
     }: {
       channelId: string | null;
       connected: boolean;
       includeCallRequest: boolean;
+      qualityStop: boolean;
     }) => {
       const testWindow = window as Window & {
         __BUZZ_E2E_WHATSAPP__?: (request: {
@@ -347,13 +351,37 @@ export async function seedCompanyMapWhatsApp(
             phoneStatus: "CONNECTED",
             dailyNewChatCap: 30,
             newChatsSentToday: 0,
-            sendingPaused: false,
-            pauseReason: null,
+            sendingPaused: qualityStop,
+            pauseReason: qualityStop
+              ? "Quality rating is RED. Sending stopped."
+              : null,
             issues: [],
             outreachChannelId: channelId,
             templatesSyncedAt: null,
             templates: [],
             webhookUrl: null,
+            ...(qualityStop
+              ? {
+                  sendHealth: {
+                    code: "quality_red",
+                    message:
+                      "Meta's rating follows how people reacted to your messages over the last 7 days. Blocks and reports lower it.",
+                    banner:
+                      "WhatsApp is not sending. Meta rates this number's quality as low (RED). Nothing was lost: 263 messages are waiting. Sending starts again by itself when the rating improves.",
+                    fixSteps: [
+                      "Open WhatsApp Manager, then Phone numbers, to see the rating.",
+                      "The rating is checked regularly, and this stop lifts by itself when it leaves RED.",
+                    ],
+                    fixUrl:
+                      "https://business.facebook.com/latest/whatsapp_manager/phone_numbers",
+                    at: null,
+                    paused: true,
+                    resumeRequestedAt: null,
+                    waitingCount: 0,
+                  },
+                  healthSummary: { notDeliveredByMeta: 31 },
+                }
+              : {}),
           };
         }
         if (
@@ -387,6 +415,11 @@ export async function seedCompanyMapWhatsApp(
         return {};
       };
     },
-    { channelId: outreachChannelId, connected, includeCallRequest },
+    {
+      channelId: outreachChannelId,
+      connected,
+      includeCallRequest,
+      qualityStop,
+    },
   );
 }

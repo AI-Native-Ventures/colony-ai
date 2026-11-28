@@ -27,7 +27,11 @@ import {
   WhatsAppCallBriefDialog,
   WhatsAppCallBriefSummary,
 } from "./WhatsAppCallBriefDialog";
-import type { WhatsAppContact, WhatsAppStage } from "./whatsappOutreachModels";
+import {
+  formatWhatsAppNumber,
+  type WhatsAppContact,
+  type WhatsAppStage,
+} from "./whatsappOutreachModels";
 import {
   useWhatsAppCommand,
   useWhatsAppContactsQuery,
@@ -165,6 +169,11 @@ function PipelineCard({
   );
   const contactedOn = relativeContactDay(contact.lastContactedAt);
   const queuedLeadId = isQueued ? identity.leadId : null;
+  const queueSource = `Queued from ${contact.queuedFrom ?? "Outreach queue"}`;
+  // The column or pile already names the stage. The chip is kept for what the column does
+  // not say: a send that failed.
+  const sendFailed =
+    contact.lastOutboundState === "failed" || Boolean(contact.deliveryFailure);
   const readyToCall = contact.stage === "ready_to_call";
   return (
     <article
@@ -192,7 +201,7 @@ function PipelineCard({
         </span>
         <div className="c3wa-pipeline-card-copy">
           <h3 title={primaryName}>{primaryName}</h3>
-          <p>{identity.personName || "No name yet"}</p>
+          {identity.personName ? <p>{identity.personName}</p> : null}
         </div>
         {canEdit ? (
           <DropdownMenu>
@@ -236,12 +245,17 @@ function PipelineCard({
         ) : null}
       </div>
       {identity.isLinked || isQueued ? (
-        <p className="c3wa-pipeline-phone">{contact.e164}</p>
+        <p className="c3wa-pipeline-phone">
+          {formatWhatsAppNumber(contact.e164)}
+        </p>
       ) : null}
       {isQueued ? (
-        <p className="c3wa-pipeline-last-contacted">
+        <p
+          className="c3wa-pipeline-last-contacted is-queue-source"
+          title={queueSource}
+        >
           <Clock3 aria-hidden="true" size={12} />
-          Queued from {contact.queuedFrom ?? "Outreach queue"}
+          <span>{queueSource}</span>
         </p>
       ) : contactedOn ? (
         <p className="c3wa-pipeline-last-contacted">
@@ -261,33 +275,31 @@ function PipelineCard({
           showUnassigned
         />
       ) : null}
-      <div className="c3wa-pipeline-card-foot">
-        <span
-          className={`c3wa-pipeline-stage-chip is-${
-            contact.lastOutboundState === "failed" || contact.deliveryFailure
-              ? "failed"
-              : effectiveStage
-          }`}
-        >
-          {stageLabel}
-        </span>
-        {step ? (
-          contact.stage === "wants_call" || readyToCall ? (
-            <a
-              className="c3wa-pipeline-next-step"
-              href={`tel:+${contact.waId.replace(/\D/gu, "")}`}
-            >
-              <ArrowRight aria-hidden="true" size={12} />
-              {step}
-            </a>
-          ) : (
-            <span className="c3wa-pipeline-next-step">
-              <ArrowRight aria-hidden="true" size={12} />
-              {step}
+      {sendFailed || step ? (
+        <div className="c3wa-pipeline-card-foot">
+          {sendFailed ? (
+            <span className="c3wa-pipeline-stage-chip is-failed">
+              {stageLabel}
             </span>
-          )
-        ) : null}
-      </div>
+          ) : null}
+          {step ? (
+            contact.stage === "wants_call" || readyToCall ? (
+              <a
+                className="c3wa-pipeline-next-step"
+                href={`tel:+${contact.waId.replace(/\D/gu, "")}`}
+              >
+                <ArrowRight aria-hidden="true" size={12} />
+                {step}
+              </a>
+            ) : (
+              <span className="c3wa-pipeline-next-step">
+                <ArrowRight aria-hidden="true" size={12} />
+                {step}
+              </span>
+            )
+          ) : null}
+        </div>
+      ) : null}
       {isQueued ? (
         queuedLeadId ? (
           <Button
@@ -510,7 +522,7 @@ export function OutreachPipeline({
 
   return (
     <main
-      className="c3wa-root c3wa-desk c3wa-pipeline"
+      className={`c3wa-root c3wa-desk c3wa-pipeline${mapDesk ? " is-map-desk" : ""}`}
       data-testid="outreach-desk-pipeline"
     >
       {mapDesk ? (

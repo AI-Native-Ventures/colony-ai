@@ -1,8 +1,12 @@
 import * as React from "react";
 import { LockKeyhole } from "lucide-react";
 
+import { useOpenDmMutation } from "@/features/channels/hooks";
+import { useFunctionSlotsQuery } from "@/features/cofounder/hooks";
 import { useCommunities } from "@/features/communities/useCommunities";
+import { useCompanyTeamQuery } from "@/features/company-team/teamRelay";
 import { EmployeeAvatar } from "@/features/company-team/ui/EmployeeAvatar";
+import { useUsersBatchQuery } from "@/features/profile/hooks";
 import { useDmSidebarMetadata } from "@/features/sidebar/useDmSidebarMetadata";
 import { sortDmChannelsForSidebar } from "@/features/sidebar/lib/dmSidebarSort";
 import {
@@ -16,6 +20,7 @@ import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
 import { useWhatsAppContactsQuery } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
 import type { WhatsAppContact } from "@/features/whatsapp-outreach/whatsappOutreachModels";
 import type { Channel, Profile } from "@/shared/api/types";
+import { buildChatsTeamRows } from "./chatsMenuTeam";
 import {
   DEFAULT_POPOVER_HOVER_OPEN_DELAY_MS,
   Popover,
@@ -173,6 +178,35 @@ function DirectMessageIcon({
   );
 }
 
+/** The picture of a teammate who has no chat yet. */
+function TeammateIcon({
+  isAgent,
+  label,
+  profileAvatarUrl,
+  pubkey,
+}: {
+  isAgent: boolean;
+  label: string;
+  profileAvatarUrl: string | null;
+  pubkey: string;
+}) {
+  return isAgent ? (
+    <EmployeeAvatar
+      className="map-shell-person-avatar"
+      name={label}
+      profile={profileAvatarUrl}
+      pubkey={pubkey}
+    />
+  ) : (
+    <ProfileAvatar
+      avatarUrl={profileAvatarUrl}
+      className="map-shell-person-avatar"
+      label={label}
+      pubkey={pubkey}
+    />
+  );
+}
+
 function RoomIcon({ channel }: { channel: Channel }) {
   return (
     <span
@@ -315,6 +349,71 @@ export function ChatsMenuContent({
       ),
     [directMessages, dmChannelLabels, sortModeFor],
   );
+  // The team is the company's team, not only the chats that already exist.
+  const teamQuery = useCompanyTeamQuery();
+  const slots = useFunctionSlotsQuery(activeCommunity?.id ?? null);
+  const members = teamQuery.data?.members;
+  const memberPubkeys = React.useMemo(
+    () => (members ?? []).map((member) => member.pubkey),
+    [members],
+  );
+  const memberProfiles = useUsersBatchQuery(memberPubkeys).data?.profiles;
+  const teamRows = React.useMemo(
+    () =>
+      buildChatsTeamRows({
+        chats: sortedDms.map((channel) => {
+          // The same "who is this chat with" the row's picture and name use.
+          const others = dmParticipantsByChannelId[channel.id] ?? [];
+          return {
+            id: channel.id,
+            partnerPubkey: others.length === 1 ? others[0].pubkey : null,
+          };
+        }),
+        chatLabels: dmChannelLabels,
+        members: members ?? [],
+        slots,
+        names: Object.fromEntries(
+          Object.entries(memberProfiles ?? {}).map(([pubkey, profile]) => [
+            pubkey.toLowerCase(),
+            profile.displayName,
+          ]),
+        ),
+        currentPubkey,
+      }),
+    [
+      currentPubkey,
+      dmChannelLabels,
+      dmParticipantsByChannelId,
+      memberProfiles,
+      members,
+      slots,
+      sortedDms,
+    ],
+  );
+  const dmById = React.useMemo(
+    () => new Map(directMessages.map((channel) => [channel.id, channel])),
+    [directMessages],
+  );
+  const openDm = useOpenDmMutation();
+  const [openingPubkey, setOpeningPubkey] = React.useState<string | null>(null);
+  const [openError, setOpenError] = React.useState("");
+  /** Start (or find) the chat with a teammate who has none yet, then show it. */
+  const openTeammate = React.useCallback(
+    async (pubkey: string, label: string) => {
+      if (openingPubkey) return;
+      setOpeningPubkey(pubkey);
+      setOpenError("");
+      try {
+        const channel = await openDm.mutateAsync({ pubkeys: [pubkey] });
+        onOpenChannel(channel.id);
+      } catch {
+        setOpenError(`The chat with ${label} could not be opened. Try again.`);
+      } finally {
+        setOpeningPubkey(null);
+      }
+    },
+    [onOpenChannel, openDm, openingPubkey],
+  );
   const customerChatChannel = rooms.find(
     (channel) => channel.name.trim().toLocaleLowerCase() === "outreach",
   );
@@ -334,53 +433,77 @@ export function ChatsMenuContent({
     [contactsQuery.data, customerChatChannel],
   );
 
+  const customers = (
+    <section aria-labelledby="map-shell-customers-heading">
+      <GroupHeading>
+        <span id="map-shell-customers-heading">Customers</span>
+      </GroupHeading>
+      {contacts.slice(0, CUSTOMER_CHAT_LIMIT).map((contact) => (
+        <ChatRow
+          icon={
+            <span aria-hidden="true" className="map-shell-icon-tile">
+              <ChatBubbleIcon />
+            </span>
+          }
+          isUnread={contact.unanswered}
+          key={contact.waId}
+          label={displayCustomerName(contact)}
+          onClick={() => {
+            if (customerChatChannel) {
+              onOpenWhatsAppContact(customerChatChannel.id, contact.waId);
+            }
+          }}
+          testId={`map-shell-wa-${contact.waId}`}
+          unread={contact.unanswered ? 1 : undefined}
+        />
+      ))}
+      {customerChatChannel ? (
+        <ChatRow
+          icon={
+            <span aria-hidden="true" className="map-shell-icon-tile">
+              <ChatBubbleIcon />
+            </span>
+          }
+          label="All customer chats"
+          onClick={() => onOpenWhatsAppContact(customerChatChannel.id, "")}
+          testId="map-shell-all-customer-chats"
+        />
+      ) : null}
+      {!customerChatChannel && contacts.length === 0 ? (
+        <p className="map-shell-empty">Customer chats are not connected.</p>
+      ) : null}
+    </section>
+  );
+
   return (
     <div className="map-shell-chats-list">
-      <section aria-labelledby="map-shell-customers-heading">
-        <GroupHeading>
-          <span id="map-shell-customers-heading">Customers</span>
-        </GroupHeading>
-        {contacts.slice(0, CUSTOMER_CHAT_LIMIT).map((contact) => (
-          <ChatRow
-            icon={
-              <span aria-hidden="true" className="map-shell-icon-tile">
-                <ChatBubbleIcon />
-              </span>
-            }
-            isUnread={contact.unanswered}
-            key={contact.waId}
-            label={displayCustomerName(contact)}
-            onClick={() => {
-              if (customerChatChannel) {
-                onOpenWhatsAppContact(customerChatChannel.id, contact.waId);
-              }
-            }}
-            testId={`map-shell-wa-${contact.waId}`}
-            unread={contact.unanswered ? 1 : undefined}
-          />
-        ))}
-        {customerChatChannel ? (
-          <ChatRow
-            icon={
-              <span aria-hidden="true" className="map-shell-icon-tile">
-                <ChatBubbleIcon />
-              </span>
-            }
-            label="All customer chats"
-            onClick={() => onOpenWhatsAppContact(customerChatChannel.id, "")}
-            testId="map-shell-all-customer-chats"
-          />
-        ) : null}
-        {!customerChatChannel && contacts.length === 0 ? (
-          <p className="map-shell-empty">Customer chats are not connected.</p>
-        ) : null}
-      </section>
       <section aria-labelledby="map-shell-team-heading">
         <GroupHeading>
           <span id="map-shell-team-heading">Your team</span>
         </GroupHeading>
-        {sortedDms.map((channel) => {
-          const label = dmChannelLabels[channel.id] ?? channel.name;
+        {teamRows.map((row) => {
+          if (row.kind === "member") {
+            return (
+              <ChatRow
+                icon={
+                  <TeammateIcon
+                    isAgent={row.isAgent}
+                    label={row.label}
+                    profileAvatarUrl={
+                      memberProfiles?.[row.pubkey]?.avatarUrl ?? null
+                    }
+                    pubkey={row.pubkey}
+                  />
+                }
+                key={row.pubkey}
+                label={row.label}
+                onClick={() => void openTeammate(row.pubkey, row.label)}
+                testId={`map-shell-teammate-${row.pubkey}`}
+              />
+            );
+          }
+          const channel = dmById.get(row.channelId);
+          if (!channel) return null;
           const unreadCount = unreadCountFor(
             channel,
             unreadChannelIds,
@@ -398,14 +521,21 @@ export function ChatsMenuContent({
               }
               isUnread={unreadCount > 0}
               key={channel.id}
-              label={label}
+              label={row.label}
               onClick={() => onOpenChannel(channel.id)}
               testId={`map-shell-dm-${channel.id}`}
               unread={unreadCount}
             />
           );
         })}
+        {openError ? (
+          <p className="map-shell-empty" role="alert">
+            {openError}
+          </p>
+        ) : null}
       </section>
+      <hr className="map-shell-chats-divider" />
+      {customers}
     </div>
   );
 }

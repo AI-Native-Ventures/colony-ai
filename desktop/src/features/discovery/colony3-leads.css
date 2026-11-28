@@ -1987,6 +1987,34 @@
   text-transform: uppercase;
 }
 
+/* The name is what a person reads first: it gets the room, the numbers do not need it. The
+   status picker and the longest heading get enough to stay on one line and out of the next
+   column. */
+.c3l-list-table:not(.c3l-list-members) th:nth-child(1) {
+  width: 24%;
+}
+
+.c3l-list-table:not(.c3l-list-members) th:nth-child(2) {
+  width: 8%;
+}
+
+.c3l-list-table:not(.c3l-list-members) th:nth-child(3),
+.c3l-list-table:not(.c3l-list-members) th:nth-child(7) {
+  width: 10%;
+}
+
+.c3l-list-table:not(.c3l-list-members) th:nth-child(4) {
+  width: 17%;
+}
+
+.c3l-list-table:not(.c3l-list-members) th:nth-child(5) {
+  width: 15%;
+}
+
+.c3l-list-table:not(.c3l-list-members) th:nth-child(6) {
+  width: 16%;
+}
+
 .c3l-list-table tbody tr:last-child td {
   border-bottom: 0;
 }

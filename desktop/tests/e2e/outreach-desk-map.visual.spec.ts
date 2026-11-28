@@ -45,7 +45,14 @@ async function installOutreachMap(
   );
   await seedCompanyMapBusiness(page);
   await seedCompanyMapMoneyRails(page);
-  await seedCompanyMapWhatsApp(page, outreachChannelId, true, connected);
+  await seedCompanyMapWhatsApp(
+    page,
+    outreachChannelId,
+    true,
+    connected,
+    // Capture the desk the way it looks while Meta holds sending.
+    process.env.OUTREACH_DESK_STOP === "1",
+  );
   await page.emulateMedia({ colorScheme: theme });
   await page.setViewportSize(OWNER_VIEWPORT);
 }
