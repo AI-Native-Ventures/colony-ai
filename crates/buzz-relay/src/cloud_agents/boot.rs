@@ -24,7 +24,10 @@ use crate::state::AppState;
 /// Seconds a boot token stays valid.
 pub const BOOT_TOKEN_TTL_SECS: i64 = 300;
 /// Seconds of silence after which the harness exits and the machine sleeps.
-pub const IDLE_EXIT_SECS: u32 = 600;
+/// Three minutes (owner decision, 28 Nov 2026): long enough for a normal
+/// back-and-forth to stay warm, short enough that the idle tail is not most of a
+/// lightly used agent's machine bill. A cold start answers in about 9 to 20 s.
+pub const IDLE_EXIT_SECS: u32 = 180;
 /// Where the machine's volume is mounted.
 pub const DATA_DIR: &str = "/data";
 
@@ -742,7 +745,7 @@ mod tests {
         assert_eq!(env["BUZZ_PRIVATE_KEY"].as_str(), SECRET_NSEC);
         assert_eq!(env["COLONY_HOME"].as_str(), "cloud");
         assert_eq!(env["COLONY_PLACEMENT_GENERATION"].as_str(), "4");
-        assert_eq!(env["BUZZ_ACP_EXIT_AFTER_INACTIVITY"].as_str(), "600");
+        assert_eq!(env["BUZZ_ACP_EXIT_AFTER_INACTIVITY"].as_str(), "180");
         assert_eq!(env["BUZZ_AGENT_PROVIDER"].as_str(), "colony-credits");
     }
 
