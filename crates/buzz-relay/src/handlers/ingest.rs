@@ -2953,37 +2953,27 @@ async fn ingest_event_inner(
     }
 
     if kind_u32 == buzz_core::kind::KIND_MAC_WAIT_PREFS {
+        use crate::cloud_agents::mac_hands::PrefsRefusal;
         let prefs = crate::cloud_agents::mac_hands::wait_prefs(&event)
             .map_err(|e| IngestError::Rejected(format!("invalid: {e}")))?;
-        let agent_bytes = prefs.agent.to_bytes().to_vec();
-        let owner_bytes = event.pubkey.to_bytes().to_vec();
-        let is_owner = state
-            .db
-            .is_agent_owner(tenant.community(), &agent_bytes, &owner_bytes)
-            .await
-            .map_err(|e| {
-                IngestError::Internal(format!(
-                    "error: db error checking mac-wait-prefs ownership: {e}"
-                ))
-            })?;
-        if !is_owner {
-            return Err(IngestError::AuthFailed(
+        crate::cloud_agents::mac_hands::authorize_wait_prefs(
+            &state.db,
+            tenant.community(),
+            &event.pubkey.to_bytes(),
+            &prefs,
+        )
+        .await
+        .map_err(|refusal| match refusal {
+            PrefsRefusal::NotOwner => IngestError::AuthFailed(
                 "restricted: only the agent's owner can set Notify me for its tasks".into(),
-            ));
-        }
-        // Only a task that exists can have a choice: no event spam for made-up ids.
-        let known = state
-            .db
-            .mac_wait_exists(tenant.community(), &agent_bytes, prefs.wait_id)
-            .await
-            .map_err(|e| {
-                IngestError::Internal(format!("error: db error checking waiting task: {e}"))
-            })?;
-        if !known {
-            return Err(IngestError::Rejected(
-                "invalid: that task is not waiting for the Mac".into(),
-            ));
-        }
+            ),
+            PrefsRefusal::UnknownTask => {
+                IngestError::Rejected("invalid: that task is not waiting for the Mac".into())
+            }
+            PrefsRefusal::Unavailable(e) => {
+                IngestError::Internal(format!("error: db error checking Notify me ownership: {e}"))
+            }
+        })?;
     }
 
     if kind_u32 == KIND_EVENT_REMINDER {
@@ -4079,6 +4069,7 @@ mod postgres_tests {
         for kind in [
             buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION,
             buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD,
+            buzz_core::kind::KIND_MAC_WAIT_PREFS,
         ] {
             assert_eq!(
                 required_scope_for_kind(kind, &event),

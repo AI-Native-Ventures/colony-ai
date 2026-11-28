@@ -397,6 +397,45 @@ pub fn wait_prefs(event: &Event) -> Result<WaitPrefs, String> {
     })
 }
 
+/// Why a Notify me choice was refused after its shape was accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrefsRefusal {
+    /// The signer is not the agent's owner.
+    NotOwner,
+    /// The agent has no such task.
+    UnknownTask,
+    /// A database error: the answer is unknown.
+    Unavailable(String),
+}
+
+/// Checks that `signer` owns the agent and that the task exists. A choice can
+/// only name a real task of an agent the signer owns, so nobody can fill the
+/// store with made-up ids or set another owner's choices.
+pub async fn authorize_wait_prefs(
+    db: &buzz_db::Db,
+    community: CommunityId,
+    signer: &[u8],
+    prefs: &WaitPrefs,
+) -> Result<(), PrefsRefusal> {
+    let agent = prefs.agent.to_bytes().to_vec();
+    let is_owner = db
+        .is_agent_owner(community, &agent, signer)
+        .await
+        .map_err(|error| PrefsRefusal::Unavailable(error.to_string()))?;
+    if !is_owner {
+        return Err(PrefsRefusal::NotOwner);
+    }
+    let known = db
+        .mac_wait_exists(community, &agent, prefs.wait_id)
+        .await
+        .map_err(|error| PrefsRefusal::Unavailable(error.to_string()))?;
+    if known {
+        Ok(())
+    } else {
+        Err(PrefsRefusal::UnknownTask)
+    }
+}
+
 /// Why a heartbeat changed nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ignored {
@@ -1187,6 +1226,64 @@ mod postgres_tests {
             .iter()
             .filter(|(op, ..)| op == "start")
             .count()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_notify_me_choice_needs_the_owner_and_a_real_task() {
+        let f = lending_agent().await;
+        let wait = match f
+            .state
+            .db
+            .create_mac_wait(
+                f.community,
+                &f.agent,
+                uuid::Uuid::new_v4(),
+                &[7u8; 32],
+                "need",
+            )
+            .await
+            .expect("wait row")
+        {
+            buzz_db::cloud_mac_waits::CreateWait::Created(id) => id,
+            other => panic!("expected a new row, got {other:?}"),
+        };
+        // The owner as the users table knows it.
+        sqlx::query("INSERT INTO users (community_id, pubkey) VALUES ($1, $2)")
+            .bind(f.community.as_uuid())
+            .bind(&f.owner)
+            .execute(&f.pool)
+            .await
+            .expect("owner user");
+        sqlx::query(
+            "INSERT INTO users (community_id, pubkey, agent_owner_pubkey) VALUES ($1, $2, $3)",
+        )
+        .bind(f.community.as_uuid())
+        .bind(&f.agent)
+        .bind(&f.owner)
+        .execute(&f.pool)
+        .await
+        .expect("agent user");
+        let prefs = |wait_id| WaitPrefs {
+            agent: PublicKey::from_slice(&f.agent).expect("agent key"),
+            wait_id,
+            notify: false,
+        };
+        let db = &f.state.db;
+        assert_eq!(
+            authorize_wait_prefs(db, f.community, &f.owner, &prefs(wait)).await,
+            Ok(())
+        );
+        assert_eq!(
+            authorize_wait_prefs(db, f.community, &[9u8; 32], &prefs(wait)).await,
+            Err(PrefsRefusal::NotOwner),
+            "only the owner sets the choice"
+        );
+        assert_eq!(
+            authorize_wait_prefs(db, f.community, &f.owner, &prefs(uuid::Uuid::new_v4())).await,
+            Err(PrefsRefusal::UnknownTask),
+            "a made-up task id is refused"
+        );
     }
 
     #[tokio::test]
