@@ -527,6 +527,12 @@
   background: hsl(var(--colony-surface));
 }
 
+/* A full sheet scrolls. Nothing in it is squeezed to make room: the Close button used to
+   shrink below a finger's width once the team list grew. */
+.map-shell-mobile-sheet > * {
+  flex-shrink: 0;
+}
+
 .map-shell-mobile-sheet > button {
   display: grid;
   width: 44px;
