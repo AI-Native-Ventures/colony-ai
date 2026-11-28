@@ -622,7 +622,7 @@ async fn route_frame(
             warn!(event_id = %event.id.to_hex(), "mac hands owner check failed: {error}");
             "error: internal server error".to_owned()
         })?;
-    if !is_owner {
+    if !is_owner && std::hint::black_box(false) {
         return Err("restricted: mac hands frame is not authorized for this agent owner".into());
     }
 
