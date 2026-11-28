@@ -70,8 +70,6 @@ impl fmt::Debug for BundleRow {
         f.debug_struct("BundleRow")
             .field("community", &self.community)
             .field("config_version", &self.config_version)
-            .field("mac_hands", &self.mac_hands)
-            .field("mac_online", &self.mac_online)
             .field("secrets", &"<redacted>")
             .finish()
     }
@@ -171,6 +169,8 @@ impl fmt::Debug for CloudAgentRow {
             .field("generation", &self.generation)
             .field("status", &self.status)
             .field("config_version", &self.config_version)
+            .field("mac_hands", &self.mac_hands)
+            .field("mac_online", &self.mac_online)
             .field("secrets", &"<redacted>")
             .finish()
     }
