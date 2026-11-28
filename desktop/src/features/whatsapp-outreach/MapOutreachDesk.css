@@ -160,9 +160,12 @@
   overflow: hidden;
 }
 
-.map-outreach-desk-page .c3l-wrap {
+/* Every tab of the desk starts at the left edge of the "Outreach" title. Leads and Lists used
+   to sit in a centred column while Needs you, Pipeline and Chats started at the left. */
+.c3l-page.map-outreach-desk-page .c3l-wrap {
   flex: 1;
-  padding-top: 1.5rem;
+  margin: 0;
+  padding: 1.5rem 1.75rem 3.5rem;
 }
 
 .map-outreach-desk-setup h2 {
