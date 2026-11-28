@@ -223,6 +223,7 @@ impl Rig {
             .unwrap();
         let id = note.id.to_hex();
         self.authors
+            .authors
             .lock()
             .unwrap()
             .insert(id.clone(), author.public_key().to_hex());

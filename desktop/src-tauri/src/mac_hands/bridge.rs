@@ -178,10 +178,6 @@ impl Bridge {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(crate) fn device(&self) -> &MacDevice {
-        &self.device
-    }
-
     /// Takes the full set of lending settings the interface read from the
     /// placement heads. One call replaces the whole picture, so a setting that
     /// vanished cannot linger.
