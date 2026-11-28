@@ -22,9 +22,19 @@ pub(crate) const KIND_AGENT_PLACEMENT_ACTION: u16 = 47071;
 /// Frame content schema version.
 pub(crate) const FRAME_VERSION: u32 = 1;
 
-/// The longest plaintext one NIP-44 message carries. A result that does not
-/// fit is cut (text) or refused (anything else); see [`fit_result`].
-pub(crate) const MAX_RESULT_PLAINTEXT_BYTES: usize = 65_535;
+/// The most JSON bytes one response frame carries (contract U6). NIP-44 holds
+/// 65 535 bytes of plaintext; this leaves room for the envelope. A result that
+/// does not fit is cut (shell) or refused (everything else): see [`fit_result`].
+pub(crate) const MAX_RESULT_BYTES: usize = 60_000;
+
+/// The last line of shell output that was cut to fit.
+pub(crate) const TRUNCATION_LINE: &str = "[output truncated at 60000 bytes]";
+
+/// Exact `too_large` messages (contract U6).
+pub(crate) const TOO_LARGE_FILE: &str =
+    "File is larger than 60 KB; read it in parts (offset and limit).";
+pub(crate) const TOO_LARGE_IMAGE: &str = "Image is larger than 60 KB.";
+pub(crate) const TOO_LARGE_OTHER: &str = "The result is larger than 60 KB.";
 
 /// The tools the Mac lends. Same names and arguments as `buzz-dev-mcp`.
 pub(crate) const LENT_TOOLS: [&str; 4] = ["shell", "read_file", "str_replace", "view_image"];
@@ -193,35 +203,42 @@ pub(crate) fn build_lending_off(
     .map_err(|error| format!("could not sign the placement command: {error}"))
 }
 
-/// Makes `result` fit one frame, or says it cannot.
+/// Makes `result` of `tool` fit one frame, or gives the `too_large` message.
 ///
-/// Text blocks are cut at a character boundary with an explicit marker, so the
-/// agent knows the output is partial. A result that still does not fit (an
-/// image, say) is `too_large`.
-pub(crate) fn fit_result(result: &Value, limit: usize) -> Result<Value, FrameError> {
+/// Only shell output is cut: text blocks are shortened at a character boundary
+/// and the final line says so. `read_file` and `view_image` answer `too_large`
+/// with their own words, so the agent reads in parts instead of getting a
+/// silently partial file.
+pub(crate) fn fit_result(tool: &str, result: &Value, limit: usize) -> Result<Value, &'static str> {
     if ok_body(result).to_string().len() <= limit {
         return Ok(result.clone());
     }
-    let mut cut = result.clone();
-    let Some(blocks) = cut.get_mut("content").and_then(Value::as_array_mut) else {
-        return Err(FrameError::TooLarge);
-    };
-    if blocks
-        .iter()
-        .any(|block| block.get("type").and_then(Value::as_str) != Some("text"))
-    {
-        return Err(FrameError::TooLarge);
+    match tool {
+        "read_file" => return Err(TOO_LARGE_FILE),
+        "view_image" => return Err(TOO_LARGE_IMAGE),
+        "shell" => {}
+        _ => return Err(TOO_LARGE_OTHER),
     }
-    const MARKER: &str = "\n[output cut: too large for one message from your Mac]";
+    let all_text = result
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks
+                .iter()
+                .all(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        });
+    if !all_text {
+        return Err(TOO_LARGE_OTHER);
+    }
+    let marker = format!("\n{TRUNCATION_LINE}");
     // Escaping can grow text, so shrink until the whole body fits.
     let mut budget = limit;
     for _ in 0..16 {
-        budget = budget.saturating_sub(MARKER.len() + 256) * 3 / 4;
+        budget = budget.saturating_sub(marker.len() + 256) * 3 / 4;
         let mut candidate = result.clone();
-        let blocks = candidate
-            .get_mut("content")
-            .and_then(Value::as_array_mut)
-            .ok_or(FrameError::TooLarge)?;
+        let Some(blocks) = candidate.get_mut("content").and_then(Value::as_array_mut) else {
+            return Err(TOO_LARGE_OTHER);
+        };
         let mut remaining = budget;
         for block in blocks.iter_mut() {
             let Some(text) = block.get("text").and_then(Value::as_str) else {
@@ -230,7 +247,7 @@ pub(crate) fn fit_result(result: &Value, limit: usize) -> Result<Value, FrameErr
             let take = floor_char_boundary(text, remaining.min(text.len()));
             let mut shortened = text[..take].to_string();
             if take < text.len() {
-                shortened.push_str(MARKER);
+                shortened.push_str(&marker);
             }
             remaining = remaining.saturating_sub(take);
             block["text"] = Value::String(shortened);
@@ -239,7 +256,7 @@ pub(crate) fn fit_result(result: &Value, limit: usize) -> Result<Value, FrameErr
             return Ok(candidate);
         }
     }
-    Err(FrameError::TooLarge)
+    Err(TOO_LARGE_OTHER)
 }
 
 fn floor_char_boundary(text: &str, index: usize) -> usize {

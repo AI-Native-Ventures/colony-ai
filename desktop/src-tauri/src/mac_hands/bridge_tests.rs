@@ -197,6 +197,7 @@ async fn a_result_that_cannot_travel_is_too_large() {
 
     assert_eq!(outcome, Outcome::Answered(Err(FrameError::TooLarge)));
     assert_eq!(rig.answers()[0]["error"], "too_large");
+    assert_eq!(rig.answers()[0]["message"], "Image is larger than 60 KB.");
 }
 
 async fn wait_until(mut condition: impl FnMut() -> bool) {

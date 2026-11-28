@@ -144,27 +144,38 @@ fn request_tags_need_all_five() {
 fn a_small_result_is_sent_as_it_is() {
     let result = json!({ "content": [{ "type": "text", "text": "ok" }] });
     assert_eq!(
-        fit_result(&result, MAX_RESULT_PLAINTEXT_BYTES).unwrap(),
+        fit_result("shell", &result, MAX_RESULT_BYTES).unwrap(),
         result
     );
 }
 
 #[test]
-fn a_long_text_result_is_cut_with_a_marker_and_fits() {
+fn long_shell_output_is_cut_with_the_contract_last_line_and_fits() {
     let text = "é".repeat(100_000);
     let result = json!({ "content": [{ "type": "text", "text": text }] });
-    let fitted = fit_result(&result, MAX_RESULT_PLAINTEXT_BYTES).unwrap();
-    assert!(ok_body(&fitted).to_string().len() <= MAX_RESULT_PLAINTEXT_BYTES);
+    let fitted = fit_result("shell", &result, MAX_RESULT_BYTES).unwrap();
+    assert!(ok_body(&fitted).to_string().len() <= MAX_RESULT_BYTES);
     let cut = fitted["content"][0]["text"].as_str().unwrap();
-    assert!(cut.ends_with("[output cut: too large for one message from your Mac]"));
+    assert!(cut.ends_with("\n[output truncated at 60000 bytes]"));
     assert!(cut.starts_with('é'));
 }
 
 #[test]
-fn a_big_image_is_refused_not_cut() {
-    let result = json!({ "content": [{ "type": "image", "data": "A".repeat(100_000) }] });
+fn a_big_file_or_image_is_refused_with_the_contract_words() {
+    let text = json!({ "content": [{ "type": "text", "text": "x".repeat(100_000) }] });
     assert_eq!(
-        fit_result(&result, MAX_RESULT_PLAINTEXT_BYTES),
-        Err(FrameError::TooLarge)
+        fit_result("read_file", &text, MAX_RESULT_BYTES),
+        Err("File is larger than 60 KB; read it in parts (offset and limit).")
     );
+    let image = json!({ "content": [{ "type": "image", "data": "A".repeat(100_000) }] });
+    assert_eq!(
+        fit_result("view_image", &image, MAX_RESULT_BYTES),
+        Err("Image is larger than 60 KB.")
+    );
+}
+
+#[test]
+fn shell_output_that_is_not_text_is_refused_not_cut() {
+    let image = json!({ "content": [{ "type": "image", "data": "A".repeat(100_000) }] });
+    assert!(fit_result("shell", &image, MAX_RESULT_BYTES).is_err());
 }

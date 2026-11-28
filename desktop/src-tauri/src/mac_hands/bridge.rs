@@ -27,8 +27,7 @@ use super::device::MacDevice;
 use super::executor::{BoxFuture, ExecError, ToolExecutor};
 use super::protocol::{
     build_heartbeat, build_lending_off, build_response, decrypt_request, error_body, fit_result,
-    is_hex_id, ok_body, request_tags, FrameError, KIND_MAC_HANDS_REQUEST,
-    MAX_RESULT_PLAINTEXT_BYTES,
+    is_hex_id, ok_body, request_tags, FrameError, KIND_MAC_HANDS_REQUEST, MAX_RESULT_BYTES,
 };
 
 /// Requests one agent may have waiting or running at once.
@@ -394,18 +393,14 @@ impl Bridge {
         }
 
         match result {
-            Ok(value) => match fit_result(&value, MAX_RESULT_PLAINTEXT_BYTES) {
+            Ok(value) => match fit_result(&body.tool, &value, MAX_RESULT_BYTES) {
                 Ok(fitted) => {
                     self.respond(&agent_key, &tags.call, ok_body(&fitted)).await;
                     Outcome::Answered(Ok(()))
                 }
-                Err(error) => {
-                    reply(
-                        error,
-                        "The result is too large to send from your Mac. Ask for less at a time.",
-                    )
-                    .await;
-                    Outcome::Answered(Err(error))
+                Err(message) => {
+                    reply(FrameError::TooLarge, message).await;
+                    Outcome::Answered(Err(FrameError::TooLarge))
                 }
             },
             Err(ExecError::Stopped) => {

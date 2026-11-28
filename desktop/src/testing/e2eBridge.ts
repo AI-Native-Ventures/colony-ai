@@ -25526,8 +25526,6 @@ export function maybeInstallE2eTauriMocks() {
         return config?.mock?.colonyCreditsGatewayEnabled ?? false;
       case "set_placement_cache":
         return null;
-      case "mac_hands_device":
-        return { deviceId: "e2e-mac-device", deviceName: "E2E MacBook Pro" };
       case "set_mac_hands_lending":
         return null;
       case "mac_hands_stop": {
