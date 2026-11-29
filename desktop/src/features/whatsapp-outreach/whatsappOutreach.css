@@ -536,8 +536,8 @@
 
 .c3wa-always-on {
   flex: none;
-  color: var(--c3wa-ok);
-  font-size: calc(12.5 * var(--colony-px));
+  color: var(--c3wa-ok) !important;
+  font-size: calc(12.5 * var(--colony-px)) !important;
   font-weight: 800;
 }
 
@@ -2247,9 +2247,9 @@
 }
 
 .c3wa-failure-reason {
-  margin-top: 0.5rem;
-  color: var(--c3wa-bad);
-  font-size: calc(12.5 * var(--colony-px));
+  margin-top: 0.5rem !important;
+  color: var(--c3wa-bad) !important;
+  font-size: calc(12.5 * var(--colony-px)) !important;
 }
 
 .c3wa-message-receipt {
@@ -2277,7 +2277,7 @@
 .c3wa-approved-mark {
   padding-left: 0.375rem;
   border-left: 1px solid var(--c3wa-line2);
-  color: var(--c3wa-ok);
+  color: var(--c3wa-ok) !important;
   font-weight: 800;
 }
 
@@ -2473,7 +2473,7 @@
 }
 
 .c3wa-template-params {
-  display: grid;
+  display: grid !important;
   width: 100%;
   grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
   gap: 0.625rem;
@@ -2801,7 +2801,7 @@
     font-size: calc(10.5 * var(--colony-px));
     padding: 0;
     border-radius: 0;
-    background: transparent;
+    background: transparent !important;
   }
 
   .c3wa-pending-draft-note {
@@ -3960,11 +3960,11 @@
 
 .c3wa-desk-contact-preview {
   grid-column: 2;
-  margin-top: 0.5rem;
+  margin-top: 0.5rem !important;
   padding: 0.625rem 0.875rem;
   border-radius: 0.75rem;
   background: var(--c3wa-raised);
-  color: var(--c3wa-ink);
+  color: var(--c3wa-ink) !important;
   overflow-wrap: anywhere;
   line-height: 1.45;
 }

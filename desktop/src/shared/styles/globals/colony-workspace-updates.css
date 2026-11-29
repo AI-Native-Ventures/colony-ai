@@ -360,29 +360,29 @@
 :root:has([data-colony-workspace-route="true"])
   [data-avatar-shape="squircle"]:not(.colony-update-avatar)
   [data-slot="avatar-fallback"] {
-  background-color: #e3ebf4;
-  color: #617fa1;
-  font-size: var(--text-2xs);
+  background-color: #e3ebf4 !important;
+  color: #617fa1 !important;
+  font-size: var(--text-2xs) !important;
 }
 
 :root:has([data-colony-workspace-route="true"])
   [data-avatar-shape="circle"]:not(.colony-update-avatar)
   [data-slot="avatar-fallback"] {
-  background-color: #ece5ed;
-  color: #796782;
-  font-size: var(--text-2xs);
+  background-color: #ece5ed !important;
+  color: #796782 !important;
+  font-size: var(--text-2xs) !important;
 }
 
 :root.dark:has([data-colony-workspace-route="true"])
   [data-avatar-shape="squircle"]:not(.colony-update-avatar)
   [data-slot="avatar-fallback"] {
-  background-color: #29394d;
-  color: #9bb4d1;
+  background-color: #29394d !important;
+  color: #9bb4d1 !important;
 }
 
 :root.dark:has([data-colony-workspace-route="true"])
   [data-avatar-shape="circle"]:not(.colony-update-avatar)
   [data-slot="avatar-fallback"] {
-  background-color: #453a4a;
-  color: #d1bfd8;
+  background-color: #453a4a !important;
+  color: #d1bfd8 !important;
 }

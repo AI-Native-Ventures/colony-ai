@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, test } from "node:test";
 import { JSDOM } from "jsdom";
+import React from "react";
 
 import {
   __resetModelDiscoveryCacheForTests,

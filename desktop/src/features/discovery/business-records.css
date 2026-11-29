@@ -1770,7 +1770,7 @@
   .w10-root *,
   .w10-root *::before,
   .w10-root *::after {
-    animation-duration: 0.01ms;
-    transition-duration: 0.01ms;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }

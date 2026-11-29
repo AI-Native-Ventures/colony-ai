@@ -24,9 +24,9 @@ import type {
 import { ThemeProvider } from "@/shared/theme/ThemeProvider";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 
-const LERATO = `${"a".repeat(63)}1`;
-const NOLUTHANDO = `${"a".repeat(63)}2`;
-const SCOUT = `${"a".repeat(63)}3`;
+const LERATO = "a".repeat(63) + "1";
+const NOLUTHANDO = "a".repeat(63) + "2";
+const SCOUT = "a".repeat(63) + "3";
 
 const PROFILES: UserProfileLookup = {
   [LERATO]: {

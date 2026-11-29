@@ -1013,7 +1013,7 @@
   border-radius: 0.45rem;
   padding: 0.25rem 0.45rem;
   background: var(--c3l-accent-soft);
-  color: var(--c3l-accent-ink);
+  color: var(--c3l-accent-ink) !important;
   font-size: calc(12 * var(--colony-px));
   line-height: 1.3;
   text-decoration: none;
@@ -1459,20 +1459,20 @@
 
 .c3l-selection-link {
   background: transparent;
-  color: var(--c3l-accent-ink);
+  color: var(--c3l-accent-ink) !important;
   text-decoration: underline;
 }
 
 .c3l-selection-action {
-  border-color: var(--c3l-line);
+  border-color: var(--c3l-line) !important;
   background: var(--c3l-surface);
-  color: var(--c3l-ink);
+  color: var(--c3l-ink) !important;
 }
 
 .c3l-selection-action-primary {
-  border-color: var(--c3l-ink);
+  border-color: var(--c3l-ink) !important;
   background: var(--c3l-ink);
-  color: var(--c3l-surface);
+  color: var(--c3l-surface) !important;
 }
 
 .c3l-selection-more {
@@ -1916,12 +1916,12 @@
   }
 
   .c3l-selection-clear {
-    display: inline-flex;
+    display: inline-flex !important;
     grid-column: 3;
     grid-row: 1;
     justify-self: end;
-    width: auto;
-    min-height: 2rem;
+    width: auto !important;
+    min-height: 2rem !important;
   }
 
   .c3l-selection-more summary > span {
@@ -3291,15 +3291,15 @@
 
 .c3l-selection-bar .c3l-selection-action,
 .c3l-selection-bar .c3l-selection-more summary {
-  border-color: transparent;
+  border-color: transparent !important;
   background: var(--colony-selection-bar-action);
-  color: var(--colony-selection-bar-foreground);
+  color: var(--colony-selection-bar-foreground) !important;
 }
 
 .c3l-selection-bar .c3l-selection-action-primary {
-  border-color: var(--colony-selection-bar-primary-border);
+  border-color: var(--colony-selection-bar-primary-border) !important;
   background: var(--colony-selection-bar-primary);
-  color: var(--colony-selection-bar-primary-foreground);
+  color: var(--colony-selection-bar-primary-foreground) !important;
 }
 
 .c3l-selection-bar .c3l-selection-clear {
@@ -3559,15 +3559,15 @@
 
   .c3l-selection-bar .c3l-selection-action,
   .c3l-selection-bar .c3l-selection-more summary {
-    border-color: var(--c3l-line);
+    border-color: var(--c3l-line) !important;
     background: var(--c3l-surface);
-    color: var(--c3l-ink);
+    color: var(--c3l-ink) !important;
   }
 
   .c3l-selection-bar .c3l-selection-action-primary {
-    border-color: var(--c3l-ink);
+    border-color: var(--c3l-ink) !important;
     background: var(--c3l-ink);
-    color: var(--c3l-surface);
+    color: var(--c3l-surface) !important;
   }
 
   .c3l-selection-bar .c3l-selection-clear {
@@ -3582,12 +3582,12 @@
   :root.dark .c3l-selection-bar .c3l-selection-action,
   :root.dark .c3l-selection-bar .c3l-selection-more summary {
     background: var(--c3l-surface);
-    color: var(--c3l-ink);
+    color: var(--c3l-ink) !important;
   }
 
   :root.dark .c3l-selection-bar .c3l-selection-action-primary {
     background: hsl(var(--colony-accent));
-    color: var(--colony-accent-foreground);
+    color: var(--colony-accent-foreground) !important;
   }
 
   .c3l-list-detail-members {
