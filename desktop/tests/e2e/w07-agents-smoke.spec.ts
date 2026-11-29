@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { installMockBridge } from "../helpers/bridge";
+import { installTeamBridge } from "../helpers/agentWorkspace";
 
 const managedAgents = Array.from({ length: 21 }, (_, index) => ({
   pubkey: (index + 1).toString(16).padStart(64, "0"),
@@ -17,7 +17,7 @@ test.describe("W07 agent workspace smoke", () => {
   }) => {
     const pubkey =
       "0000000000000000000000000000000000000000000000000000000000000011";
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents: [
         {
           pubkey,
@@ -75,7 +75,7 @@ test.describe("W07 agent workspace smoke", () => {
       "0000000000000000000000000000000000000000000000000000000000000011";
     const noor =
       "0000000000000000000000000000000000000000000000000000000000000012";
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents: [
         { pubkey: mina, name: "Mina", personaId: "shared", status: "stopped" },
         { pubkey: noor, name: "Noor", personaId: "shared", status: "stopped" },
@@ -152,7 +152,7 @@ test.describe("W07 agent workspace smoke", () => {
       id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`,
       name,
     }));
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents: [
         {
           pubkey: agentPubkey,
@@ -219,7 +219,7 @@ test.describe("one-time Keychain key rescue card", () => {
   test("is offered once, moves the keys on click, then goes quiet", async ({
     page,
   }) => {
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents,
       keyRescueStatus: { offer: true, lockedAgents: locked, attempt: null },
     });
@@ -239,7 +239,7 @@ test.describe("one-time Keychain key rescue card", () => {
   test("after a denied attempt lists the agents and the delete and add again path", async ({
     page,
   }) => {
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents,
       keyRescueStatus: {
         offer: false,
@@ -265,7 +265,7 @@ test.describe("one-time Keychain key rescue card", () => {
   });
 
   test("shows nothing when there is nothing to rescue", async ({ page }) => {
-    await installMockBridge(page, { managedAgents });
+    await installTeamBridge(page, { managedAgents });
     await page.goto("/#/team", { waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("company-team-screen")).toBeVisible();
     await expect(page.getByTestId("key-rescue-card")).toHaveCount(0);

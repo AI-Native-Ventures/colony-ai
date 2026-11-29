@@ -240,11 +240,9 @@ test("recipient_download_invokes_download_file_only", async ({ page }) => {
   expect(fetchSnapshotCmds.length).toBe(0);
 });
 
-// ── Add agent: fetch → navigate to agents → open preview ─────────────────────
+// ── Add agent: fetch → open the preview in place ─────────────────────────────
 
-test("recipient_import_opens_preview_in_place", async ({
-  page,
-}) => {
+test("recipient_import_opens_preview_in_place", async ({ page }) => {
   await seedAndSendSnapshot(page);
 
   const card = page.getByTestId("agent-snapshot-card").last();
