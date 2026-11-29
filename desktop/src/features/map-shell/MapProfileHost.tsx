@@ -19,8 +19,9 @@ const PROFILE_SEARCH_KEYS = ["profile", "profileTab", "profileView"] as const;
 
 /**
  * Where a person's profile panel opens in the map shell: the map home with
- * `?profile=<pubkey>`. The map has no room for a panel, so while one is open
- * the map steps aside for it; closing the panel brings the map back.
+ * `?profile=<pubkey>`. On a wide screen MapCanvasRouteSurface keeps the map
+ * drawn and docks this on the right edge above it; on a narrow screen the
+ * panel takes the page. Closing it (X or Escape) leaves the map as it was.
  */
 export function MapProfileHost() {
   const identityQuery = useIdentityQuery();
@@ -56,6 +57,29 @@ export function MapProfileHost() {
     },
     [goChannel, openDm],
   );
+
+  React.useEffect(() => {
+    if (!pubkey) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target;
+      // Escape belongs to an open dialog or menu, or to a field being edited.
+      if (
+        document.querySelector(
+          '[role="dialog"][data-state="open"], [role="menu"][data-state="open"], [role="listbox"]',
+        ) ||
+        (target instanceof HTMLElement &&
+          (target.isContentEditable ||
+            target.matches("input, textarea, select")))
+      ) {
+        return;
+      }
+      event.preventDefault();
+      handleClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleClose, pubkey]);
 
   if (!pubkey) return null;
   return (

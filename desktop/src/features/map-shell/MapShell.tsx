@@ -375,23 +375,31 @@ export function MapShell({
       location.pathname,
       location.search as Record<string, unknown>,
     );
-  const isHome = mapHomeRoute && openMapPart === null;
+  // A profile panel docked over the map is a screen of its own: the bar shows
+  // the Map button and a crumb, and Map closes the panel.
+  const profileOpen =
+    mapHomeRoute &&
+    typeof (location.search as Record<string, unknown>).profile === "string" &&
+    (location.search as Record<string, unknown>).profile !== "";
+  const isHome = mapHomeRoute && openMapPart === null && !profileOpen;
   const activeChannel = channels.find(
     (channel) => channel.id === currentChannelId,
   );
-  const trail = mapWindowJob
-    ? {
-        part: FUNCTION_DETAILS[mapWindowJob.functionId].name,
-        job: mapWindowJob.jobName,
-      }
-    : mapHomeRoute && openMapPart
+  const trail = profileOpen
+    ? { screen: "Profile" }
+    : mapWindowJob
       ? {
-          part: FUNCTION_DETAILS[openMapPart].name,
-          job: `All of ${FUNCTION_DETAILS[openMapPart].name}`,
+          part: FUNCTION_DETAILS[mapWindowJob.functionId].name,
+          job: mapWindowJob.jobName,
         }
-      : mapShellTrailForPath(location.pathname, {
-          channelName: activeChannel?.name,
-        });
+      : mapHomeRoute && openMapPart
+        ? {
+            part: FUNCTION_DETAILS[openMapPart].name,
+            job: `All of ${FUNCTION_DETAILS[openMapPart].name}`,
+          }
+        : mapShellTrailForPath(location.pathname, {
+            channelName: activeChannel?.name,
+          });
   const activePart = trail && "part" in trail ? trail.part : undefined;
   const workspaceName = activeWorkspace?.name ?? "No workspace";
   const workspaceInitial =
@@ -399,8 +407,8 @@ export function MapShell({
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const handleMapClick = React.useCallback(() => {
     setCompanyMapOpenPart(null);
-    if (!mapHomeRoute) onGoHome();
-  }, [mapHomeRoute, onGoHome]);
+    if (!mapHomeRoute || profileOpen) onGoHome();
+  }, [mapHomeRoute, onGoHome, profileOpen]);
   const profileMenu = (
     <AccountMenu
       currentPubkey={currentPubkey}

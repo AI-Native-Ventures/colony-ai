@@ -436,12 +436,12 @@ export function MapCanvasRouteSurface({
         )
       : null);
   const job = trail?.root ?? directJob;
-  // A profile panel opened on the map home takes the page (see MapProfileHost).
+  // A profile panel opened on the map home docks over the live map on the
+  // right edge (see MapProfileHost). A job window is a different address, so
+  // the two never share the screen: opening a profile leaves the window.
   const profileOpen =
     typeof search.profile === "string" && search.profile !== "";
-  const active =
-    enabled &&
-    ((isMapHome(location.pathname) && !profileOpen) || trail !== null);
+  const active = enabled && (isMapHome(location.pathname) || trail !== null);
   const contentRef = React.useRef<HTMLDivElement>(null);
   const locationRef = React.useRef(location);
   const trailRef = React.useRef(trail);
@@ -884,6 +884,13 @@ export function MapCanvasRouteSurface({
             {children}
           </MapCanvasWindow>
         </>
+      ) : profileOpen ? (
+        <div
+          className="map-canvas-route-profile-dock"
+          data-testid="map-canvas-profile-dock"
+        >
+          {children}
+        </div>
       ) : null}
     </div>
   );

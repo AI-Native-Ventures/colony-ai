@@ -533,23 +533,77 @@ test.describe("Agents directory", () => {
 });
 
 test.describe("Profile panel in the map shell", () => {
-  test("opens on the map home, not on a cut screen, and closing brings the map back", async ({
+  test("docks over the live map, and closing leaves the map as it was", async ({
     page,
-  }) => {
+  }, testInfo) => {
     await installMockBridge(page, peopleFixtureForAgents(), MAP_HOME_FLAG);
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1728, height: 1117 });
     await page.goto(`/#/?profile=${AYA_PUBKEY}`);
-    await expect(page.getByTestId("map-profile-host")).toBeVisible();
-    await expect(page.getByTestId("user-profile-panel")).toBeVisible();
+    const host = page.getByTestId("map-profile-host");
+    const panel = page.getByTestId("user-profile-panel");
+    await expect(host).toBeVisible();
+    await expect(panel).toBeVisible();
     // No cut screen sits behind it.
     await expect(page.getByTestId("home-inbox")).toHaveCount(0);
     await expect(page.getByTestId("agent-directory")).toHaveCount(0);
     expect(hashPath(page)).toBe("/");
 
-    await page.getByRole("button", { name: /close/i }).first().click();
+    // The map stays drawn and usable on the left; the bar keeps its Map button.
+    const stage = page.getByTestId("cofounder-map-stage");
+    await expect(stage).toBeVisible();
+    const mapButton = page.getByTestId("map-shell-map-button");
+    await expect(mapButton).toBeVisible();
+    await expect(page.getByTestId("map-shell-trail")).toContainText("Profile");
+    // The panel sits on the right edge, above the map, not on a blank page.
+    const stageBox = await stage.boundingBox();
+    const panelBox = await panel.boundingBox();
+    expect(stageBox && panelBox).toBeTruthy();
+    expect(panelBox!.x + panelBox!.width).toBeGreaterThan(1728 - 4);
+    expect(panelBox!.x).toBeGreaterThan(600);
+    expect(stageBox!.width).toBeGreaterThan(1000);
+    await page.screenshot({
+      path: testInfo.outputPath("profile-docked-over-map.png"),
+    });
+
+    // Closing with the X leaves the map exactly as it was.
+    await panel.getByTestId("auxiliary-panel-close").click();
+    await expect(host).toHaveCount(0);
+    await expect(stage).toBeVisible();
+    expect(hashPath(page)).toBe("/");
+    expect(new URL(page.url()).hash).not.toContain("profile=");
+    await expect(page.getByTestId("map-shell-bar")).toHaveAttribute(
+      "data-home",
+      "true",
+    );
+
+    // Escape closes it too.
+    await page.goto(`/#/?profile=${AYA_PUBKEY}`);
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(host).toHaveCount(0);
+    await expect(stage).toBeVisible();
+    expect(new URL(page.url()).hash).not.toContain("profile=");
+
+    // So does the Map button.
+    await page.goto(`/#/?profile=${AYA_PUBKEY}`);
+    await expect(panel).toBeVisible();
+    await mapButton.click();
+    await expect(host).toHaveCount(0);
+    await expect(stage).toBeVisible();
+    expect(hashPath(page)).toBe("/");
+  });
+
+  test("a narrow screen gives the panel the page, with a way back", async ({
+    page,
+  }) => {
+    await installMockBridge(page, peopleFixtureForAgents(), MAP_HOME_FLAG);
+    await page.setViewportSize({ width: 600, height: 900 });
+    await page.goto(`/#/?profile=${AYA_PUBKEY}`);
+    await expect(page.getByTestId("map-profile-host")).toBeVisible();
+    await expect(page.getByTestId("user-profile-panel")).toBeVisible();
+    await page.getByTestId("auxiliary-panel-close").click();
     await expect(page.getByTestId("map-profile-host")).toHaveCount(0);
     await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
-    expect(new URL(page.url()).hash).not.toContain("profile=");
   });
 });
 
