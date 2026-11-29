@@ -217,7 +217,6 @@ impl CloudHost for FlyHost {
         // this an existing machine kept its create-time image forever (Scout,
         // 29 Nov 2026: a 26 Nov harness could not read the newer placement head
         // and left at every start without answering).
-        config["image"] = json!(self.config.image);
         let update = json!({"config": config, "skip_launch": true});
         let path = format!("/machines/{}", machine.machine_id);
         let (status, updated) = self.call(Method::POST, &path, Some(&update)).await?;
