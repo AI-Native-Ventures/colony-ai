@@ -1,0 +1,343 @@
+/**
+ * Several WhatsApp numbers per company. The relay reports them as `status.numbers`; a relay
+ * from before this feature omits that list and the one number is read from the status
+ * singletons instead. Everything here is pure so the specs can pin it without a screen.
+ */
+import type { WhatsAppQuality } from "./whatsappOutreachModels";
+
+/** Why one number is not sending. `null` on a number that is. */
+export type WhatsAppNumberPauseReason = "owner" | "quality" | "meta" | "token";
+
+export type WhatsAppNumber = Readonly<{
+  connectionId: string;
+  displayPhoneNumber: string | null;
+  verifiedName: string | null;
+  wabaId: string | null;
+  quality: WhatsAppQuality | null;
+  phoneStatus: string | null;
+  sending: boolean;
+  pauseReason: WhatsAppNumberPauseReason | null;
+  pauseDetail: string | null;
+  newChatsSentToday: number;
+}>;
+
+/** The status singletons a one-number company is read from. */
+export type WhatsAppStatusSingletons = Readonly<{
+  connected: boolean;
+  connectionId: string | null;
+  displayPhoneNumber: string | null;
+  verifiedName: string | null;
+  quality: WhatsAppQuality | null;
+  phoneStatus: string | null;
+  newChatsSentToday: number;
+  sendingPaused: boolean;
+  ownerPaused: boolean;
+  pauseReason: string | null;
+}>;
+
+function fail(label: string): never {
+  throw new Error(`The relay returned an invalid WhatsApp ${label}.`);
+}
+
+function text(value: unknown, label: string): string {
+  if (typeof value !== "string") return fail(label);
+  return value;
+}
+
+function nullableText(value: unknown, label: string): string | null {
+  if (value === null || value === undefined) return null;
+  return text(value, label);
+}
+
+/**
+ * Meta's rating as the app shows it. Anything else (Meta's `UNKNOWN`, a value a newer relay
+ * adds) is "not rated yet", never an error: one odd rating must not hide the whole status.
+ */
+export function parseWhatsAppQuality(value: unknown): WhatsAppQuality | null {
+  if (typeof value !== "string") return null;
+  switch (value.toLowerCase()) {
+    case "green":
+      return "green";
+    case "yellow":
+      return "yellow";
+    case "red":
+      return "red";
+    default:
+      return null;
+  }
+}
+
+function parsePauseReason(value: unknown): WhatsAppNumberPauseReason | null {
+  return value === "owner" ||
+    value === "quality" ||
+    value === "meta" ||
+    value === "token"
+    ? value
+    : null;
+}
+
+function parseNumber(value: unknown): WhatsAppNumber {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return fail("number");
+  }
+  const entry = value as Record<string, unknown>;
+  const sent = entry.newChatsSentToday;
+  if (typeof sent !== "number" || !Number.isFinite(sent)) {
+    return fail("number's new-chat count");
+  }
+  if (typeof entry.sending !== "boolean") return fail("number's sending flag");
+  return {
+    connectionId: text(entry.connectionId, "number id"),
+    displayPhoneNumber: nullableText(
+      entry.displayPhoneNumber,
+      "number's phone number",
+    ),
+    verifiedName: nullableText(entry.verifiedName, "number's verified name"),
+    wabaId: nullableText(entry.wabaId, "number's account id"),
+    quality: parseWhatsAppQuality(entry.quality),
+    phoneStatus: nullableText(entry.phoneStatus, "number's phone status"),
+    sending: entry.sending,
+    pauseReason: parsePauseReason(entry.pauseReason),
+    pauseDetail: nullableText(entry.pauseDetail, "number's pause detail"),
+    newChatsSentToday: Math.max(0, Math.floor(sent)),
+  };
+}
+
+/** The one number a relay without `numbers` has, read from the status singletons. */
+export function synthesiseWhatsAppNumber(
+  status: WhatsAppStatusSingletons,
+): readonly WhatsAppNumber[] {
+  if (!status.connected) return [];
+  const pauseReason: WhatsAppNumberPauseReason | null = !status.sendingPaused
+    ? null
+    : status.ownerPaused
+      ? "owner"
+      : status.quality === "red"
+        ? "quality"
+        : "meta";
+  return [
+    {
+      connectionId: status.connectionId ?? "primary",
+      displayPhoneNumber: status.displayPhoneNumber,
+      verifiedName: status.verifiedName,
+      wabaId: null,
+      quality: status.quality,
+      phoneStatus: status.phoneStatus,
+      sending: !status.sendingPaused,
+      pauseReason,
+      pauseDetail: status.pauseReason,
+      newChatsSentToday: status.newChatsSentToday,
+    },
+  ];
+}
+
+/**
+ * Reads `status.numbers`. `reported` is false when the relay sent none (an older relay); the
+ * list is then synthesised from `singletons` and the per-number controls stay hidden.
+ */
+export function parseWhatsAppNumbers(
+  raw: unknown,
+  singletons: WhatsAppStatusSingletons,
+): { numbers: readonly WhatsAppNumber[]; reported: boolean } {
+  if (!Array.isArray(raw)) {
+    return { numbers: synthesiseWhatsAppNumber(singletons), reported: false };
+  }
+  const numbers = raw.map(parseNumber);
+  if (numbers.length === 0 && singletons.connected) {
+    return { numbers: synthesiseWhatsAppNumber(singletons), reported: false };
+  }
+  return { numbers, reported: true };
+}
+
+/** What a number is doing right now, with the company-wide "Pause all" folded in. */
+export type WhatsAppNumberState = Readonly<{
+  sending: boolean;
+  reason: WhatsAppNumberPauseReason | null;
+}>;
+
+export function whatsappNumberState(
+  number: WhatsAppNumber,
+  companyOwnerPaused: boolean,
+): WhatsAppNumberState {
+  if (companyOwnerPaused && (number.sending || number.pauseReason === null)) {
+    return { sending: false, reason: "owner" };
+  }
+  return { sending: number.sending, reason: number.pauseReason };
+}
+
+export type WhatsAppNumberChip = Readonly<{
+  label: string;
+  tone: "green" | "yellow" | "red" | "muted";
+}>;
+
+/** The chip on a number's row: Sending, Paused by Meta, Paused by you or Quality low. */
+export function whatsappNumberChip(
+  state: WhatsAppNumberState,
+): WhatsAppNumberChip {
+  if (state.sending) return { label: "Sending", tone: "green" };
+  switch (state.reason) {
+    case "owner":
+      return { label: "Paused by you", tone: "yellow" };
+    case "quality":
+      return { label: "Quality low", tone: "red" };
+    case "token":
+      return { label: "Key expired", tone: "red" };
+    case "meta":
+      return { label: "Paused by Meta", tone: "red" };
+    default:
+      return { label: "Paused", tone: "muted" };
+  }
+}
+
+/** The numbers shown as "N today", `numbers.length` on a relay that reports several. */
+export type WhatsAppNumbersSummary = Readonly<{
+  total: number;
+  sendingCount: number;
+  paused: readonly WhatsAppNumber[];
+  /** Some paused and some sending: the only case the header pill speaks up for. */
+  partlyPaused: boolean;
+}>;
+
+export function summariseWhatsAppNumbers(
+  numbers: readonly WhatsAppNumber[],
+  companyOwnerPaused: boolean,
+): WhatsAppNumbersSummary {
+  const paused = numbers.filter(
+    (number) => !whatsappNumberState(number, companyOwnerPaused).sending,
+  );
+  const sendingCount = numbers.length - paused.length;
+  return {
+    total: numbers.length,
+    sendingCount,
+    paused,
+    partlyPaused: paused.length > 0 && sendingCount > 0,
+  };
+}
+
+/** The pill text, "1 number paused" or "2 numbers paused". */
+export function whatsappPausedPillLabel(pausedCount: number): string {
+  return `${pausedCount} ${pausedCount === 1 ? "number" : "numbers"} paused`;
+}
+
+/** The composer placeholder, only when the company has more than one number. */
+export function whatsappFromNumberPlaceholder(
+  name: string,
+  fromNumber: string | null,
+  numberCount: number,
+): string | null {
+  if (numberCount < 2 || !fromNumber) return null;
+  return `Message ${name} from ${fromNumber}`;
+}
+
+/** "Sends from {number}" on a batch, or "Sends from N numbers" when there are several. */
+export function whatsappSendsFromLabel(
+  numbers: readonly WhatsAppNumber[],
+  fallbackNumber: string | null,
+): string | null {
+  if (numbers.length >= 2) return `Sends from ${numbers.length} numbers`;
+  const only = numbers[0]?.displayPhoneNumber ?? fallbackNumber;
+  return only ? `Sends from ${only}` : null;
+}
+
+/** A WhatsApp account's numbers, as `numbers/available` lists them. */
+export type WhatsAppAvailableNumber = Readonly<{
+  phoneNumberId: string;
+  displayPhoneNumber: string;
+  verifiedName: string | null;
+  quality: WhatsAppQuality | null;
+  status: string | null;
+  ready: boolean;
+  /** Set when the number is already in Colony. */
+  connectionId: string | null;
+}>;
+
+export type WhatsAppAvailableAccount = Readonly<{
+  wabaId: string;
+  numbers: readonly WhatsAppAvailableNumber[];
+}>;
+
+function parseAvailableNumber(value: unknown): WhatsAppAvailableNumber {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return fail("available number");
+  }
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.ready !== "boolean") return fail("number's ready flag");
+  return {
+    phoneNumberId: text(entry.phoneNumberId, "phone number id"),
+    displayPhoneNumber: text(entry.displayPhoneNumber, "phone number"),
+    verifiedName: nullableText(entry.verifiedName, "verified name"),
+    quality: parseWhatsAppQuality(entry.quality),
+    status: nullableText(entry.status, "number status"),
+    ready: entry.ready,
+    connectionId: nullableText(entry.connectionId, "connection id"),
+  };
+}
+
+export function parseWhatsAppAvailableAccounts(
+  raw: unknown,
+): readonly WhatsAppAvailableAccount[] {
+  const accounts =
+    typeof raw === "object" && raw !== null
+      ? (raw as { accounts?: unknown }).accounts
+      : undefined;
+  if (!Array.isArray(accounts)) return fail("account list");
+  return accounts.map((account): WhatsAppAvailableAccount => {
+    if (typeof account !== "object" || account === null) {
+      return fail("account");
+    }
+    const entry = account as Record<string, unknown>;
+    if (!Array.isArray(entry.numbers)) return fail("account's numbers");
+    return {
+      wabaId: text(entry.wabaId, "account id"),
+      numbers: entry.numbers.map(parseAvailableNumber),
+    };
+  });
+}
+
+/** One number's outcome from `numbers/add`. */
+export type WhatsAppAddResult = Readonly<{
+  phoneNumberId: string;
+  ok: boolean;
+  connectionId: string | null;
+  code: string | null;
+  message: string | null;
+}>;
+
+export function parseWhatsAppAddResults(
+  raw: unknown,
+): readonly WhatsAppAddResult[] {
+  const results =
+    typeof raw === "object" && raw !== null
+      ? (raw as { results?: unknown }).results
+      : undefined;
+  if (!Array.isArray(results)) return fail("add result");
+  return results.map((result): WhatsAppAddResult => {
+    if (typeof result !== "object" || result === null) return fail("result");
+    const entry = result as Record<string, unknown>;
+    if (typeof entry.ok !== "boolean") return fail("result flag");
+    return {
+      phoneNumberId: text(entry.phoneNumberId, "phone number id"),
+      ok: entry.ok,
+      connectionId: nullableText(entry.connectionId, "connection id"),
+      code: nullableText(entry.code, "error code"),
+      message: nullableText(entry.message, "error message"),
+    };
+  });
+}
+
+/** The relay's code for "Colony's Meta key cannot see that WhatsApp account". */
+export const WABA_NOT_VISIBLE_CODE = "whatsapp_waba_not_visible";
+
+/**
+ * Plain words for a failed account lookup. The relay's own message is kept for any other
+ * failure; the not-visible case says what to do in Meta.
+ */
+export function whatsappAccountLookupMessage(
+  code: string | null,
+  message: string,
+): string {
+  if (code === WABA_NOT_VISIBLE_CODE) {
+    return "Colony's Meta key cannot see that WhatsApp account. In Meta Business Settings, give the Colony system user access to it, then try again.";
+  }
+  return message;
+}

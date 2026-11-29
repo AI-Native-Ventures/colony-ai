@@ -1,6 +1,7 @@
 import { Settings } from "lucide-react";
 
 import { MapOutreachDeskHeaderAction } from "./MapOutreachDesk";
+import { WhatsAppNumbersPill } from "./WhatsAppNumbersPill";
 import { WhatsAppResumeAndRetryAction } from "./WhatsAppRetryActions";
 import type { WhatsAppStatus } from "./whatsappOutreachModels";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
@@ -19,6 +20,7 @@ export function WhatsAppOutreachHeaderActions({
 }) {
   const actions = (
     <>
+      <WhatsAppNumbersPill onOpenSettings={onOpenSettings} status={status} />
       {canManage && status.accountRetryCount > 0 && !status.sendHealth ? (
         <WhatsAppResumeAndRetryAction count={status.accountRetryCount} />
       ) : null}

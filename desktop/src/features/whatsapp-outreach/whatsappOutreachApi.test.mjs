@@ -17,6 +17,15 @@ import {
   whatsappCommandKinds,
 } from "./whatsappOutreachApi.ts";
 import { relayClient } from "@/shared/api/relayClient";
+import {
+  addWhatsAppNumbers,
+  loadAvailableWhatsAppNumbers,
+  removeWhatsAppNumber,
+} from "./whatsappNumbersApi.ts";
+import {
+  isWhatsAppEndpointMissing,
+  relayErrorDetails,
+} from "./whatsappRelayError.ts";
 
 test("NIP-98 binds the exact POST URL and JSON body digest", async () => {
   let signed = null;
@@ -689,4 +698,101 @@ test("an older relay answers stage counts with null", async () => {
     await loadWhatsAppStageCounts("wss://relay.example", relay.dependencies),
     null,
   );
+});
+
+const testSigner = async (event) => ({
+  id: "id",
+  pubkey: "pubkey",
+  kind: 27235,
+  content: "",
+  tags: event.tags,
+  created_at: 1,
+  sig: "sig",
+});
+
+test("a refusal keeps its HTTP status and relay code so a screen can tell 404 from Meta's no", async () => {
+  const missing = await postWhatsAppJson(
+    "ws://relay.example",
+    "/api/whatsapp/numbers/available",
+    {},
+    {
+      signer: testSigner,
+      fetcher: async () => new Response("not found", { status: 404 }),
+    },
+  ).catch((error) => error);
+  assert.equal(isWhatsAppEndpointMissing(missing), true);
+  const hidden = await postWhatsAppJson(
+    "ws://relay.example",
+    "/api/whatsapp/numbers/available",
+    {},
+    {
+      signer: testSigner,
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            error: "Cannot see it.",
+            code: "whatsapp_waba_not_visible",
+          }),
+          { status: 400 },
+        ),
+    },
+  ).catch((error) => error);
+  assert.deepEqual(relayErrorDetails(hidden), {
+    status: 400,
+    code: "whatsapp_waba_not_visible",
+  });
+  assert.equal(hidden.message, "Cannot see it.");
+  assert.equal(isWhatsAppEndpointMissing(hidden), false);
+});
+
+test("number endpoints send the contract bodies and keep the access key off other calls", async () => {
+  const calls = [];
+  const fetcher = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    if (url.endsWith("/numbers/available")) {
+      return Response.json({ accounts: [] });
+    }
+    if (url.endsWith("/numbers/add")) {
+      return Response.json({
+        results: [{ phoneNumberId: "p1", ok: true, connectionId: "c1" }],
+      });
+    }
+    return Response.json({});
+  };
+  const dependencies = { signer: testSigner, fetcher };
+  await loadAvailableWhatsAppNumbers("ws://relay.example", {}, dependencies);
+  await loadAvailableWhatsAppNumbers(
+    "ws://relay.example",
+    { wabaId: "123", accessToken: "secret-key" },
+    dependencies,
+  );
+  // An access key without an account id is never sent.
+  await loadAvailableWhatsAppNumbers(
+    "ws://relay.example",
+    { accessToken: "stray-key" },
+    dependencies,
+  );
+  const results = await addWhatsAppNumbers(
+    "ws://relay.example",
+    { wabaId: "123", phoneNumberIds: ["p1"] },
+    dependencies,
+  );
+  await removeWhatsAppNumber("ws://relay.example", "c1", dependencies);
+  assert.deepEqual(
+    calls.map(({ url, body }) => [
+      url.replace("http://relay.example", ""),
+      body,
+    ]),
+    [
+      ["/api/whatsapp/numbers/available", {}],
+      [
+        "/api/whatsapp/numbers/available",
+        { wabaId: "123", accessToken: "secret-key" },
+      ],
+      ["/api/whatsapp/numbers/available", {}],
+      ["/api/whatsapp/numbers/add", { wabaId: "123", phoneNumberIds: ["p1"] }],
+      ["/api/whatsapp/numbers/remove", { connectionId: "c1" }],
+    ],
+  );
+  assert.equal(results[0].connectionId, "c1");
 });
