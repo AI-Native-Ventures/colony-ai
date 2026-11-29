@@ -87,7 +87,7 @@ macro_rules! connection_columns {
          verify_token_hash, created_by, created_at, owner_paused, owner_paused_by, \
          owner_paused_at, quality_paused, meta_paused, meta_pause_reason, meta_paused_at, \
          token_paused, account_health_code, account_health_text, account_health_at, \
-         account_health_resume_requested_at"
+         account_health_resume_requested_at, health_payment, health_meta, health_detail"
     };
 }
 
@@ -243,7 +243,21 @@ pub struct WhatsappConnection {
     pub account_health_at: Option<DateTime<Utc>>,
     /// When an owner or admin last asked the relay to retry this number's account queue.
     pub account_health_resume_requested_at: Option<DateTime<Utc>>,
+    /// Meta's account health says sending is blocked by a payment problem. Set and cleared only
+    /// by the health check, and clears by itself when Meta reports the account available.
+    pub health_payment: bool,
+    /// Meta's account health says sending is blocked for another reason.
+    pub health_meta: bool,
+    /// Meta's description of the health block.
+    pub health_detail: Option<String>,
 }
+
+/// Meta error codes that mean the account has a payment problem.
+pub const PAYMENT_ERROR_CODES: [&str; 2] = ["141006", "131042"];
+
+/// Fixed text shown while a number waits for a payment method.
+pub const PAYMENT_PAUSE_REASON: &str =
+    "Meta needs a payment method on this WhatsApp account. Add a card in Meta, then sending resumes.";
 
 /// Fixed text shown while a number waits for a new access token.
 pub const TOKEN_PAUSE_REASON: &str =
@@ -252,7 +266,12 @@ pub const TOKEN_PAUSE_REASON: &str =
 impl WhatsappConnection {
     /// Whether any source stops this number. The company wide owner pause is separate.
     pub fn is_paused(&self) -> bool {
-        self.owner_paused || self.quality_paused || self.meta_paused || self.token_paused
+        self.owner_paused
+            || self.quality_paused
+            || self.meta_paused
+            || self.token_paused
+            || self.health_payment
+            || self.health_meta
     }
 
     /// Whether this number can send, ignoring the company wide owner pause.
@@ -260,14 +279,21 @@ impl WhatsappConnection {
         !self.is_paused()
     }
 
-    /// The single source shown for this number: `owner`, `token`, `meta` or `quality`, in that
-    /// order. `None` while the number is sending.
+    /// A refused send for a payment problem (131042) holds the number.
+    fn send_payment_pause(&self) -> bool {
+        self.meta_paused && self.account_health_code.as_deref() == Some("131042")
+    }
+
+    /// The single source shown for this number: `owner`, `token`, `payment`, `meta` or
+    /// `quality`, in that order. `None` while the number is sending.
     pub fn pause_kind(&self) -> Option<&'static str> {
         if self.owner_paused {
             Some("owner")
         } else if self.token_paused {
             Some("token")
-        } else if self.meta_paused {
+        } else if self.health_payment || self.send_payment_pause() {
+            Some("payment")
+        } else if self.meta_paused || self.health_meta {
             Some("meta")
         } else if self.quality_paused {
             Some("quality")
@@ -281,10 +307,21 @@ impl WhatsappConnection {
         match self.pause_kind()? {
             "owner" => Some(OWNER_PAUSE_REASON.to_string()),
             "token" => Some(TOKEN_PAUSE_REASON.to_string()),
+            "payment" => Some(
+                if self.health_payment {
+                    self.health_detail.clone()
+                } else {
+                    self.meta_pause_reason.clone()
+                }
+                .unwrap_or_else(|| PAYMENT_PAUSE_REASON.to_string()),
+            ),
             "meta" => Some(
-                self.meta_pause_reason
-                    .clone()
-                    .unwrap_or_else(|| "Meta stopped sending from this number.".to_string()),
+                if self.meta_paused {
+                    self.meta_pause_reason.clone()
+                } else {
+                    self.health_detail.clone()
+                }
+                .unwrap_or_else(|| "Meta stopped sending from this number.".to_string()),
             ),
             _ => Some(QUALITY_PAUSE_REASON.to_string()),
         }
@@ -1021,6 +1058,9 @@ fn row_to_connection(row: &PgRow) -> Result<WhatsappConnection> {
         account_health_text: row.try_get("account_health_text")?,
         account_health_at: row.try_get("account_health_at")?,
         account_health_resume_requested_at: row.try_get("account_health_resume_requested_at")?,
+        health_payment: row.try_get("health_payment")?,
+        health_meta: row.try_get("health_meta")?,
+        health_detail: row.try_get("health_detail")?,
     })
 }
 
@@ -1225,6 +1265,32 @@ impl Db {
         .bind(community.as_uuid())
         .bind(connection_id)
         .bind(paused)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Record what Meta's account health says about ONE number: a payment block, another
+    /// block, or neither. Only the health columns change; a send refusal or an owner pause is
+    /// never cleared here.
+    pub async fn whatsapp_set_number_health(
+        &self,
+        community: CommunityId,
+        connection_id: Uuid,
+        payment: bool,
+        other: bool,
+        detail: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE whatsapp_connections SET health_payment = $3, health_meta = $4, \
+                 health_detail = CASE WHEN $3 OR $4 THEN $5 ELSE NULL END, updated_at = now() \
+             WHERE community_id = $1 AND id = $2",
+        )
+        .bind(community.as_uuid())
+        .bind(connection_id)
+        .bind(payment)
+        .bind(other)
+        .bind(detail.map(|text| text.chars().take(500).collect::<String>()))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -3299,7 +3365,7 @@ impl Db {
                AND NOT EXISTS ( \
                    SELECT 1 FROM whatsapp_connections n \
                    WHERE n.community_id = m.community_id AND n.id = c.connection_id \
-                     AND (n.owner_paused OR n.quality_paused OR n.meta_paused OR n.token_paused)) \
+                     AND (n.owner_paused OR n.quality_paused OR n.meta_paused OR n.token_paused OR n.health_payment OR n.health_meta)) \
                AND (m.kind <> 'template' OR c.connection_id IS NOT NULL \
                     OR EXISTS ( \
                         SELECT 1 FROM whatsapp_templates t \
@@ -3308,7 +3374,7 @@ impl Db {
                         WHERE t.community_id = m.community_id AND t.name = m.template_name \
                           AND t.language = m.template_language \
                           AND NOT (n.owner_paused OR n.quality_paused OR n.meta_paused \
-                                   OR n.token_paused)) \
+                                   OR n.token_paused OR n.health_payment OR n.health_meta)) \
                     OR NOT EXISTS ( \
                         SELECT 1 FROM whatsapp_templates t \
                         JOIN whatsapp_connections n \
@@ -3371,7 +3437,7 @@ impl Db {
                    SELECT 1 FROM whatsapp_connections n \
                    WHERE n.community_id = m.community_id AND n.id = $6 \
                      AND NOT (n.owner_paused OR n.quality_paused OR n.meta_paused \
-                              OR n.token_paused) \
+                              OR n.token_paused OR n.health_payment OR n.health_meta) \
                ) \
                AND NOT EXISTS ( \
                    SELECT 1 FROM whatsapp_contacts c \
@@ -4936,6 +5002,9 @@ mod tests {
             account_health_text: None,
             account_health_at: None,
             account_health_resume_requested_at: None,
+            health_payment: false,
+            health_meta: false,
+            health_detail: None,
         };
         let shown = format!("{connection:?}");
         assert!(shown.contains("REDACTED"));

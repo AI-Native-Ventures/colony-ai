@@ -1471,6 +1471,9 @@ mod tests {
             account_health_text: None,
             account_health_at: None,
             account_health_resume_requested_at: None,
+            health_payment: false,
+            health_meta: false,
+            health_detail: None,
         }
     }
 

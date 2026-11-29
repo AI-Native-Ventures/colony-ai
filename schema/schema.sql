@@ -833,6 +833,9 @@ CREATE TABLE whatsapp_connections (
     ),
     account_health_at TIMESTAMPTZ,
     account_health_resume_requested_at TIMESTAMPTZ,
+    health_payment BOOLEAN NOT NULL DEFAULT false,
+    health_meta BOOLEAN NOT NULL DEFAULT false,
+    health_detail TEXT CHECK (health_detail IS NULL OR char_length(health_detail) <= 500),
     PRIMARY KEY (community_id, id),
     UNIQUE (community_id, phone_number_id),
     CONSTRAINT whatsapp_connections_owner_pause_metadata_check CHECK (

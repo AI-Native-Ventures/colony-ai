@@ -76,13 +76,17 @@ of every contact. History stays. Response: status object. To remove one number u
 ### `POST /api/whatsapp/numbers/available` (owner/admin)
 
 ```json
-{ "wabaId": "optional", "accessToken": "optional" }
+{ "wabaId": "optional", "wabaIds": ["optional", "..."], "accessToken": "optional" }
 ```
 
 Lists the numbers Meta shows for a WhatsApp account (`GET /{waba}/phone_numbers`). Without
 `wabaId` it lists every account that already has a number in Colony, using the stored key. With
 `wabaId` it lists that account, using `accessToken` when given, else the stored key of an
-existing number (of that account when there is one). An empty body is the same as `{}`.
+existing number (of that account when there is one). `wabaIds` lists up to 20 accounts in one
+call (and may be combined with `wabaId`; repeats are dropped). With several accounts asked for,
+an account Meta refuses is listed with `"numbers": []` and an `"error": { "code", "message" }`
+of its own while the others are answered; one account asked for alone fails the request as
+above. An empty body is the same as `{}`.
 
 ```json
 { "accounts": [{ "wabaId": "123", "numbers": [{
@@ -117,6 +121,16 @@ failure rolls back only that number's row and the others stay.
   { "phoneNumberId": "998947009973995", "ok": true, "connectionId": "uuid" },
   { "phoneNumberId": "123", "ok": false, "code": "whatsapp_number_already_connected", "message": "That number is already in Colony." } ] }
 ```
+
+Every result also carries `templatesCopied` and `templatesFailed` (integers, 0 for a number that
+was not added). A new number is usually its own WhatsApp account with no templates and no payment
+method. When the account has no approved template after the sync, the relay asks Meta to copy
+the approved templates of the account of the company's oldest number into it
+(`POST /{dest_waba}/migrate_message_templates`, at most 500) and syncs again. The counts are
+Meta's; a refused call counts every template it tried as failed. A copy failure never fails the
+add. All numbers added in one request share the account, so they report the same counts.
+After the add the relay also reads the account's health (see the status object), so a number
+without a payment method is held at once.
 
 Per number codes: `whatsapp_number_already_connected`, `whatsapp_token_rejected`,
 `whatsapp_graph_unavailable`, `whatsapp_internal`. Request level errors are the same as
@@ -227,15 +241,18 @@ Status object:
   "numbers": [{
     "connectionId": "uuid", "displayPhoneNumber": "+27 ...", "verifiedName": "Horizon Labs",
     "wabaId": "123", "quality": "GREEN", "phoneStatus": "CONNECTED", "sending": true,
-    "pauseReason": null, "pauseDetail": null, "newChatsSentToday": 4 }]
+    "pauseReason": null, "pauseDetail": null, "newChatsSentToday": 4, "templatesApproved": 6 }]
 }
 ```
 
 `numbers` lists every number, oldest first. `quality` is `GREEN`, `YELLOW`, `RED` or `null`, never
 `UNKNOWN` (Meta's word for a number that is not rated yet), here and in the singleton below.
 `sending` is false while the number is stopped, and then `pauseReason` is `owner` (the owner paused
-this number, or paused everything), `meta` (an account level Meta refusal), `token` (the key was
-refused) or `quality` (RED), with plain text in `pauseDetail`. `newChatsSentToday` counts the
+this number, or paused everything), `token` (the key was refused), `payment` (Meta needs a
+payment method: the account's health report says blocked with error 141006 or 131042, or a send
+was refused with 131042), `meta` (any other account level block or refusal) or `quality` (RED),
+with plain text in `pauseDetail`. `templatesApproved` is how many approved templates the number's
+WhatsApp account has; 0 means the number cannot send a template yet. `newChatsSentToday` counts the
 number's new chats since the start of the day in Africa/Johannesburg.
 
 The top level fields keep their meaning for desktops that know one number: `connectionId`,
@@ -595,6 +612,18 @@ provider result or send anything. `mark_delivered` changes only an unresolved `u
 `resend` leaves that original row unconfirmed and creates exactly one new queued message after an
 explicit confirmation. A repeat resend is rejected rather than creating another replacement.
 Every recovery action is audited as `whatsapp_unknown_send_recovery`.
+
+## Account health
+
+On every phone refresh (every 30 minutes and on a webhook account update) and when a number is
+added or connected, the relay reads `GET /{waba}?fields=health_status` and applies it to that
+number only. The account entity and the number's own phone entity count; another number's entity
+never does. An entity `BLOCKED` with error 141006 or 131042 holds the number as `payment`; any
+other `BLOCKED` error holds it as `meta` with Meta's description in `pauseDetail`; `LIMITED` and
+`AVAILABLE` do not hold it. These holds belong to the health read alone: they clear by
+themselves when Meta reports the account available again, and a refused send's hold, a RED stop
+or the owner's pause is never cleared by it. A read that fails changes nothing. The relay never
+asks for `primary_funding_id` (it needs BSP status).
 
 ## Sending, pacing, cap
 

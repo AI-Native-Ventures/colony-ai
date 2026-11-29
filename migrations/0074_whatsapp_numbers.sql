@@ -33,7 +33,10 @@ ALTER TABLE whatsapp_connections
         account_health_text IS NULL OR char_length(account_health_text) BETWEEN 1 AND 500
     ),
     ADD COLUMN account_health_at TIMESTAMPTZ,
-    ADD COLUMN account_health_resume_requested_at TIMESTAMPTZ;
+    ADD COLUMN account_health_resume_requested_at TIMESTAMPTZ,
+    ADD COLUMN health_payment BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN health_meta BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN health_detail TEXT CHECK (health_detail IS NULL OR char_length(health_detail) <= 500);
 
 ALTER TABLE whatsapp_connections
     ADD CONSTRAINT whatsapp_connections_owner_pause_metadata_check

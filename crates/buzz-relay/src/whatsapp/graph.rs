@@ -50,6 +50,46 @@ pub struct RemotePhoneNumber {
     pub platform_type: Option<String>,
 }
 
+/// One error Meta reports on an account health entity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthError {
+    /// Meta error code, for example 141006.
+    pub code: i64,
+    /// Meta's description of the error.
+    pub description: String,
+}
+
+/// One entity (the account or a phone number) of an account health report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthEntity {
+    /// `WABA`, `PHONE_NUMBER`, `BUSINESS`, `APP` and so on.
+    pub entity_type: String,
+    /// Entity id.
+    pub id: String,
+    /// `AVAILABLE`, `LIMITED` or `BLOCKED`.
+    pub can_send_message: String,
+    /// Errors Meta lists for the entity.
+    pub errors: Vec<HealthError>,
+}
+
+/// What `GET /{waba}?fields=health_status` says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WabaHealth {
+    /// Overall `AVAILABLE`, `LIMITED` or `BLOCKED`.
+    pub can_send_message: String,
+    /// Entities with their own state and errors.
+    pub entities: Vec<HealthEntity>,
+}
+
+/// What copying templates between accounts did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TemplateMigration {
+    /// Templates Meta copied.
+    pub migrated: usize,
+    /// Templates Meta refused to copy.
+    pub failed: usize,
+}
+
 /// A template as Meta lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteTemplate {
@@ -193,6 +233,17 @@ pub trait GraphApi: Send + Sync {
         token: &str,
         waba_id: &str,
     ) -> Result<Vec<RemoteTemplate>, GraphError>;
+    /// `GET /{waba-id}?fields=health_status`: whether Meta lets the account send.
+    async fn get_waba_health(&self, token: &str, waba_id: &str) -> Result<WabaHealth, GraphError>;
+    /// `POST /{dest-waba-id}/migrate_message_templates`: copy approved templates of another
+    /// account into this one.
+    async fn migrate_message_templates(
+        &self,
+        token: &str,
+        dest_waba_id: &str,
+        source_waba_id: &str,
+        count: usize,
+    ) -> Result<TemplateMigration, GraphError>;
     /// `GET /{waba-id}/phone_numbers`: every number of the account.
     async fn list_phone_numbers(
         &self,
@@ -355,6 +406,79 @@ pub fn parse_phone_info(body: &Value) -> PhoneInfo {
         verified_name: text("verified_name"),
         quality_rating: text("quality_rating"),
         status: text("status"),
+    }
+}
+
+/// Read the answer of `GET /{waba}?fields=health_status`. A missing `health_status` is
+/// `AVAILABLE` with no entities: Meta only reports what it knows.
+pub fn parse_waba_health(body: &Value) -> WabaHealth {
+    let status = body.get("health_status");
+    let can_send = |value: Option<&Value>| {
+        value
+            .and_then(|value| value.get("can_send_message"))
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_ascii_uppercase())
+            .unwrap_or_else(|| "AVAILABLE".to_string())
+    };
+    let entities = status
+        .and_then(|status| status.get("entities"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| HealthEntity {
+                    entity_type: item
+                        .get("entity_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_uppercase(),
+                    id: item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    can_send_message: can_send(Some(item)),
+                    errors: item
+                        .get("errors")
+                        .and_then(Value::as_array)
+                        .map(|errors| {
+                            errors
+                                .iter()
+                                .filter_map(|error| {
+                                    Some(HealthError {
+                                        code: error.get("error_code").and_then(Value::as_i64)?,
+                                        description: error
+                                            .get("error_description")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .chars()
+                                            .take(300)
+                                            .collect(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    WabaHealth {
+        can_send_message: can_send(status),
+        entities,
+    }
+}
+
+/// Read the answer of `migrate_message_templates`.
+pub fn parse_template_migration(body: &Value) -> TemplateMigration {
+    let count = |key: &str| match body.get(key) {
+        Some(Value::Array(items)) => items.len(),
+        Some(Value::Object(items)) => items.len(),
+        _ => 0,
+    };
+    TemplateMigration {
+        migrated: count("migrated_templates"),
+        failed: count("failed_templates"),
     }
 }
 
@@ -631,6 +755,31 @@ impl GraphApi for ReqwestGraph {
         Ok(templates)
     }
 
+    async fn get_waba_health(&self, token: &str, waba_id: &str) -> Result<WabaHealth, GraphError> {
+        let url = self.url_with_query(waba_id, &[("fields", "health_status")])?;
+        let body = self.call(token, self.client.get(url)).await?;
+        Ok(parse_waba_health(&body))
+    }
+
+    async fn migrate_message_templates(
+        &self,
+        token: &str,
+        dest_waba_id: &str,
+        source_waba_id: &str,
+        count: usize,
+    ) -> Result<TemplateMigration, GraphError> {
+        let request = self
+            .client
+            .post(self.url(&format!("{dest_waba_id}/migrate_message_templates")))
+            .json(&json!({
+                "source_waba_id": source_waba_id,
+                "page_number": 1,
+                "count": count.clamp(1, 500),
+            }));
+        let body = self.call(token, request).await?;
+        Ok(parse_template_migration(&body))
+    }
+
     async fn list_phone_numbers(
         &self,
         token: &str,
@@ -749,6 +898,41 @@ impl GraphApi for ReqwestGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_status_is_read_with_its_entities_and_errors() {
+        let body = json!({"health_status": {"can_send_message": "BLOCKED", "entities": [
+            {"entity_type": "WABA", "id": "1", "can_send_message": "BLOCKED", "errors": [
+                {"error_code": 141006, "error_description": "payment method", "possible_solution": "x"}]},
+            {"entity_type": "PHONE_NUMBER", "id": "2", "can_send_message": "AVAILABLE"}]},
+            "id": "1"});
+        let health = parse_waba_health(&body);
+        assert_eq!(health.can_send_message, "BLOCKED");
+        assert_eq!(health.entities.len(), 2);
+        assert_eq!(health.entities[0].errors[0].code, 141006);
+        assert_eq!(health.entities[1].entity_type, "PHONE_NUMBER");
+        assert!(health.entities[1].errors.is_empty());
+        assert_eq!(
+            parse_waba_health(&json!({"id": "1"})).can_send_message,
+            "AVAILABLE"
+        );
+    }
+
+    #[test]
+    fn a_template_migration_counts_copied_and_refused_templates() {
+        let body = json!({"migrated_templates": ["a", "b"], "failed_templates": {"c": "no"}});
+        assert_eq!(
+            parse_template_migration(&body),
+            TemplateMigration {
+                migrated: 2,
+                failed: 1
+            }
+        );
+        assert_eq!(
+            parse_template_migration(&json!({})),
+            TemplateMigration::default()
+        );
+    }
 
     #[test]
     fn phone_numbers_page_is_read_field_by_field() {

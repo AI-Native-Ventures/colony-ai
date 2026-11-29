@@ -379,7 +379,8 @@ mod tests {
     use async_trait::async_trait;
 
     use super::super::graph::{
-        MediaInfo, PhoneInfo, RemotePhoneNumber, RemoteTemplate, SendRequest,
+        MediaInfo, PhoneInfo, RemotePhoneNumber, RemoteTemplate, SendRequest, TemplateMigration,
+        WabaHealth,
     };
     use super::*;
 
@@ -448,6 +449,18 @@ mod tests {
             _: &str,
             _: &str,
         ) -> Result<Vec<RemotePhoneNumber>, GraphError> {
+            unimplemented!("not used by media")
+        }
+        async fn get_waba_health(&self, _: &str, _: &str) -> Result<WabaHealth, GraphError> {
+            unimplemented!("not used by media")
+        }
+        async fn migrate_message_templates(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: usize,
+        ) -> Result<TemplateMigration, GraphError> {
             unimplemented!("not used by media")
         }
         async fn send(&self, _: &str, _: &str, _: &SendRequest) -> Result<String, GraphError> {

@@ -41,8 +41,8 @@ use buzz_core::whatsapp_stage::WhatsappStage;
 
 use super::connect;
 use super::graph::{
-    DownloadError, GraphApi, GraphError, MediaInfo, PhoneInfo, RemotePhoneNumber, RemoteTemplate,
-    SendRequest,
+    DownloadError, GraphApi, GraphError, HealthEntity, HealthError, MediaInfo, PhoneInfo,
+    RemotePhoneNumber, RemoteTemplate, SendRequest, TemplateMigration, WabaHealth,
 };
 use super::inbound::{load_lead_phone_lookup_paged, LeadPhoneMatch};
 use super::media;
@@ -95,6 +95,12 @@ struct FakeGraph {
     waba_numbers: Mutex<HashMap<String, Result<Vec<RemotePhoneNumber>, GraphError>>>,
     /// What an account lists as its templates, when it is not the default `intro`.
     waba_templates: Mutex<HashMap<String, Vec<RemoteTemplate>>>,
+    /// What each account's health report says, when it is not AVAILABLE.
+    waba_health: Mutex<HashMap<String, WabaHealth>>,
+    /// `(destination, source, count)` of every template copy.
+    migrations: Mutex<Vec<(String, String, usize)>>,
+    /// When set, every template copy is refused with this error.
+    migrate_refusal: Mutex<Option<GraphError>>,
 }
 
 impl FakeGraph {
@@ -125,7 +131,49 @@ impl FakeGraph {
             listed: Mutex::new(Vec::new()),
             waba_numbers: Mutex::new(HashMap::new()),
             waba_templates: Mutex::new(HashMap::new()),
+            waba_health: Mutex::new(HashMap::new()),
+            migrations: Mutex::new(Vec::new()),
+            migrate_refusal: Mutex::new(None),
         }
+    }
+
+    /// The templates of an account that has no scripted list.
+    fn default_templates(&self) -> Vec<RemoteTemplate> {
+        vec![RemoteTemplate {
+            name: "intro".into(),
+            language: "en".into(),
+            category: "MARKETING".into(),
+            status: "APPROVED".into(),
+            body: self.intro_body.lock().expect("intro body lock").clone(),
+            buttons: json!([{"type": "QUICK_REPLY", "text": "Not interested"}]),
+        }]
+    }
+
+    /// Script what an account's health report says.
+    fn set_health(&self, waba_id: &str, overall: &str, errors: &[(i64, &str)]) {
+        let entities = if errors.is_empty() && overall != "BLOCKED" {
+            Vec::new()
+        } else {
+            vec![HealthEntity {
+                entity_type: "WABA".into(),
+                id: waba_id.to_string(),
+                can_send_message: overall.to_string(),
+                errors: errors
+                    .iter()
+                    .map(|(code, text)| HealthError {
+                        code: *code,
+                        description: (*text).to_string(),
+                    })
+                    .collect(),
+            }]
+        };
+        self.waba_health.lock().expect("waba health lock").insert(
+            waba_id.to_string(),
+            WabaHealth {
+                can_send_message: overall.to_string(),
+                entities,
+            },
+        );
     }
 
     /// What Meta reports about one phone number from now on.
@@ -260,6 +308,52 @@ impl GraphApi for FakeGraph {
         Ok(())
     }
 
+    async fn get_waba_health(&self, _token: &str, waba_id: &str) -> Result<WabaHealth, GraphError> {
+        Ok(self
+            .waba_health
+            .lock()
+            .expect("waba health lock")
+            .get(waba_id)
+            .cloned()
+            .unwrap_or(WabaHealth {
+                can_send_message: "AVAILABLE".into(),
+                entities: Vec::new(),
+            }))
+    }
+
+    async fn migrate_message_templates(
+        &self,
+        _token: &str,
+        dest_waba_id: &str,
+        source_waba_id: &str,
+        count: usize,
+    ) -> Result<TemplateMigration, GraphError> {
+        self.migrations.lock().expect("migrations lock").push((
+            dest_waba_id.to_string(),
+            source_waba_id.to_string(),
+            count,
+        ));
+        if let Some(error) = self.migrate_refusal.lock().expect("refusal lock").clone() {
+            return Err(error);
+        }
+        let source = self
+            .waba_templates
+            .lock()
+            .expect("waba templates lock")
+            .get(source_waba_id)
+            .cloned()
+            .unwrap_or_else(|| self.default_templates());
+        let migrated = source.len();
+        self.waba_templates
+            .lock()
+            .expect("waba templates lock")
+            .insert(dest_waba_id.to_string(), source);
+        Ok(TemplateMigration {
+            migrated,
+            failed: 0,
+        })
+    }
+
     async fn list_phone_numbers(
         &self,
         token: &str,
@@ -293,14 +387,7 @@ impl GraphApi for FakeGraph {
         {
             return Ok(templates.clone());
         }
-        Ok(vec![RemoteTemplate {
-            name: "intro".into(),
-            language: "en".into(),
-            category: "MARKETING".into(),
-            status: "APPROVED".into(),
-            body: self.intro_body.lock().expect("intro body lock").clone(),
-            buttons: json!([{"type": "QUICK_REPLY", "text": "Not interested"}]),
-        }])
+        Ok(self.default_templates())
     }
 
     async fn send(
@@ -7491,7 +7578,13 @@ async fn a_pause_on_one_number_leaves_the_other_numbers_sending() {
     assert_eq!(states, vec!["failed", "sent"]);
     let status = fx.status().await;
     assert_eq!(status["sendingPaused"], json!(false));
-    assert_eq!(status["numbers"][1]["pauseReason"], json!("meta"));
+    assert_eq!(
+        status["numbers"][1]["pauseReason"],
+        json!("payment"),
+        "131042 is a payment problem: only that number reads payment"
+    );
+    assert_eq!(status["numbers"][0]["pauseReason"], json!("quality"));
+    assert_eq!(status["numbers"][2]["pauseReason"], Value::Null);
     assert_eq!(
         status["sendHealth"]["connectionId"],
         json!(n2.id.to_string()),
@@ -7942,7 +8035,7 @@ async fn available_numbers_come_from_meta_with_ready_and_in_colony_marked() {
     );
 
     // No account named: every connected account, with the stored key.
-    let input = numbers::validate_available_input(None, None).expect("input");
+    let input = numbers::validate_available_input(None, &[], None).expect("input");
     let all = numbers::available_numbers(&fx.state, &fx.tenant, input)
         .await
         .expect("available numbers");
@@ -7971,8 +8064,8 @@ async fn available_numbers_come_from_meta_with_ready_and_in_colony_marked() {
     );
 
     // Another account with a key given in the request.
-    let input =
-        numbers::validate_available_input(Some(WABA_ID_2), Some("EAAB-other-key")).expect("input");
+    let input = numbers::validate_available_input(Some(WABA_ID_2), &[], Some("EAAB-other-key"))
+        .expect("input");
     let other = numbers::available_numbers(&fx.state, &fx.tenant, input)
         .await
         .expect("another account");
@@ -7983,7 +8076,7 @@ async fn available_numbers_come_from_meta_with_ready_and_in_colony_marked() {
     );
 
     // Without a key the stored key of an existing number is used.
-    let input = numbers::validate_available_input(Some(WABA_ID_2), None).expect("input");
+    let input = numbers::validate_available_input(Some(WABA_ID_2), &[], None).expect("input");
     numbers::available_numbers(&fx.state, &fx.tenant, input)
         .await
         .expect("another account with the stored key");
@@ -8001,7 +8094,7 @@ async fn available_numbers_come_from_meta_with_ready_and_in_colony_marked() {
             message: "Unsupported get request".into(),
         }),
     );
-    let input = numbers::validate_available_input(Some("2000004"), None).expect("input");
+    let input = numbers::validate_available_input(Some("2000004"), &[], None).expect("input");
     let error = numbers::available_numbers(&fx.state, &fx.tenant, input)
         .await
         .expect_err("the account is not visible");
@@ -8044,4 +8137,236 @@ async fn a_webhook_account_update_refreshes_every_number_of_that_account_only() 
         "a number of another account is not read by this account's update"
     );
     assert!(!n3.quality_paused);
+}
+
+// ── addenda: real account layout, payment, health ─────────────────────────────
+
+const WABA_ID_3: &str = "2000004";
+const WABA_ID_4: &str = "2000005";
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_new_number_in_its_own_account_gets_the_templates_copied_and_can_send() {
+    // GUARD (A): `numbers::copy_templates` copies the oldest number's templates into a new
+    // account that has none. GUARD (B): `numbers[].templatesApproved`.
+    let fx = fixture().await;
+    let mut empty = fx.graph.waba_templates.lock().expect("waba templates");
+    empty.insert(WABA_ID_2.to_string(), Vec::new());
+    drop(empty);
+
+    let added = add_numbers(&fx, WABA_ID_2, &[PHONE_ID_2]).await;
+    assert_eq!(added["results"][0]["ok"], json!(true));
+    assert_eq!(added["results"][0]["templatesCopied"], json!(1));
+    assert_eq!(added["results"][0]["templatesFailed"], json!(0));
+    assert_eq!(
+        *fx.graph.migrations.lock().expect("migrations"),
+        vec![(WABA_ID_2.to_string(), WABA_ID.to_string(), 1)],
+        "copied from the oldest number's account into the new one"
+    );
+    let templates = fx
+        .state
+        .db
+        .whatsapp_list_templates(fx.community())
+        .await
+        .expect("templates");
+    assert_eq!(templates.len(), 1);
+    assert_eq!(
+        templates[0].waba_ids,
+        vec![WABA_ID.to_string(), WABA_ID_2.to_string()]
+    );
+    let status = fx.status().await;
+    assert_eq!(status["numbers"][0]["templatesApproved"], json!(1));
+    assert_eq!(status["numbers"][1]["templatesApproved"], json!(1));
+
+    // The new number sends the copied template: two rows, one per number.
+    let batch_id = approved_batch(&fx, &["+27820005001", "+27820005002"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(night()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![PHONE_ID.to_string(), PHONE_ID_2.to_string()]
+    );
+
+    // A copy that Meta refuses never fails the add; the number stays with no templates.
+    *fx.graph.migrate_refusal.lock().expect("refusal") = Some(GraphError::Rejected {
+        http_status: 400,
+        code: Some(100),
+        message: "cannot migrate".into(),
+    });
+    fx.graph
+        .waba_templates
+        .lock()
+        .expect("waba templates")
+        .insert(WABA_ID_3.to_string(), Vec::new());
+    let added = add_numbers(&fx, WABA_ID_3, &[PHONE_ID_3]).await;
+    assert_eq!(added["results"][0]["ok"], json!(true), "{added}");
+    assert_eq!(added["results"][0]["templatesCopied"], json!(0));
+    assert_eq!(added["results"][0]["templatesFailed"], json!(1));
+    assert_eq!(fx.phone_ids().await.len(), 3);
+    assert_eq!(
+        fx.status().await["numbers"][2]["templatesApproved"],
+        json!(0)
+    );
+
+    // An account that already has templates is left alone.
+    let calls = fx.graph.migrations.lock().expect("migrations").len();
+    fx.graph
+        .waba_templates
+        .lock()
+        .expect("waba templates")
+        .insert(WABA_ID_4.to_string(), vec![promo_template()]);
+    let added = add_numbers(&fx, WABA_ID_4, &["1000004"]).await;
+    assert_eq!(added["results"][0]["templatesCopied"], json!(0));
+    assert_eq!(
+        fx.graph.migrations.lock().expect("migrations").len(),
+        calls,
+        "no copy when the account already has templates"
+    );
+    // A number that failed reports zero copied and zero failed.
+    let again = add_numbers(&fx, WABA_ID_4, &["1000004"]).await;
+    assert_eq!(again["results"][0]["ok"], json!(false));
+    assert_eq!(again["results"][0]["templatesCopied"], json!(0));
+    assert_eq!(again["results"][0]["templatesFailed"], json!(0));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_blocked_payment_method_pauses_only_that_number_and_clears_by_itself() {
+    // GUARD (F): `connect::check_waba_health` on add and on refresh, `plan_health`, and the
+    // health columns of the number. Other blocks read "meta"; limited does not pause.
+    let fx = fixture().await;
+    fx.graph.set_health(
+        WABA_ID_2,
+        "BLOCKED",
+        &[(141006, "There is an error with the payment method.")],
+    );
+    add_numbers(&fx, WABA_ID_2, &[PHONE_ID_2]).await;
+    let second = fx.connection_for(PHONE_ID_2).await;
+    assert!(second.health_payment);
+    let status = fx.status().await;
+    assert_eq!(status["numbers"][1]["sending"], json!(false));
+    assert_eq!(status["numbers"][1]["pauseReason"], json!("payment"));
+    assert_eq!(
+        status["numbers"][1]["pauseDetail"],
+        json!("There is an error with the payment method.")
+    );
+    assert_eq!(status["numbers"][0]["sending"], json!(true));
+    assert_eq!(status["sendingPaused"], json!(false));
+    assert_old_desktops_accept(&status);
+
+    // Only the other number sends.
+    let batch_id = approved_batch(&fx, &["+27820005101", "+27820005102"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(night()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![PHONE_ID.to_string(), PHONE_ID.to_string()]
+    );
+
+    // Meta reports the account available again: the pause clears without any owner action.
+    fx.graph.set_health(WABA_ID_2, "AVAILABLE", &[]);
+    connect::refresh_phone_info(&fx.state, &fx.tenant)
+        .await
+        .expect("refresh");
+    assert!(!fx.connection_for(PHONE_ID_2).await.is_paused());
+    assert_eq!(fx.status().await["numbers"][1]["sending"], json!(true));
+
+    // Another block pauses as "meta" with Meta's words.
+    fx.graph
+        .set_health(WABA_ID_2, "BLOCKED", &[(141010, "Account restricted")]);
+    connect::refresh_phone_info(&fx.state, &fx.tenant)
+        .await
+        .expect("refresh");
+    let status = fx.status().await;
+    assert_eq!(status["numbers"][1]["pauseReason"], json!("meta"));
+    assert_eq!(
+        status["numbers"][1]["pauseDetail"],
+        json!("Account restricted")
+    );
+    assert_eq!(status["numbers"][0]["sending"], json!(true));
+
+    // Limited does not pause.
+    fx.graph
+        .set_health(WABA_ID_2, "LIMITED", &[(141000, "Limited for now")]);
+    connect::refresh_phone_info(&fx.state, &fx.tenant)
+        .await
+        .expect("refresh");
+    assert!(!fx.connection_for(PHONE_ID_2).await.is_paused());
+
+    // A health block never clears a refused send's pause: the owner's resume does that.
+    fx.state
+        .db
+        .whatsapp_set_number_owner_paused(
+            fx.community(),
+            second.id,
+            true,
+            &fx.owner.public_key().to_bytes(),
+            Utc::now(),
+        )
+        .await
+        .expect("owner pause");
+    fx.graph.set_health(WABA_ID_2, "AVAILABLE", &[]);
+    connect::refresh_phone_info(&fx.state, &fx.tenant)
+        .await
+        .expect("refresh");
+    assert!(
+        fx.connection_for(PHONE_ID_2).await.owner_paused,
+        "a healthy account does not lift the owner's pause"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn available_numbers_can_list_several_accounts_in_one_call() {
+    // GUARD (D): `wabaIds` lists every account, an account Meta refuses says so on its own
+    // entry, and a single refused account still fails the request.
+    let fx = fixture().await;
+    let listing = |id: &str| RemotePhoneNumber {
+        id: id.into(),
+        display_phone_number: Some(format!("+27 {id}")),
+        verified_name: None,
+        quality_rating: Some("UNKNOWN".into()),
+        status: Some("CONNECTED".into()),
+        platform_type: Some("CLOUD_API".into()),
+    };
+    {
+        let mut numbers = fx.graph.waba_numbers.lock().expect("waba numbers");
+        numbers.insert(WABA_ID_2.to_string(), Ok(vec![listing("111")]));
+        numbers.insert(WABA_ID_3.to_string(), Ok(vec![listing("222")]));
+        numbers.insert(
+            WABA_ID_4.to_string(),
+            Err(GraphError::Rejected {
+                http_status: 400,
+                code: Some(100),
+                message: "not visible".into(),
+            }),
+        );
+    }
+    let ids = vec![
+        WABA_ID_2.to_string(),
+        WABA_ID_3.to_string(),
+        WABA_ID_4.to_string(),
+    ];
+    let input = numbers::validate_available_input(None, &ids, None).expect("input");
+    let listed = numbers::available_numbers(&fx.state, &fx.tenant, input)
+        .await
+        .expect("several accounts");
+    let accounts = listed["accounts"].as_array().expect("accounts");
+    assert_eq!(accounts.len(), 3);
+    assert_eq!(accounts[0]["wabaId"], json!(WABA_ID_2));
+    assert_eq!(accounts[0]["numbers"][0]["phoneNumberId"], json!("111"));
+    assert_eq!(accounts[0]["numbers"][0]["ready"], json!(true));
+    assert_eq!(accounts[0]["numbers"][0]["quality"], Value::Null);
+    assert_eq!(accounts[1]["numbers"][0]["phoneNumberId"], json!("222"));
+    assert_eq!(
+        accounts[2]["error"]["code"],
+        json!("whatsapp_waba_not_visible")
+    );
+    assert_eq!(accounts[2]["numbers"], json!([]));
+    // `wabaId` still works, alone it fails as before.
+    let input = numbers::validate_available_input(Some(WABA_ID_4), &[], None).expect("input");
+    let error = numbers::available_numbers(&fx.state, &fx.tenant, input)
+        .await
+        .expect_err("a single refused account fails the request");
+    assert_eq!(error.code(), "whatsapp_waba_not_visible");
 }

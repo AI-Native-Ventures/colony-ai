@@ -15,11 +15,11 @@ use buzz_core::TenantContext;
 pub use buzz_db::whatsapp::QUALITY_PAUSE_REASON;
 use buzz_db::whatsapp::{
     NewWhatsappConnection, WhatsappConnection, WhatsappSettings, WhatsappTemplate,
-    OWNER_PAUSE_REASON, TOKEN_PAUSE_REASON,
+    OWNER_PAUSE_REASON, PAYMENT_ERROR_CODES, PAYMENT_PAUSE_REASON, TOKEN_PAUSE_REASON,
 };
 
 use super::channel;
-use super::graph::{GraphError, PhoneInfo};
+use super::graph::{GraphError, HealthEntity, PhoneInfo, WabaHealth};
 use super::policy::{
     account_failure_for_code, account_retry_error_codes, default_template_title, hash_verify_token,
     render_template, sast_day_start, stored_template_params, template_slot_count,
@@ -392,6 +392,13 @@ pub async fn connect(
         }
     }
     apply_phone_info(state, tenant, connection_id, &info).await;
+    if let Ok(Some(stored)) = state
+        .db
+        .whatsapp_get_connection_by_id(community, connection_id)
+        .await
+    {
+        check_waba_health(state, tenant, &stored, &input.access_token).await;
+    }
     if let Err(error) =
         sync_waba_templates(state, tenant, &input.waba_id, &input.access_token).await
     {
@@ -697,6 +704,7 @@ async fn refresh_connection_info(
                     .await;
             }
             apply_phone_info(state, tenant, connection.id, &info).await;
+            check_waba_health(state, tenant, connection, &token).await;
             Ok(())
         }
         Err(GraphError::Rejected {
@@ -921,6 +929,115 @@ pub async fn apply_phone_info(
     }
 }
 
+/// What Meta's account health means for one number.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HealthPlan {
+    /// Nothing blocks the number (available, or only limited).
+    Clear,
+    /// Sending is blocked by a payment problem (141006 or 131042). The text is Meta's.
+    Payment(String),
+    /// Sending is blocked for another reason. The text is Meta's.
+    Blocked(String),
+}
+
+/// Read one number's health from its account's report. Only the account entity and this
+/// number's own phone entity count: another number's block never stops this one. A limited
+/// account still sends, so it is `Clear`.
+pub fn plan_health(health: &WabaHealth, phone_number_id: &str) -> HealthPlan {
+    let relevant: Vec<&HealthEntity> = health
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.can_send_message == "BLOCKED"
+                && (entity.entity_type != "PHONE_NUMBER" || entity.id == phone_number_id)
+        })
+        .collect();
+    if relevant.is_empty() {
+        // A blocked account with no detail at all is still a block.
+        if health.can_send_message == "BLOCKED" && health.entities.is_empty() {
+            return HealthPlan::Blocked("Meta blocked sending from this WhatsApp account.".into());
+        }
+        return HealthPlan::Clear;
+    }
+    let errors: Vec<_> = relevant
+        .iter()
+        .flat_map(|entity| entity.errors.iter())
+        .collect();
+    if let Some(error) = errors
+        .iter()
+        .find(|error| PAYMENT_ERROR_CODES.contains(&error.code.to_string().as_str()))
+    {
+        let text = error.description.trim();
+        return HealthPlan::Payment(if text.is_empty() {
+            PAYMENT_PAUSE_REASON.to_string()
+        } else {
+            text.to_string()
+        });
+    }
+    let text = errors
+        .iter()
+        .map(|error| error.description.trim())
+        .find(|text| !text.is_empty())
+        .unwrap_or("Meta blocked sending from this WhatsApp account.");
+    HealthPlan::Blocked(text.to_string())
+}
+
+/// Read the account health of one number and apply it to that number only. A health read that
+/// fails changes nothing: the state stays as it was until the next read.
+pub(super) async fn check_waba_health(
+    state: &Arc<AppState>,
+    tenant: &TenantContext,
+    connection: &WhatsappConnection,
+    token: &str,
+) {
+    let community = tenant.community();
+    let health = match state
+        .whatsapp_graph
+        .get_waba_health(token, &connection.waba_id)
+        .await
+    {
+        Ok(health) => health,
+        Err(error) => {
+            tracing::warn!(connection = %connection.id, "whatsapp health read failed: {error}");
+            return;
+        }
+    };
+    let (payment, other, detail) = match plan_health(&health, &connection.phone_number_id) {
+        HealthPlan::Clear => (false, false, None),
+        HealthPlan::Payment(text) => (true, false, Some(text)),
+        HealthPlan::Blocked(text) => (false, true, Some(text)),
+    };
+    if payment == connection.health_payment
+        && other == connection.health_meta
+        && detail == connection.health_detail
+    {
+        return;
+    }
+    if let Err(error) = state
+        .db
+        .whatsapp_set_number_health(community, connection.id, payment, other, detail.as_deref())
+        .await
+    {
+        tracing::warn!("whatsapp health write failed: {error}");
+        return;
+    }
+    if payment && !connection.health_payment {
+        let label = connection
+            .display_phone_number
+            .as_deref()
+            .unwrap_or("A WhatsApp number");
+        channel::post_notice(
+            state,
+            tenant,
+            "payment_blocked",
+            &format!(
+                "{label} cannot send yet: add a payment method in Meta. Sending resumes by itself."
+            ),
+        )
+        .await;
+    }
+}
+
 /// One template as the contract shows it.
 pub fn template_json(template: &WhatsappTemplate) -> Value {
     json!({
@@ -1053,6 +1170,7 @@ fn number_view(
     settings: &WhatsappSettings,
     connection: &WhatsappConnection,
     new_chats_today: i64,
+    templates_approved: usize,
 ) -> Value {
     // The owner's "pause all" reads as an owner pause on every number that has no stop of its own.
     let (kind, detail) = match connection.pause_kind() {
@@ -1079,6 +1197,7 @@ fn number_view(
         "pauseReason": kind,
         "pauseDetail": detail,
         "newChatsSentToday": new_chats_today,
+        "templatesApproved": templates_approved,
     })
 }
 
@@ -1137,6 +1256,15 @@ pub async fn status_view(state: &Arc<AppState>, tenant: &TenantContext) -> Resul
         .find(|connection| connection.can_send())
         .or_else(|| connections.first());
     let pause_reason = company_pause_reason(&settings, &connections);
+    let mut approved_by_waba: HashMap<String, usize> = HashMap::new();
+    for (waba, _, _) in state
+        .db
+        .whatsapp_list_template_wabas(community)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        *approved_by_waba.entry(waba).or_insert(0) += 1;
+    }
     let numbers: Vec<Value> = connections
         .iter()
         .map(|connection| {
@@ -1144,6 +1272,10 @@ pub async fn status_view(state: &Arc<AppState>, tenant: &TenantContext) -> Resul
                 &settings,
                 connection,
                 by_number.get(&connection.id).copied().unwrap_or(0),
+                approved_by_waba
+                    .get(&connection.waba_id)
+                    .copied()
+                    .unwrap_or(0),
             )
         })
         .collect();
@@ -1304,7 +1436,122 @@ mod tests {
             account_health_text: None,
             account_health_at: None,
             account_health_resume_requested_at: None,
+            health_payment: false,
+            health_meta: false,
+            health_detail: None,
         }
+    }
+
+    fn health(overall: &str, entities: Vec<HealthEntity>) -> WabaHealth {
+        WabaHealth {
+            can_send_message: overall.into(),
+            entities,
+        }
+    }
+
+    fn entity(kind: &str, id: &str, state: &str, errors: &[(i64, &str)]) -> HealthEntity {
+        HealthEntity {
+            entity_type: kind.into(),
+            id: id.into(),
+            can_send_message: state.into(),
+            errors: errors
+                .iter()
+                .map(|(code, text)| super::super::graph::HealthError {
+                    code: *code,
+                    description: (*text).into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_payment_block_pauses_for_payment_and_other_blocks_for_meta() {
+        let payment = health(
+            "BLOCKED",
+            vec![entity(
+                "WABA",
+                "1",
+                "BLOCKED",
+                &[(141006, "payment method")],
+            )],
+        );
+        assert_eq!(
+            plan_health(&payment, "9"),
+            HealthPlan::Payment("payment method".into())
+        );
+        let refused = health(
+            "BLOCKED",
+            vec![entity("WABA", "1", "BLOCKED", &[(131042, "")])],
+        );
+        assert_eq!(
+            plan_health(&refused, "9"),
+            HealthPlan::Payment(PAYMENT_PAUSE_REASON.into()),
+            "131042 is a payment problem too"
+        );
+        let other = health(
+            "BLOCKED",
+            vec![entity(
+                "WABA",
+                "1",
+                "BLOCKED",
+                &[(141010, "Account restricted")],
+            )],
+        );
+        assert_eq!(
+            plan_health(&other, "9"),
+            HealthPlan::Blocked("Account restricted".into())
+        );
+        assert!(matches!(
+            plan_health(&health("BLOCKED", vec![]), "9"),
+            HealthPlan::Blocked(_)
+        ));
+    }
+
+    #[test]
+    fn available_or_limited_health_never_pauses_and_other_numbers_do_not_count() {
+        assert_eq!(
+            plan_health(&health("AVAILABLE", vec![]), "9"),
+            HealthPlan::Clear
+        );
+        let limited = health(
+            "LIMITED",
+            vec![entity("WABA", "1", "LIMITED", &[(141000, "limited")])],
+        );
+        assert_eq!(plan_health(&limited, "9"), HealthPlan::Clear);
+        // Another number's phone entity is blocked; this number is not.
+        let other_phone = health(
+            "BLOCKED",
+            vec![
+                entity("WABA", "1", "AVAILABLE", &[]),
+                entity("PHONE_NUMBER", "8", "BLOCKED", &[(141006, "payment")]),
+            ],
+        );
+        assert_eq!(plan_health(&other_phone, "9"), HealthPlan::Clear);
+        assert!(matches!(
+            plan_health(&other_phone, "8"),
+            HealthPlan::Payment(_)
+        ));
+    }
+
+    #[test]
+    fn the_payment_reason_shows_for_health_blocks_and_refused_sends() {
+        let mut one = number(0);
+        one.health_payment = true;
+        assert_eq!(one.pause_kind(), Some("payment"));
+        assert!(!one.can_send());
+        one.health_payment = false;
+        one.meta_paused = true;
+        one.account_health_code = Some("131042".into());
+        assert_eq!(one.pause_kind(), Some("payment"));
+        one.account_health_code = Some("131031".into());
+        assert_eq!(one.pause_kind(), Some("meta"));
+        one.meta_paused = false;
+        one.health_meta = true;
+        one.health_detail = Some("Restricted".into());
+        assert_eq!(one.pause_kind(), Some("meta"));
+        assert_eq!(one.pause_detail().as_deref(), Some("Restricted"));
+        one.token_paused = true;
+        assert_eq!(one.pause_kind(), Some("token"));
     }
 
     #[test]

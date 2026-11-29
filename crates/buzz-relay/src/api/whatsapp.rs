@@ -156,6 +156,9 @@ pub async fn disconnect_number(
 struct AvailableRequest {
     #[serde(default)]
     waba_id: Option<String>,
+    /// Several accounts in one call. `wabaId` still works and may be combined with it.
+    #[serde(default)]
+    waba_ids: Vec<String>,
     #[serde(default)]
     access_token: Option<String>,
 }
@@ -174,6 +177,7 @@ pub async fn available_numbers(
     let request: AvailableRequest = if body.iter().all(u8::is_ascii_whitespace) {
         AvailableRequest {
             waba_id: None,
+            waba_ids: Vec::new(),
             access_token: None,
         }
     } else {
@@ -182,6 +186,7 @@ pub async fn available_numbers(
     };
     let input = numbers::validate_available_input(
         request.waba_id.as_deref(),
+        &request.waba_ids,
         request.access_token.as_deref(),
     )
     .map_err(connect_error)?;

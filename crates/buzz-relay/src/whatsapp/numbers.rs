@@ -16,40 +16,61 @@ use buzz_db::whatsapp::WhatsappConnection;
 
 use super::channel;
 use super::connect::{
-    apply_phone_info, clean_access_token, clean_app_secret, clean_meta_id,
+    apply_phone_info, check_waba_health, clean_access_token, clean_app_secret, clean_meta_id,
     clear_override_best_effort, normalize_quality, open_access_token, open_secrets, status_view,
     sync_waba_templates, wire_number, ConnectError, WireError, WireInput,
 };
-use super::graph::{GraphError, RemotePhoneNumber};
+use super::graph::{GraphError, RemotePhoneNumber, TemplateMigration};
 use crate::state::AppState;
 
 /// Most numbers one add request may name.
 pub const MAX_NUMBERS_PER_ADD: usize = 20;
+
+/// Most templates one copy asks Meta for (Meta's own limit).
+const MAX_TEMPLATES_PER_COPY: usize = 500;
 
 /// Code of a per number refusal: the company already has the number.
 pub const NUMBER_ALREADY_CONNECTED: &str = "whatsapp_number_already_connected";
 
 /// What the owner submits to list the numbers of a WhatsApp account.
 pub struct AvailableInput {
-    /// Account to list. `None` lists every account that already has a number in Colony.
-    pub waba_id: Option<String>,
+    /// Accounts to list. Empty lists every account that already has a number in Colony.
+    pub waba_ids: Vec<String>,
     /// Key to use for the listing. `None` uses the stored key of an existing number.
     pub access_token: Option<Zeroizing<String>>,
 }
 
-/// Validate the body of `numbers/available`.
+/// Most accounts one `numbers/available` request may name.
+pub const MAX_ACCOUNTS_PER_LISTING: usize = 20;
+
+/// Validate the body of `numbers/available`. `waba_id` (one account) and `waba_ids` (several)
+/// may both be given; repeats are dropped and the order kept.
 pub fn validate_available_input(
     waba_id: Option<&str>,
+    waba_ids: &[String],
     access_token: Option<&str>,
 ) -> Result<AvailableInput, ConnectError> {
-    let waba_id = non_empty(waba_id)
-        .map(|waba| clean_meta_id(waba, "wabaId"))
-        .transpose()?;
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for raw in non_empty(waba_id)
+        .into_iter()
+        .chain(waba_ids.iter().map(String::as_str))
+    {
+        let id = clean_meta_id(raw, "wabaIds")?;
+        if seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    }
+    if ids.len() > MAX_ACCOUNTS_PER_LISTING {
+        return Err(ConnectError::Invalid(format!(
+            "wabaIds has at most {MAX_ACCOUNTS_PER_LISTING} accounts"
+        )));
+    }
     let access_token = non_empty(access_token)
         .map(clean_access_token)
         .transpose()?;
     Ok(AvailableInput {
-        waba_id,
+        waba_ids: ids,
         access_token,
     })
 }
@@ -176,6 +197,36 @@ fn stored_connection<'a>(
         .or_else(|| connections.first())
 }
 
+/// List one account's numbers with the given key, else the stored key of an existing number.
+async fn list_account(
+    state: &Arc<AppState>,
+    kek: &[u8; 32],
+    community: buzz_core::tenant::CommunityId,
+    connections: &[WhatsappConnection],
+    waba_id: &str,
+    access_token: Option<&str>,
+) -> Result<Vec<RemotePhoneNumber>, ConnectError> {
+    let stored;
+    let token: &str = match access_token {
+        Some(token) => token,
+        None => {
+            let source = stored_connection(connections, waba_id).ok_or_else(|| {
+                ConnectError::Invalid(
+                    "accessToken is needed when no number is connected yet".into(),
+                )
+            })?;
+            stored = open_access_token(kek, *community.as_uuid(), source)
+                .map_err(ConnectError::Internal)?;
+            stored.as_str()
+        }
+    };
+    state
+        .whatsapp_graph
+        .list_phone_numbers(token, waba_id)
+        .await
+        .map_err(graph_error_for_waba)
+}
+
 /// List the numbers Meta shows for a WhatsApp account, or for every account that already has a
 /// number in Colony.
 pub async fn available_numbers(
@@ -193,57 +244,60 @@ pub async fn available_numbers(
         .await
         .map_err(|error| ConnectError::Internal(error.to_string()))?;
     let mut accounts = Vec::new();
-    match input.waba_id {
-        Some(waba_id) => {
-            let token = match input.access_token {
-                Some(token) => token,
-                None => {
-                    let source = stored_connection(&connections, &waba_id).ok_or_else(|| {
-                        ConnectError::Invalid(
-                            "accessToken is needed when no number is connected yet".into(),
-                        )
-                    })?;
-                    open_access_token(kek, *community.as_uuid(), source)
-                        .map_err(ConnectError::Internal)?
-                }
-            };
-            let numbers = state
+    if input.waba_ids.is_empty() {
+        // No account named: every account that already has a number, with its stored key.
+        let mut seen = HashSet::new();
+        let mut last_error = None;
+        for connection in &connections {
+            if !seen.insert(connection.waba_id.clone()) {
+                continue;
+            }
+            let token = open_access_token(kek, *community.as_uuid(), connection)
+                .map_err(ConnectError::Internal)?;
+            match state
                 .whatsapp_graph
-                .list_phone_numbers(&token, &waba_id)
+                .list_phone_numbers(&token, &connection.waba_id)
                 .await
-                .map_err(graph_error_for_waba)?;
-            accounts.push(account_view(&waba_id, &numbers, &connections));
-        }
-        None => {
-            let mut seen = HashSet::new();
-            let mut last_error = None;
-            for connection in &connections {
-                if !seen.insert(connection.waba_id.clone()) {
-                    continue;
+            {
+                Ok(numbers) => {
+                    accounts.push(account_view(&connection.waba_id, &numbers, &connections));
                 }
-                let token = open_access_token(kek, *community.as_uuid(), connection)
-                    .map_err(ConnectError::Internal)?;
-                match state
-                    .whatsapp_graph
-                    .list_phone_numbers(&token, &connection.waba_id)
-                    .await
-                {
-                    Ok(numbers) => {
-                        accounts.push(account_view(&connection.waba_id, &numbers, &connections));
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            waba = %connection.waba_id,
-                            "whatsapp number listing failed: {error}"
-                        );
-                        last_error = Some(graph_error_for_waba(error));
-                    }
+                Err(error) => {
+                    tracing::warn!(
+                        waba = %connection.waba_id,
+                        "whatsapp number listing failed: {error}"
+                    );
+                    last_error = Some(graph_error_for_waba(error));
                 }
             }
-            if accounts.is_empty() {
-                if let Some(error) = last_error {
-                    return Err(error);
-                }
+        }
+        if accounts.is_empty() {
+            if let Some(error) = last_error {
+                return Err(error);
+            }
+        }
+    } else {
+        let many = input.waba_ids.len() > 1;
+        for waba_id in &input.waba_ids {
+            let listed = list_account(
+                state,
+                kek,
+                community,
+                &connections,
+                waba_id,
+                input.access_token.as_deref().map(String::as_str),
+            )
+            .await;
+            match listed {
+                Ok(numbers) => accounts.push(account_view(waba_id, &numbers, &connections)),
+                // One account asked for alone fails the request, as it always did.
+                Err(error) if !many => return Err(error),
+                // Several at once: the account that failed says why and the rest are listed.
+                Err(error) => accounts.push(json!({
+                    "wabaId": waba_id,
+                    "numbers": [],
+                    "error": {"code": error.code(), "message": error.message()},
+                })),
             }
         }
     }
@@ -310,6 +364,12 @@ pub async fn add_numbers(
             }
         };
 
+    // Templates are copied from the company's oldest number's account when the new account has
+    // none (a new number is its own account, and a new account starts with no templates).
+    let copy_source = connections
+        .first()
+        .map(|connection| connection.waba_id.clone())
+        .filter(|waba| *waba != input.waba_id);
     let mut results = Vec::with_capacity(input.phone_number_ids.len());
     let mut subscribed = false;
     let mut added = 0usize;
@@ -347,18 +407,20 @@ pub async fn add_numbers(
         }
     }
 
+    let mut copy = TemplateMigration::default();
     if added > 0 {
         let actor_bytes = actor.to_bytes();
         if let Err(error) = channel::ensure_outreach_channel(state, tenant, &actor_bytes).await {
             tracing::error!("whatsapp outreach channel setup failed: {error}");
         }
-        if let Err(error) = sync_waba_templates(state, tenant, &input.waba_id, &token).await {
-            tracing::warn!("whatsapp template sync after adding numbers failed: {error}");
-            let _ = state
-                .db
-                .whatsapp_set_issue(community, "template_sync", &error, chrono::Utc::now())
-                .await;
-        }
+        copy = copy_templates(
+            state,
+            tenant,
+            &input.waba_id,
+            copy_source.as_deref(),
+            &token,
+        )
+        .await;
         let text = if added == 1 {
             "WhatsApp number connected.".to_string()
         } else {
@@ -366,7 +428,80 @@ pub async fn add_numbers(
         };
         channel::post_notice(state, tenant, "connected", &text).await;
     }
+    // The copy is per account, so every number added in this request reports the same counts.
+    for result in &mut results {
+        if let Some(object) = result.as_object_mut() {
+            let ok = object.get("ok") == Some(&json!(true));
+            object.insert(
+                "templatesCopied".into(),
+                json!(if ok { copy.migrated } else { 0 }),
+            );
+            object.insert(
+                "templatesFailed".into(),
+                json!(if ok { copy.failed } else { 0 }),
+            );
+        }
+    }
     Ok(json!({ "results": results }))
+}
+
+/// Sync the new account's templates and, when it has none, copy the approved templates of
+/// `source_waba` into it and sync again. A failure here never fails the add: it is shown as an
+/// issue and in the counts (a refused call counts every template it tried to copy as failed).
+async fn copy_templates(
+    state: &Arc<AppState>,
+    tenant: &TenantContext,
+    waba_id: &str,
+    source_waba: Option<&str>,
+    token: &str,
+) -> TemplateMigration {
+    let community = tenant.community();
+    let note_failure = |error: String| async move {
+        tracing::warn!("whatsapp template sync after adding numbers failed: {error}");
+        let _ = state
+            .db
+            .whatsapp_set_issue(community, "template_sync", &error, chrono::Utc::now())
+            .await;
+    };
+    let approved = match sync_waba_templates(state, tenant, waba_id, token).await {
+        Ok(count) => count,
+        Err(error) => {
+            note_failure(error).await;
+            return TemplateMigration::default();
+        }
+    };
+    let Some(source) = source_waba.filter(|_| approved == 0) else {
+        return TemplateMigration::default();
+    };
+    let available = match state.db.whatsapp_list_template_wabas(community).await {
+        Ok(rows) => rows.iter().filter(|(waba, _, _)| waba == source).count(),
+        Err(error) => {
+            note_failure(error.to_string()).await;
+            return TemplateMigration::default();
+        }
+    };
+    if available == 0 {
+        return TemplateMigration::default();
+    }
+    let count = available.min(MAX_TEMPLATES_PER_COPY);
+    let copied = match state
+        .whatsapp_graph
+        .migrate_message_templates(token, waba_id, source, count)
+        .await
+    {
+        Ok(copied) => copied,
+        Err(error) => {
+            tracing::warn!("whatsapp template copy failed: {error}");
+            TemplateMigration {
+                migrated: 0,
+                failed: count,
+            }
+        }
+    };
+    if let Err(error) = sync_waba_templates(state, tenant, waba_id, token).await {
+        note_failure(error).await;
+    }
+    copied
 }
 
 /// One step of an add request. Returns the new connection id and whether the app was subscribed
@@ -403,6 +538,15 @@ async fn add_one(
             other => NumberFailure::from(ConnectError::from(other)),
         })?;
     apply_phone_info(state, tenant, connection_id, &info).await;
+    // A new account often has no payment method yet: Meta's health report says so, and the
+    // number is held for payment until it clears.
+    if let Ok(Some(stored)) = state
+        .db
+        .whatsapp_get_connection_by_id(community, connection_id)
+        .await
+    {
+        check_waba_health(state, tenant, &stored, wire.token).await;
+    }
     Ok((connection_id, subscribe))
 }
 
@@ -547,11 +691,24 @@ mod tests {
     }
 
     #[test]
-    fn the_available_body_takes_an_optional_account() {
-        let all = validate_available_input(None, None).expect("valid");
-        assert!(all.waba_id.is_none() && all.access_token.is_none());
-        let one = validate_available_input(Some("123"), Some("EAAB-key")).expect("valid");
-        assert_eq!(one.waba_id.as_deref(), Some("123"));
-        assert!(validate_available_input(Some("12x"), None).is_err());
+    fn the_available_body_takes_one_account_or_several() {
+        let all = validate_available_input(None, &[], None).expect("valid");
+        assert!(all.waba_ids.is_empty() && all.access_token.is_none());
+        let one = validate_available_input(Some("123"), &[], Some("EAAB-key")).expect("valid");
+        assert_eq!(one.waba_ids, vec!["123"]);
+        assert!(validate_available_input(Some("12x"), &[], None).is_err());
+        // `wabaId` and `wabaIds` combine; repeats are dropped and the order is kept.
+        let many = validate_available_input(
+            Some("123"),
+            &["456".to_string(), " 123 ".to_string(), "789".to_string()],
+            None,
+        )
+        .expect("valid");
+        assert_eq!(many.waba_ids, vec!["123", "456", "789"]);
+        assert!(validate_available_input(None, &["4x".to_string()], None).is_err());
+        let too_many: Vec<String> = (0..=MAX_ACCOUNTS_PER_LISTING)
+            .map(|n| n.to_string())
+            .collect();
+        assert!(validate_available_input(None, &too_many, None).is_err());
     }
 }
