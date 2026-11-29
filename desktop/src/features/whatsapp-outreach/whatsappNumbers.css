@@ -260,6 +260,12 @@
   gap: 0.625rem;
 }
 
+@media (min-width: 40rem) {
+  .c3wa-add-footer {
+    flex-wrap: nowrap;
+  }
+}
+
 /* Header pill and its popover. */
 .c3wa-numbers-pill {
   display: inline-flex;

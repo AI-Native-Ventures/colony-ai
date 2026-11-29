@@ -49,6 +49,15 @@ function pickable(row: Row): boolean {
   return row.number.ready && row.number.connectionId === null;
 }
 
+/** Numbers to pick first, then those already in Colony, then those not ready in Meta. */
+function byPickOrder(
+  numbers: readonly WhatsAppAvailableNumber[],
+): WhatsAppAvailableNumber[] {
+  const rank = (number: WhatsAppAvailableNumber) =>
+    number.connectionId !== null ? 1 : number.ready ? 0 : 2;
+  return [...numbers].sort((left, right) => rank(left) - rank(right));
+}
+
 function connectLabel(count: number): string {
   return count === 1 ? "Connect 1 number" : `Connect ${count} numbers`;
 }
@@ -339,7 +348,7 @@ export function WhatsAppAddNumbersDialog({
       open
     >
       <DialogContent
-        className="max-w-xl"
+        className="max-w-[40rem]"
         data-testid="whatsapp-add-numbers-dialog"
       >
         <div className="c3wa-root c3wa-add-numbers">
@@ -373,7 +382,7 @@ export function WhatsAppAddNumbersDialog({
                   : `Account ${account.wabaId}`}
               </h3>
               <ul className="c3wa-add-list">
-                {account.numbers.map((number) => {
+                {byPickOrder(account.numbers).map((number) => {
                   const row = { wabaId: account.wabaId, number };
                   return (
                     <NumberChoice

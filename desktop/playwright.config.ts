@@ -368,6 +368,7 @@ export default defineConfig({
         "**/leads-table-polish.spec.ts",
         "**/whatsapp-outreach.spec.ts",
         "**/whatsapp-numbers.spec.ts",
+        "**/whatsapp-numbers-map.spec.ts",
         "**/whatsapp-outreach.visual.spec.ts",
         "**/rate-limit-2.spec.ts",
       ],

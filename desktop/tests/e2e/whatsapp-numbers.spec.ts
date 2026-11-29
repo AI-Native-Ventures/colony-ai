@@ -248,14 +248,14 @@ test.describe("several WhatsApp numbers", () => {
     await expect(
       dialog.getByRole("button", { name: "Connect 4 numbers" }),
     ).toBeEnabled();
-    for (const index of [1, 2, 3, 4]) {
+    for (const index of [0, 1, 2, 3]) {
       await expect(boxes.nth(index)).toBeChecked();
     }
 
     // Untick one with the keyboard.
-    await boxes.nth(4).focus();
+    await boxes.nth(3).focus();
     await page.keyboard.press("Space");
-    await expect(boxes.nth(4)).not.toBeChecked();
+    await expect(boxes.nth(3)).not.toBeChecked();
     await dialog.getByRole("button", { name: "Connect 3 numbers" }).click();
 
     await expect(dialog).toHaveCount(0);
