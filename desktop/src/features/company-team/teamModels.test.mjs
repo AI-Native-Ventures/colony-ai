@@ -109,6 +109,66 @@ test("team membership merges real members with managed employees and excludes wo
   );
 });
 
+test("an employee whose owner left the company is not on the team", () => {
+  // GUARD: `ownerLeft` in `mergeTeamMembers`. Removing a person left their employees listed:
+  // the relay still remembers the channels they sat in.
+  const GONE = "7".repeat(64);
+  const ORPHAN = "8".repeat(64);
+  const MEMBER_AGENT = "9".repeat(64);
+  const agents = [
+    {
+      pubkey: EMPLOYEE,
+      ownerPubkey: OWNER,
+      name: "Mina",
+      agentType: "employee",
+    },
+    { pubkey: ORPHAN, ownerPubkey: GONE, name: "Scout", agentType: "employee" },
+    {
+      pubkey: MEMBER_AGENT,
+      ownerPubkey: GONE,
+      name: "Desk",
+      agentType: "employee",
+    },
+  ];
+  const members = mergeTeamMembers({
+    relayMembers: [
+      { pubkey: OWNER, role: "owner", addedBy: null, createdAt: "2026-01-01" },
+      {
+        pubkey: MEMBER_AGENT,
+        role: "member",
+        addedBy: OWNER,
+        createdAt: "2026-01-02",
+      },
+    ],
+    relayAgents: agents,
+    managedAgents: [],
+    positions: [],
+    relayUrl: "wss://relay.example",
+  });
+  assert.deepEqual(
+    members.map((member) => [member.pubkey, member.kind]).sort(),
+    [
+      [OWNER, "human"],
+      [EMPLOYEE, "employee"],
+      // A member in its own right stays, and stays an employee.
+      [MEMBER_AGENT, "employee"],
+    ].sort(),
+  );
+
+  // With no member list to compare against, nobody is dropped.
+  const open = mergeTeamMembers({
+    relayMembers: [],
+    relayAgents: agents,
+    managedAgents: [],
+    positions: [],
+    relayUrl: "wss://relay.example",
+  });
+  assert.deepEqual(
+    open.map((member) => member.pubkey).sort(),
+    [EMPLOYEE, ORPHAN, MEMBER_AGENT].sort(),
+  );
+});
+
 test("a saved position does not make a non-member appear on the team", () => {
   const head = position(HUMAN, OWNER);
   const event = signedPosition(head);

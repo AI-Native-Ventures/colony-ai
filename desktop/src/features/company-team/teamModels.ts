@@ -340,11 +340,25 @@ export function mergeTeamMembers(input: {
     if (workerPubkeys.has(pubkey)) continue;
     managedAgents.set(pubkey, agent);
   }
+  // An employee whose owner has left the company is not on the team. The relay stops such an
+  // employee from signing in, but it still remembers the channels it sat in, so it stayed
+  // listed for ever (an old account's Scout beside the new account's). An employee that is a
+  // member in its own right stays. With no member list to compare against (an open
+  // community) nobody is dropped.
+  const memberPubkeys = new Set(
+    input.relayMembers.map((member) => normalizeTeamPubkey(member.pubkey)),
+  );
+  const ownerLeft = (agent: RelayAgent) =>
+    memberPubkeys.size > 0 &&
+    agent.ownerPubkey !== null &&
+    !memberPubkeys.has(normalizeTeamPubkey(agent.ownerPubkey)) &&
+    !memberPubkeys.has(normalizeTeamPubkey(agent.pubkey));
   const relayAgents = new Map<string, RelayAgent>();
   for (const agent of input.relayAgents) {
     if (
       agent.ownerPubkey === null ||
-      workerPubkeys.has(normalizeTeamPubkey(agent.pubkey))
+      workerPubkeys.has(normalizeTeamPubkey(agent.pubkey)) ||
+      ownerLeft(agent)
     ) {
       continue;
     }
