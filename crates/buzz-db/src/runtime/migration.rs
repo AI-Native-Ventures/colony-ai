@@ -2040,6 +2040,8 @@ mod postgres_tests {
         }
         expected_fences.remove("product_feedback");
         expected_fences.remove("rate_limit_violations");
+        // Migration 0073 fenced `cloud_mac_waits`; migration 0075 dropped the table.
+        expected_fences.remove("cloud_mac_waits");
         let reconciliation_sql = std::fs::read_to_string(
             workspace_root.join("scripts/reconcile-schema-after-pgschema.sql"),
         )
