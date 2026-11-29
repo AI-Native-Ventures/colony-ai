@@ -3,7 +3,7 @@
 //! One Fly app holds every agent machine, on its own isolated network. Each
 //! agent gets one volume (mounted at `/data`) and one machine. Machines are
 //! created stopped with restart policy `no`, so a machine that exits (the
-//! harness exits after ten idle minutes) stays stopped until the relay starts it
+//! harness exits after three idle minutes) stays stopped until the relay starts it
 //! again. The machine's own config never holds a secret: only the boot URL and
 //! one single-use boot token, written by [`FlyHost::start`] just before the
 //! machine starts.
@@ -212,6 +212,12 @@ impl CloudHost for FlyHost {
             "COLONY_CLOUD_BOOT_URL": boot.boot_url,
             "COLONY_CLOUD_BOOT_TOKEN": boot.boot_token.as_str(),
         });
+        // Every start runs the image the relay is configured with now, so a new
+        // `COLONY_CLOUD_AGENT_IMAGE` reaches machines created before it. Without
+        // this an existing machine kept its create-time image forever (Scout,
+        // 29 Nov 2026: a 26 Nov harness could not read the newer placement head
+        // and left at every start without answering).
+        config["image"] = json!(self.config.image);
         let update = json!({"config": config, "skip_launch": true});
         let path = format!("/machines/{}", machine.machine_id);
         let (status, updated) = self.call(Method::POST, &path, Some(&update)).await?;
@@ -642,6 +648,23 @@ mod tests {
         );
         assert!(wait.query.contains("state=stopped"), "{}", wait.query);
         assert!(wait.query.contains("timeout=10"), "{}", wait.query);
+    }
+
+    /// [red-proof] remove the `config["image"]` line in `start` and this fails.
+    #[tokio::test]
+    async fn start_moves_an_existing_machine_to_the_configured_image() {
+        let (host, mock, _server) = host().await;
+        host.start(&machine(), &boot()).await.expect("start");
+        let calls = seen(&mock);
+        let update = calls
+            .iter()
+            .find(|c| c.method == "POST" && c.path == "/v1/apps/colony-agents/machines/mach_1")
+            .expect("config update");
+        assert_eq!(
+            update.body["config"]["image"],
+            "registry.fly.io/colony-agents@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "the machine's create-time image (img@sha256:abc) is replaced by the configured one"
+        );
     }
 
     #[tokio::test]

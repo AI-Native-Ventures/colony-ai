@@ -26,6 +26,12 @@ export type Home = "mac" | "cloud";
  */
 export const CLOUD_MODEL_FREE = "colony-free";
 
+/**
+ * A cloud model value that names one of OpenCode's free models, as
+ * `opencode/<id>`. The relay lists them from OpenCode's own model list.
+ */
+export const CLOUD_MODEL_OPENCODE_PREFIX = "opencode/";
+
 /** The relay's word for what a cloud agent is doing. `null` on the Mac. */
 export type PlacementStatus =
   | "asleep"

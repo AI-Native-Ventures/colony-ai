@@ -72,14 +72,68 @@ describe("cloud agent copy", () => {
     assert.equal(cloudSetupLabel(null), "Colony credits");
   });
 
-  it("the free model reads as Free (default), never as its raw id", () => {
-    assert.equal(cloudModelLabel("colony-free"), "Free (default)");
+  it("the free model says OpenCode comes first, never its raw id", () => {
+    assert.equal(cloudModelLabel("colony-free"), "Free (OpenCode first)");
     assert.equal(cloudSetupLabel("colony-free"), "Free AI");
     assert.equal(cloudSetupLabel("colony-free").includes("colony-free"), false);
     // Paid models keep the existing label.
     assert.equal(
       cloudModelLabel("deepseek/deepseek-v4.1-flash"),
       "DeepSeek V4.1 Flash",
+    );
+  });
+
+  it("a named OpenCode model reads as OpenCode and its pretty name", () => {
+    assert.equal(
+      cloudModelLabel("opencode/big-pickle"),
+      "OpenCode · Big Pickle",
+    );
+    assert.equal(
+      cloudModelLabel("opencode/deepseek-v4.1-flash-free"),
+      "OpenCode · DeepSeek V4.1 Flash",
+    );
+    assert.equal(
+      cloudModelLabel("opencode/mimo-v2.6-flash-free"),
+      "OpenCode · MiMo V2.6 Flash",
+    );
+    assert.equal(
+      cloudModelLabel("opencode/nemotron-3.5-super-vl-free"),
+      "OpenCode · Nemotron 3.5 Super VL",
+    );
+    assert.equal(
+      cloudModelLabel("opencode/flint-40b-free"),
+      "OpenCode · Flint 40B",
+    );
+    // The setup line under the switch.
+    assert.equal(
+      cloudSetupLabel("opencode/big-pickle"),
+      "Free AI · OpenCode · Big Pickle",
+    );
+    assert.equal(
+      cloudSetupLabel("opencode/deepseek-v4.1-flash-free"),
+      "Free AI · OpenCode · DeepSeek V4.1 Flash",
+    );
+    // Other labels stay as they were.
+    assert.equal(cloudSetupLabel("colony-free"), "Free AI");
+    assert.equal(
+      cloudSetupLabel("deepseek/deepseek-v4.1-flash"),
+      "Colony credits · DeepSeek V4.1 Flash",
+    );
+    for (const id of [
+      "opencode/big-pickle",
+      "opencode/deepseek-v4.1-flash-free",
+      "colony-free",
+    ]) {
+      assert.equal(cloudModelLabel(id).includes("\u2014"), false, id);
+      assert.equal(cloudSetupLabel(id).includes("\u2014"), false, id);
+      assert.equal(cloudModelLabel(id).includes("opencode/"), false, id);
+    }
+  });
+
+  it("OpenRouter free models keep their labels", () => {
+    assert.equal(
+      cloudModelLabel("poolside/laguna-s-2.1:free"),
+      "Laguna S 2.1:free",
     );
   });
 

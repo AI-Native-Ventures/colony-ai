@@ -12693,6 +12693,37 @@ mod mac_session_tests {
         assert_eq!(names(&kept), ["buzz-dev-mcp"]);
     }
 
+    /// The OpenCode route runs with `BUZZ_ACP_MCP_COMMAND` empty, so no server
+    /// is configured: OpenCode has its own shell and file tools. The `mac`
+    /// server is separate. An owner's turn still gets it in `session/new`, as the
+    /// only server; a teammate's turn and a heartbeat get none.
+    #[test]
+    fn the_opencode_route_gets_the_mac_server_on_owner_turns_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let hands = hands(dir.path());
+        let mut ctx = context();
+        ctx.mcp_servers = Vec::new();
+        let scope = SessionScope::Conversation {
+            channel_id: Uuid::new_v4(),
+        };
+
+        let (owner, attached) =
+            session_mcp_servers(&ctx, &channel(Some(&scope)), true, Some(&hands)).unwrap();
+        assert!(attached);
+        assert_eq!(names(&owner), ["mac"]);
+        assert_eq!(owner[0].command, "colony-mac-mcp");
+
+        let (teammate, attached) =
+            session_mcp_servers(&ctx, &channel(Some(&scope)), false, Some(&hands)).unwrap();
+        assert!(!attached);
+        assert!(teammate.is_empty());
+
+        let (heartbeat, attached) =
+            session_mcp_servers(&ctx, &channel(None), true, Some(&hands)).unwrap();
+        assert!(!attached);
+        assert!(heartbeat.is_empty());
+    }
+
     #[test]
     fn a_session_made_without_the_mac_is_rotated_for_the_owner_once() {
         let scope = SessionScope::Conversation {

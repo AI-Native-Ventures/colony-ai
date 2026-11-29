@@ -694,19 +694,15 @@ pub async fn handle_event(event: Event, conn: Arc<ConnectionState>, state: Arc<A
         return;
     }
 
-    // Cloud brain, Mac hands: encrypted tool calls between a cloud agent and its
-    // owner's Mac, and the Mac's heartbeat. Ephemeral, never stored.
+    // "Use this Mac" was removed: its frames and heartbeats are dropped here, so
+    // nothing is routed to a Mac and no heartbeat is tracked.
     if crate::cloud_agents::mac_hands::is_mac_hands_kind(kind_u32) {
-        if !scopes.is_empty() && !scopes.contains(&buzz_auth::Scope::MessagesWrite) {
-            reject("scope");
-            conn.send(RelayMessage::ok(
-                &event_id_hex,
-                false,
-                "restricted: insufficient scope for mac hands frames",
-            ));
-            return;
-        }
-        crate::cloud_agents::mac_hands::handle_event(event, conn, state).await;
+        reject("removed");
+        conn.send(RelayMessage::ok(
+            &event_id_hex,
+            false,
+            crate::cloud_agents::mac_hands::REMOVED_MESSAGE,
+        ));
         return;
     }
 
@@ -1511,6 +1507,116 @@ mod tests {
             frame[3],
             "restricted: observer frame is not authorized for this agent owner"
         );
+    }
+
+    /// "Use this Mac" was removed: well-formed frames and heartbeats of the three
+    /// Mac hands kinds, from the right signer, are refused and nothing is
+    /// routed. Without the drop in `handle_event` they would fall through to the
+    /// generic ephemeral path and fan out.
+    #[tokio::test]
+    async fn mac_frames_are_dropped() {
+        use buzz_core::kind::{
+            KIND_MAC_HANDS_HEARTBEAT, KIND_MAC_HANDS_REQUEST, KIND_MAC_HANDS_RESPONSE,
+        };
+
+        let state = fanout_access::test_state().await;
+        let agent = Keys::generate();
+        let owner = Keys::generate();
+        let community = buzz_core::CommunityId::from_uuid(Uuid::new_v4());
+        let sealed = |from: &Keys, to: &nostr::PublicKey| {
+            encrypt_observer_payload(from, to, &serde_json::json!({"v": 1, "tool": "shell"}))
+                .expect("encrypt")
+        };
+        let tag = |parts: [&str; 2]| Tag::parse(parts).expect("tag");
+        let call = "6f1d3a52-8f0b-4c61-9d2e-0a7b5c4e1f33";
+        let device = "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37";
+
+        let ask = EventBuilder::new(
+            Kind::Custom(KIND_MAC_HANDS_REQUEST as u16),
+            sealed(&agent, &owner.public_key()),
+        )
+        .tags([
+            tag(["p", &owner.public_key().to_hex()]),
+            tag([OBSERVER_AGENT_TAG, &agent.public_key().to_hex()]),
+            tag(["device", device]),
+            tag(["turn_event", &"ab".repeat(32)]),
+            tag(["call", call]),
+        ])
+        .sign_with_keys(&agent)
+        .expect("sign request");
+        let reply = EventBuilder::new(
+            Kind::Custom(KIND_MAC_HANDS_RESPONSE as u16),
+            sealed(&owner, &agent.public_key()),
+        )
+        .tags([
+            tag(["p", &agent.public_key().to_hex()]),
+            tag([OBSERVER_AGENT_TAG, &agent.public_key().to_hex()]),
+            tag(["device", device]),
+            tag(["call", call]),
+        ])
+        .sign_with_keys(&owner)
+        .expect("sign response");
+        let beat = EventBuilder::new(Kind::Custom(KIND_MAC_HANDS_HEARTBEAT as u16), "")
+            .tags([
+                tag([OBSERVER_AGENT_TAG, &agent.public_key().to_hex()]),
+                tag(["device", device]),
+                tag(["device_name", "Basheer's MacBook"]),
+            ])
+            .sign_with_keys(&owner)
+            .expect("sign heartbeat");
+
+        for (name, event, signer) in [
+            ("request", ask, &agent),
+            ("response", reply, &owner),
+            ("heartbeat", beat, &owner),
+        ] {
+            let (send_tx, mut send_rx) = mpsc::channel(4);
+            let (ctrl_tx, _ctrl_rx) = mpsc::channel(1);
+            let conn = Arc::new(crate::connection::ConnectionState {
+                conn_id: Uuid::new_v4(),
+                tenant: buzz_core::TenantContext::resolved(community, "mac-frames.example"),
+                remote_addr: "127.0.0.1:1234".parse().expect("socket addr"),
+                auth_state: std::sync::Mutex::new(crate::connection::AuthState::Authenticated(
+                    buzz_auth::AuthContext {
+                        pubkey: signer.public_key(),
+                        scopes: vec![],
+                        channel_ids: None,
+                        auth_method: buzz_auth::AuthMethod::Nip42,
+                        agent_owner_pubkey: None,
+                    },
+                )),
+                subscriptions: Arc::new(Mutex::new(HashMap::new())),
+                send_tx,
+                ctrl_tx,
+                cancel: CancellationToken::new(),
+                backpressure_count: Arc::new(AtomicU8::new(0)),
+                grace_limit: 3,
+            });
+            let event_id = event.id;
+
+            super::handle_event(event, conn, Arc::clone(&state)).await;
+
+            let axum::extract::ws::Message::Text(text) =
+                send_rx.try_recv().expect("the sender gets an answer")
+            else {
+                panic!("expected a text relay message");
+            };
+            let frame: serde_json::Value = serde_json::from_str(&text).expect("relay frame JSON");
+            assert_eq!(frame[0], "OK", "{name}");
+            assert_eq!(frame[2], false, "{name} must be refused");
+            assert_eq!(
+                frame[3], "restricted: Use this Mac was removed",
+                "{name} must get the removal message, not a routing answer"
+            );
+            assert!(send_rx.try_recv().is_err(), "{name}: exactly one answer");
+            assert!(
+                state
+                    .local_event_ids
+                    .get(&(community, event_id.to_bytes()))
+                    .is_none(),
+                "{name}: a dropped frame is never marked for local fan-out"
+            );
+        }
     }
 
     // PostgreSQL/Redis tests are discovered by the isolated postgres-ci lane.

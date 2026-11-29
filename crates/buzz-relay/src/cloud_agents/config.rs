@@ -219,9 +219,11 @@ impl CloudAgentsConfig {
     }
 
     /// The models an owner may pick for a cloud agent: the free route first,
-    /// then every model the credits gateway allows.
-    pub fn selectable_models(&self) -> Vec<String> {
+    /// then OpenCode's free models by name (`opencode`, the live list), then
+    /// every model the credits gateway allows.
+    pub fn selectable_models(&self, opencode: &[String]) -> Vec<String> {
         std::iter::once(CLOUD_MODEL_FREE.to_owned())
+            .chain(opencode.iter().cloned())
             .chain(
                 self.allowed_models
                     .iter()
@@ -567,13 +569,42 @@ mod tests {
         // Not a gateway model, so it is allowed without being on the list.
         assert!(config.model_allowed("colony-free"));
         assert_eq!(
-            config.selectable_models(),
+            config.selectable_models(&[]),
             vec!["colony-free", "deepseek/deepseek-v4.1-flash", "free/a"],
             "the free route is first, paid models stay selectable"
         );
         let empty = CloudAgentsConfig::from_env(env(&[])).expect("config");
-        assert_eq!(empty.selectable_models(), vec!["colony-free"]);
+        assert_eq!(empty.selectable_models(&[]), vec!["colony-free"]);
         assert!(!empty.model_allowed("other/model"));
+    }
+
+    /// The menu: the free route, then OpenCode's live free models by name, then
+    /// the paid gateway models. An OpenCode model is not a gateway model, so it
+    /// never needs to be on the gateway list.
+    #[test]
+    fn selectable_models_include_live_opencode_free_models() {
+        let config = CloudAgentsConfig::from_env(env(&[(
+            "COLONY_CREDITS_ALLOWED_MODELS",
+            r#"["deepseek/deepseek-v4.1-flash"]"#,
+        )]))
+        .expect("config");
+        let live = vec![
+            "opencode/deepseek-v4.1-flash-free".to_owned(),
+            "opencode/big-pickle".to_owned(),
+        ];
+        assert_eq!(
+            config.selectable_models(&live),
+            vec![
+                "colony-free",
+                "opencode/deepseek-v4.1-flash-free",
+                "opencode/big-pickle",
+                "deepseek/deepseek-v4.1-flash",
+            ]
+        );
+        assert!(
+            !config.model_allowed("opencode/big-pickle"),
+            "the gateway list does not vouch for an OpenCode model; the live list does"
+        );
     }
 
     #[test]

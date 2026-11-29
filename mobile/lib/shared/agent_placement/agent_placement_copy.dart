@@ -56,12 +56,19 @@ String? agentStatusLine(AgentPlacementStatus? status) => switch (status) {
   AgentPlacementStatus.notCloudReady || null => null,
 };
 
-const _brandWords = {'deepseek': 'DeepSeek', 'openai': 'OpenAI', 'gpt': 'GPT'};
+const _brandWords = {
+  'deepseek': 'DeepSeek',
+  'openai': 'OpenAI',
+  'gpt': 'GPT',
+  'mimo': 'MiMo',
+  'vl': 'VL',
+};
 
-/// "deepseek/deepseek-v4.1-flash" reads as "DeepSeek V4.1 Flash".
-String cloudModelLabel(String modelId) {
-  if (modelId == 'colony-free') return 'Free (default)';
-  final name = modelId.split('/').last;
+/// A cloud model value that names one of OpenCode's free models.
+const _openCodePrefix = 'opencode/';
+
+/// "deepseek-v4.1-flash" reads as "DeepSeek V4.1 Flash".
+String _prettyModelName(String name) {
   return name
       .split(RegExp(r'[-_]'))
       .where((word) => word.isNotEmpty)
@@ -70,15 +77,36 @@ String cloudModelLabel(String modelId) {
         final brand = _brandWords[lower];
         if (brand != null) return brand;
         if (RegExp(r'^v\d').hasMatch(lower)) return 'V${word.substring(1)}';
+        if (RegExp(r'^\d+b$').hasMatch(lower)) return word.toUpperCase();
         return '${word[0].toUpperCase()}${word.substring(1)}';
       })
       .join(' ');
 }
 
-/// What the cloud runs an agent with, e.g. "Colony credits · DeepSeek V4.1 Flash".
+/// "opencode/big-pickle" is "Big Pickle"; the trailing "free" is dropped.
+String _openCodeModelName(String modelId) => _prettyModelName(
+  modelId.substring(_openCodePrefix.length).replaceFirst(RegExp(r'-free$'), ''),
+);
+
+/// "deepseek/deepseek-v4.1-flash" reads as "DeepSeek V4.1 Flash";
+/// `colony-free` as "Free (OpenCode first)"; "opencode/big-pickle" as
+/// "OpenCode · Big Pickle".
+String cloudModelLabel(String modelId) {
+  if (modelId == 'colony-free') return 'Free (OpenCode first)';
+  if (modelId.startsWith(_openCodePrefix)) {
+    return 'OpenCode · ${_openCodeModelName(modelId)}';
+  }
+  return _prettyModelName(modelId.split('/').last);
+}
+
+/// What the cloud runs an agent with, e.g. "Colony credits · DeepSeek V4.1
+/// Flash", or "Free AI · OpenCode · Big Pickle" for a named OpenCode model.
 String? cloudSetupLabel(String? modelId) {
   if (modelId == null) return null;
   if (modelId == 'colony-free') return 'Free AI';
+  if (modelId.startsWith(_openCodePrefix)) {
+    return 'Free AI · OpenCode · ${_openCodeModelName(modelId)}';
+  }
   return 'Colony credits · ${cloudModelLabel(modelId)}';
 }
 
