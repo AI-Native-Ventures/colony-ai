@@ -509,6 +509,70 @@
   text-align: center;
 }
 
+/* A chat that can be removed: the row, and beside it (never inside it) the control that
+   removes it. The control waits out of sight until the row is pointed at or reached by
+   keyboard; where there is no pointer to hover with, it is always there. */
+.map-shell-chat-item {
+  position: relative;
+}
+
+.map-shell-chat-row + .map-shell-chat-item,
+.map-shell-chat-item + .map-shell-chat-item,
+.map-shell-chat-item + .map-shell-chat-row {
+  margin-top: 2px;
+}
+
+.map-shell-chat-remove {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: hsl(var(--colony-surface));
+  color: hsl(var(--colony-muted-fg));
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease;
+}
+
+.map-shell-chat-item:hover .map-shell-chat-remove,
+.map-shell-chat-item:focus-within .map-shell-chat-remove {
+  opacity: 1;
+}
+
+.map-shell-chat-remove:hover,
+.map-shell-chat-remove:focus-visible {
+  background: hsl(var(--colony-hover));
+  color: hsl(var(--colony-fg));
+}
+
+/* The unread count gives way to the control instead of sitting under it. */
+.map-shell-chat-item:hover .map-shell-count,
+.map-shell-chat-item:focus-within .map-shell-count {
+  visibility: hidden;
+}
+
+@media (hover: none) {
+  .map-shell-chat-item .map-shell-chat-row {
+    padding-right: 52px;
+  }
+
+  .map-shell-chat-remove {
+    opacity: 1;
+  }
+
+  .map-shell-chat-item:hover .map-shell-count,
+  .map-shell-chat-item:focus-within .map-shell-count {
+    visibility: visible;
+  }
+}
+
 .map-shell-empty {
   padding: 4px 8px 8px;
   color: hsl(var(--colony-muted));
@@ -594,6 +658,23 @@
 .map-shell-mobile-chats .map-shell-chats-list {
   max-height: 42dvh;
   padding-bottom: 4px;
+}
+
+/* In the phone sheet every control is a full finger wide and tall, and always shown. */
+.map-shell-mobile-chats .map-shell-chat-item .map-shell-chat-row {
+  padding-right: 56px;
+}
+
+.map-shell-mobile-chats .map-shell-chat-remove {
+  right: 0;
+  width: 44px;
+  height: 44px;
+  opacity: 1;
+}
+
+.map-shell-mobile-chats .map-shell-chat-item:hover .map-shell-count,
+.map-shell-mobile-chats .map-shell-chat-item:focus-within .map-shell-count {
+  visibility: visible;
 }
 
 .map-shell-mobile-account {

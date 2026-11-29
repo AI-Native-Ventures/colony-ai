@@ -80,6 +80,8 @@ type MapShellProps = {
   onOpenSettings: (section?: SettingsSection) => void;
   onOpenUser?: (user: UserSearchResult) => void | Promise<void>;
   onOpenWhatsAppContact: (channelId: string, waId: string) => void;
+  /** Take a direct chat out of the person's chats; resolves `false` when it failed. */
+  onRemoveChat?: (channelId: string) => Promise<boolean>;
   onOpenWorkspaceSettings: () => void;
   onPower: () => void;
   onSendFeedback?: () => void;
@@ -365,6 +367,7 @@ export function MapShell({
   onOpenSettings,
   onOpenUser,
   onOpenWhatsAppContact,
+  onRemoveChat,
   onOpenWorkspaceSettings,
   onPower,
   onSendFeedback,
@@ -487,6 +490,7 @@ export function MapShell({
     unreadChannelCounts,
     onOpenChannel,
     onOpenWhatsAppContact,
+    onRemoveChat,
   };
 
   return (
