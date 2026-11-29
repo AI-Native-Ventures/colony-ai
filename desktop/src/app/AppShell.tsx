@@ -625,19 +625,21 @@ export function AppShell() {
     [handleCreateChannel, getCreateSuccess],
   );
 
+  /** Resolves whether the chat was taken out, so a caller can say when it was not. */
   const handleHideDm = React.useCallback(
-    async (channelId: string) => {
+    async (channelId: string): Promise<boolean> => {
       try {
         await hideDmMutation.mutateAsync(channelId);
       } catch {
-        return;
+        return false;
       }
 
       if (selectedChannelId === channelId) {
         void goHome();
       }
+      return true;
     },
-    [goHome, hideDmMutation, selectedChannelId],
+    [goHome, hideDmMutation.mutateAsync, selectedChannelId],
   );
   const handleOpenSettings = React.useCallback(
     (section: SettingsSection = DEFAULT_SETTINGS_SECTION) => {
@@ -714,6 +716,7 @@ export function AppShell() {
       onOpenUser={handleOpenUser}
       onOpenWhatsAppContact={handleOpenWhatsAppContact}
       onOpenWorkspaceSettings={openWorkspaceSettings}
+      onRemoveChat={handleHideDm}
       onPower={() => void goPower()}
       onSendFeedback={() => setIsSendFeedbackOpen(true)}
       onSetPresenceStatus={(status) => presenceSession.setStatus(status)}

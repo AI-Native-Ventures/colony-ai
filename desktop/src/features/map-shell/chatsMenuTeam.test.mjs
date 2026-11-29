@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildChatsTeamRows } from "./chatsMenuTeam.ts";
+import { buildChatsTeamRows, splitChatsTeamRows } from "./chatsMenuTeam.ts";
 
 const key = (letter) => letter.repeat(64);
 const ME = key("a");
@@ -237,4 +237,35 @@ test("a chat with an older copy of a teammate keeps its history and says what it
     "member:Head of Sales",
     "chat:Head of Sales (earlier chat):dm-old-sales",
   ]);
+});
+
+test("a chat with someone who is no longer on the team is not listed as the team", () => {
+  // GUARD: `splitChatsTeamRows`. The menu used to list these chats under "Your team", so a
+  // person who had been removed still looked like a teammate, and there was no way to take
+  // the chat out.
+  const LEFT = key("9");
+  const rows = buildChatsTeamRows({
+    chats: [chat("dm-sales", ME, SALES), chat("dm-left", ME, LEFT)],
+    chatLabels: { "dm-sales": "Head of Sales", "dm-left": "Thandi" },
+    members: [employee(SALES, "Head of Sales")],
+    slots: [{ functionId: "sales", state: "filled", leadPubkey: SALES }],
+    names: {},
+    currentPubkey: ME,
+  });
+  const { team, others } = splitChatsTeamRows(rows);
+  assert.deepEqual(summary(team), ["chat:Head of Sales:dm-sales"]);
+  assert.deepEqual(summary(others), ["chat:Thandi:dm-left"]);
+  // A teammate with no chat yet is the team too, never an "other chat".
+  const noChat = splitChatsTeamRows(
+    buildChatsTeamRows({
+      chats: [],
+      chatLabels: {},
+      members: [employee(SALES, "Head of Sales")],
+      slots: [{ functionId: "sales", state: "filled", leadPubkey: SALES }],
+      names: {},
+      currentPubkey: ME,
+    }),
+  );
+  assert.deepEqual(summary(noChat.team), ["member:Head of Sales"]);
+  assert.deepEqual(noChat.others, []);
 });

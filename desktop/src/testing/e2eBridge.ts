@@ -2301,6 +2301,8 @@ declare global {
     __BUZZ_E2E_UNSUPPORTED_PROJECT_ANNOUNCEMENTS__?: boolean;
     /** Project event kinds accepted once but reported as failed to test lost acknowledgements. */
     __BUZZ_E2E_FAIL_PROJECT_EVENT_ACK_KINDS__?: number[];
+    /** Makes the next request to hide a direct chat fail, once. */
+    __BUZZ_E2E_FAIL_HIDE_DM_ONCE__?: boolean;
     /** Reject business commands once to exercise conflict and permission UI. */
     __BUZZ_E2E_REJECT_BUSINESS_RECORD_EVENTS__?: Array<{
       kind: number;
@@ -16883,6 +16885,10 @@ async function handleHideDm(
   args: { channelId: string },
   config: E2eConfig | undefined,
 ) {
+  if (window.__BUZZ_E2E_FAIL_HIDE_DM_ONCE__) {
+    window.__BUZZ_E2E_FAIL_HIDE_DM_ONCE__ = false;
+    throw new Error("The relay did not hide the chat.");
+  }
   const identity = getIdentity(config);
   if (!identity) {
     const index = mockChannels.findIndex(

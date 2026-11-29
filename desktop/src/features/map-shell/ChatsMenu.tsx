@@ -20,7 +20,7 @@ import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
 import { useWhatsAppContactsQuery } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
 import type { WhatsAppContact } from "@/features/whatsapp-outreach/whatsappOutreachModels";
 import type { Channel, Profile } from "@/shared/api/types";
-import { buildChatsTeamRows } from "./chatsMenuTeam";
+import { buildChatsTeamRows, splitChatsTeamRows } from "./chatsMenuTeam";
 import {
   DEFAULT_POPOVER_HOVER_OPEN_DELAY_MS,
   Popover,
@@ -41,6 +41,11 @@ export type ChatsMenuProps = {
   unreadChannelCounts: ReadonlyMap<string, number>;
   onOpenChannel: (channelId: string) => void;
   onOpenWhatsAppContact: (channelId: string, waId: string) => void;
+  /**
+   * Take a direct chat out of the person's chats. Resolves `false` when it could not be done.
+   * The chat's history is kept; it comes back when the other person writes again.
+   */
+  onRemoveChat?: (channelId: string) => Promise<boolean>;
 };
 
 function ChatBubbleIcon() {
@@ -85,12 +90,31 @@ function displayCustomerName(contact: WhatsAppContact): string {
   return businessName ? `${name}, ${businessName}` : name;
 }
 
+function RemoveIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      fill="none"
+      height="14"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeWidth="1.8"
+      viewBox="0 0 16 16"
+      width="14"
+    >
+      <path d="M4 4l8 8M12 4l-8 8" />
+    </svg>
+  );
+}
+
 function ChatRow({
   channelRow = false,
   icon,
   isUnread = false,
   label,
   onClick,
+  onRemove,
+  removeTestId,
   testId,
   unread,
 }: {
@@ -99,10 +123,13 @@ function ChatRow({
   isUnread?: boolean;
   label: string;
   onClick: () => void;
+  /** Shows a second control beside the row that takes the chat out of the list. */
+  onRemove?: () => void;
+  removeTestId?: string;
   testId?: string;
   unread?: number;
 }) {
-  return (
+  const row = (
     <button
       aria-label={unread ? `${label}, ${unread} unread` : label}
       className="map-shell-chat-row"
@@ -121,6 +148,25 @@ function ChatRow({
         </span>
       ) : null}
     </button>
+  );
+  if (!onRemove) return row;
+  // Two controls side by side, never one inside the other: the row opens the chat, the
+  // second one removes it. Both are reached by Tab.
+  return (
+    <div className="map-shell-chat-item">
+      {row}
+      <button
+        aria-label={`Remove chat with ${label}`}
+        className="map-shell-chat-remove"
+        data-map-shell-chat-remove="true"
+        data-testid={removeTestId}
+        onClick={onRemove}
+        title="Remove from your chats"
+        type="button"
+      >
+        <RemoveIcon />
+      </button>
+    </div>
   );
 }
 
@@ -311,6 +357,7 @@ export function ChatsMenuContent({
   unreadChannelCounts,
   onOpenChannel,
   onOpenWhatsAppContact,
+  onRemoveChat,
 }: ChatsMenuProps) {
   const { activeCommunity } = useCommunities();
   const directMessages = React.useMemo(
@@ -390,10 +437,74 @@ export function ChatsMenuContent({
       sortedDms,
     ],
   );
+  const { team: teamOnlyRows, others: otherChatRows } = React.useMemo(
+    () => splitChatsTeamRows(teamRows),
+    [teamRows],
+  );
   const dmById = React.useMemo(
     () => new Map(directMessages.map((channel) => [channel.id, channel])),
     [directMessages],
   );
+  const listRef = React.useRef<HTMLDivElement>(null);
+  const [removingId, setRemovingId] = React.useState<string | null>(null);
+  const [removeError, setRemoveError] = React.useState("");
+  /** The chat being removed by keyboard or a focused click, and where its control sat. */
+  const focusAfterRemoval = React.useRef<{
+    channelId: string;
+    at: number;
+  } | null>(null);
+  const removeControls = React.useCallback(
+    () => [
+      ...(listRef.current?.querySelectorAll<HTMLElement>(
+        "[data-map-shell-chat-remove]",
+      ) ?? []),
+    ],
+    [],
+  );
+  const removeChat = React.useCallback(
+    async (channelId: string, label: string) => {
+      if (!onRemoveChat || removingId) return;
+      setRemovingId(channelId);
+      setRemoveError("");
+      const at = removeControls().indexOf(
+        document.activeElement as HTMLElement,
+      );
+      focusAfterRemoval.current = at < 0 ? null : { channelId, at };
+      let removed = false;
+      try {
+        removed = await onRemoveChat(channelId);
+      } catch {
+        removed = false;
+      }
+      setRemovingId(null);
+      if (!removed) {
+        // The chat stays, so there is no focus to hand on.
+        if (focusAfterRemoval.current?.channelId === channelId) {
+          focusAfterRemoval.current = null;
+        }
+        setRemoveError(
+          `The chat with ${label} could not be removed. Try again.`,
+        );
+      }
+    },
+    [onRemoveChat, removeControls, removingId],
+  );
+  // The control that was pressed goes away with its row, and the row goes when the list of
+  // chats is next read, not when the request returns. Hand the keyboard to the neighbour at
+  // that moment; without it the keyboard falls out of the menu. Focus the person has moved
+  // somewhere else in the meantime is left alone.
+  React.useEffect(() => {
+    const pending = focusAfterRemoval.current;
+    if (!pending) return;
+    if (otherChatRows.some((row) => row.channelId === pending.channelId)) {
+      return;
+    }
+    focusAfterRemoval.current = null;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const left = removeControls();
+    (left[Math.min(pending.at, left.length - 1)] ?? listRef.current)?.focus();
+  }, [otherChatRows, removeControls]);
   const openDm = useOpenDmMutation();
   const [openingPubkey, setOpeningPubkey] = React.useState<string | null>(null);
   const [openError, setOpenError] = React.useState("");
@@ -476,12 +587,12 @@ export function ChatsMenuContent({
   );
 
   return (
-    <div className="map-shell-chats-list">
+    <div className="map-shell-chats-list" ref={listRef} tabIndex={-1}>
       <section aria-labelledby="map-shell-team-heading">
         <GroupHeading>
           <span id="map-shell-team-heading">Your team</span>
         </GroupHeading>
-        {teamRows.map((row) => {
+        {teamOnlyRows.map((row) => {
           if (row.kind === "member") {
             return (
               <ChatRow
@@ -536,6 +647,54 @@ export function ChatsMenuContent({
       </section>
       <hr className="map-shell-chats-divider" />
       {customers}
+      {otherChatRows.length > 0 ? (
+        <>
+          <hr className="map-shell-chats-divider" />
+          <section aria-labelledby="map-shell-other-chats-heading">
+            <GroupHeading>
+              <span id="map-shell-other-chats-heading">Other chats</span>
+            </GroupHeading>
+            {otherChatRows.map((row) => {
+              const channel = dmById.get(row.channelId);
+              if (!channel) return null;
+              const unreadCount = unreadCountFor(
+                channel,
+                unreadChannelIds,
+                unreadChannelCounts,
+              );
+              return (
+                <ChatRow
+                  icon={
+                    <DirectMessageIcon
+                      channel={channel}
+                      currentPubkey={currentPubkey}
+                      participants={dmParticipantsByChannelId[channel.id]}
+                      profile={profile}
+                    />
+                  }
+                  isUnread={unreadCount > 0}
+                  key={channel.id}
+                  label={row.label}
+                  onClick={() => onOpenChannel(channel.id)}
+                  onRemove={
+                    onRemoveChat
+                      ? () => void removeChat(channel.id, row.label)
+                      : undefined
+                  }
+                  removeTestId={`map-shell-remove-chat-${channel.id}`}
+                  testId={`map-shell-dm-${channel.id}`}
+                  unread={unreadCount}
+                />
+              );
+            })}
+            {removeError ? (
+              <p className="map-shell-empty" role="alert">
+                {removeError}
+              </p>
+            ) : null}
+          </section>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -841,6 +1000,7 @@ export function ChatsMenu({
   unreadChannelCounts,
   onOpenChannel,
   onOpenWhatsAppContact,
+  onRemoveChat,
 }: ChatsMenuProps) {
   const [open, setOpen] = React.useState(false);
   const hasUnread = channels.some(
@@ -858,6 +1018,7 @@ export function ChatsMenu({
     unreadChannelCounts,
     onOpenChannel,
     onOpenWhatsAppContact,
+    onRemoveChat,
   };
 
   return (
