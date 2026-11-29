@@ -66,14 +66,6 @@ pub(super) async fn handle(
             "placement command d tag must be the agent's pubkey",
         ));
     }
-    // "Use this Mac" was removed. Old desktops still send the command, so it is
-    // parsed and refused with a plain message; only turning it off is accepted.
-    if action.op == PlacementOp::SetMacHands && action.mac_hands.is_some() {
-        return Err(IngestError::Rejected(
-            crate::cloud_agents::mac_hands::REMOVED_MESSAGE.to_owned(),
-        ));
-    }
-
     let community = tenant.community();
     let signer_hex = auth.pubkey().to_hex();
     let signer_key = auth.pubkey().to_bytes();
