@@ -1427,7 +1427,8 @@ mod postgres_tests {
         .expect("lend a Mac");
         drop(conn);
 
-        // The machine boots and learns which Mac it may borrow.
+        // The machine boots and is told nothing about a Mac, even with a lending
+        // row left from before the feature was removed.
         let token = boot::issue(&fixture.state, fixture.community, &agent_key, 1)
             .await
             .expect("issue boot token");
@@ -1443,8 +1444,8 @@ mod postgres_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["env"]["COLONY_MAC_HANDS_DEVICE"], "dev-1");
-        assert_eq!(body["env"]["COLONY_MAC_HANDS_NAME"], "Basheer's MacBook");
+        assert!(body["env"].get("COLONY_MAC_HANDS_DEVICE").is_none());
+        assert!(body["env"].get("COLONY_MAC_HANDS_NAME").is_none());
         let home_token = body["env"]["COLONY_CLOUD_HOME_TOKEN"]
             .as_str()
             .expect("home token")
