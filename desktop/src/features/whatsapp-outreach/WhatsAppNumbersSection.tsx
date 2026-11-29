@@ -66,7 +66,7 @@ function NumberRow({
   ownerPaused: boolean;
 }) {
   const state = whatsappNumberState(number, ownerPaused);
-  const chip = whatsappNumberChip(state);
+  const chip = whatsappNumberChip(state, number.templatesApproved);
   const pausedByOwner = number.pauseReason === "owner";
   const label = numberLabel(number);
   const showToday = state.sending || number.newChatsSentToday > 0;

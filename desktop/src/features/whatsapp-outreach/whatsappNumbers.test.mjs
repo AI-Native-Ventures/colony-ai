@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  parseWhatsAppAccountIds,
   parseWhatsAppAddResults,
   parseWhatsAppAvailableAccounts,
   parseWhatsAppNumbers,
@@ -12,6 +13,7 @@ import {
   whatsappNumberState,
   whatsappPausedPillLabel,
   whatsappSendsFromLabel,
+  whatsappTemplatesResultLine,
 } from "./whatsappNumbers.ts";
 import {
   parseWhatsAppContact,
@@ -378,4 +380,83 @@ test("an account Colony's key cannot see is explained in plain words", () => {
     "Meta is down.",
   );
   assert.equal(/[–—]/u.test(text), false);
+});
+
+test("a payment pause reads Add a card in Meta, and a sending number with no templates says so", () => {
+  const [paused, bare, fine, unknown] = parseWhatsAppNumbers(
+    [
+      number({
+        connectionId: "a",
+        sending: false,
+        pauseReason: "payment",
+        templatesApproved: 0,
+      }),
+      number({ connectionId: "b", templatesApproved: 0 }),
+      number({ connectionId: "c", templatesApproved: 12 }),
+      number({ connectionId: "d" }),
+    ],
+    singletons,
+  ).numbers;
+  const chip = (entry) =>
+    whatsappNumberChip(
+      whatsappNumberState(entry, false),
+      entry.templatesApproved,
+    );
+  assert.deepEqual(chip(paused), { label: "Add a card in Meta", tone: "red" });
+  assert.deepEqual(chip(bare), { label: "No templates yet", tone: "yellow" });
+  assert.equal(chip(fine).label, "Sending");
+  // An older relay does not say how many templates, so nothing is claimed.
+  assert.equal(unknown.templatesApproved, null);
+  assert.equal(chip(unknown).label, "Sending");
+  assert.equal(
+    parseWhatsAppNumbers(undefined, singletons).numbers[0].templatesApproved,
+    null,
+  );
+});
+
+test("a number that is paused is not also told it has no templates", () => {
+  const [entry] = parseWhatsAppNumbers(
+    [number({ sending: false, pauseReason: "owner", templatesApproved: 0 })],
+    singletons,
+  ).numbers;
+  assert.equal(
+    whatsappNumberChip(
+      whatsappNumberState(entry, false),
+      entry.templatesApproved,
+    ).label,
+    "Paused by you",
+  );
+});
+
+test("account ids split on spaces, commas, semicolons and new lines, once each", () => {
+  assert.deepEqual(parseWhatsAppAccountIds("111, 222\n333 444;555\n\n111"), {
+    ids: ["111", "222", "333", "444", "555"],
+    invalid: [],
+  });
+  assert.deepEqual(parseWhatsAppAccountIds("12 ab 3x"), {
+    ids: ["12"],
+    invalid: ["ab", "3x"],
+  });
+  assert.deepEqual(parseWhatsAppAccountIds("  \n "), { ids: [], invalid: [] });
+});
+
+test("each add result reads as one line about its templates", () => {
+  const line = (templatesCopied, templatesFailed) =>
+    whatsappTemplatesResultLine({ templatesCopied, templatesFailed });
+  assert.equal(line(6, 0), "6 templates copied");
+  assert.equal(line(1, 0), "1 template copied");
+  assert.equal(line(10, 2), "10 templates copied, 2 could not be copied");
+  assert.equal(line(0, 3), "3 templates could not be copied");
+  assert.equal(line(0, 0), "Connected");
+  assert.equal(line(null, null), "Connected");
+  const [result] = parseWhatsAppAddResults({
+    results: [
+      { phoneNumberId: "p", ok: true, templatesCopied: 6, templatesFailed: 0 },
+    ],
+  });
+  assert.deepEqual([result.templatesCopied, result.templatesFailed], [6, 0]);
+  const [old] = parseWhatsAppAddResults({
+    results: [{ phoneNumberId: "p", ok: true }],
+  });
+  assert.deepEqual([old.templatesCopied, old.templatesFailed], [null, null]);
 });

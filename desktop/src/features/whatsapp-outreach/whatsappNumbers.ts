@@ -6,7 +6,12 @@
 import type { WhatsAppQuality } from "./whatsappOutreachModels";
 
 /** Why one number is not sending. `null` on a number that is. */
-export type WhatsAppNumberPauseReason = "owner" | "quality" | "meta" | "token";
+export type WhatsAppNumberPauseReason =
+  | "owner"
+  | "quality"
+  | "meta"
+  | "token"
+  | "payment";
 
 export type WhatsAppNumber = Readonly<{
   connectionId: string;
@@ -19,6 +24,8 @@ export type WhatsAppNumber = Readonly<{
   pauseReason: WhatsAppNumberPauseReason | null;
   pauseDetail: string | null;
   newChatsSentToday: number;
+  /** Approved templates in this number's account. `null` from a relay that does not say. */
+  templatesApproved: number | null;
 }>;
 
 /** The status singletons a one-number company is read from. */
@@ -71,7 +78,8 @@ function parsePauseReason(value: unknown): WhatsAppNumberPauseReason | null {
   return value === "owner" ||
     value === "quality" ||
     value === "meta" ||
-    value === "token"
+    value === "token" ||
+    value === "payment"
     ? value
     : null;
 }
@@ -100,7 +108,14 @@ function parseNumber(value: unknown): WhatsAppNumber {
     pauseReason: parsePauseReason(entry.pauseReason),
     pauseDetail: nullableText(entry.pauseDetail, "number's pause detail"),
     newChatsSentToday: Math.max(0, Math.floor(sent)),
+    templatesApproved: optionalCount(entry.templatesApproved),
   };
+}
+
+function optionalCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.floor(value))
+    : null;
 }
 
 /** The one number a relay without `numbers` has, read from the status singletons. */
@@ -127,6 +142,7 @@ export function synthesiseWhatsAppNumber(
       pauseReason,
       pauseDetail: status.pauseReason,
       newChatsSentToday: status.newChatsSentToday,
+      templatesApproved: null,
     },
   ];
 }
@@ -170,11 +186,20 @@ export type WhatsAppNumberChip = Readonly<{
   tone: "green" | "yellow" | "red" | "muted";
 }>;
 
-/** The chip on a number's row: Sending, Paused by Meta, Paused by you or Quality low. */
+/**
+ * The chip on a number's row: Sending, Paused by Meta, Paused by you, Quality low, Add a card in
+ * Meta or Key expired. A number that sends but has no approved template in its account says so,
+ * since its first messages cannot go out yet.
+ */
 export function whatsappNumberChip(
   state: WhatsAppNumberState,
+  templatesApproved: number | null = null,
 ): WhatsAppNumberChip {
-  if (state.sending) return { label: "Sending", tone: "green" };
+  if (state.sending) {
+    return templatesApproved === 0
+      ? { label: "No templates yet", tone: "yellow" }
+      : { label: "Sending", tone: "green" };
+  }
   switch (state.reason) {
     case "owner":
       return { label: "Paused by you", tone: "yellow" };
@@ -182,6 +207,8 @@ export function whatsappNumberChip(
       return { label: "Quality low", tone: "red" };
     case "token":
       return { label: "Key expired", tone: "red" };
+    case "payment":
+      return { label: "Add a card in Meta", tone: "red" };
     case "meta":
       return { label: "Paused by Meta", tone: "red" };
     default:
@@ -301,6 +328,9 @@ export type WhatsAppAddResult = Readonly<{
   connectionId: string | null;
   code: string | null;
   message: string | null;
+  /** Templates copied from the first number's account. `null` when the relay does not say. */
+  templatesCopied: number | null;
+  templatesFailed: number | null;
 }>;
 
 export function parseWhatsAppAddResults(
@@ -321,8 +351,43 @@ export function parseWhatsAppAddResults(
       connectionId: nullableText(entry.connectionId, "connection id"),
       code: nullableText(entry.code, "error code"),
       message: nullableText(entry.message, "error message"),
+      templatesCopied: optionalCount(entry.templatesCopied),
+      templatesFailed: optionalCount(entry.templatesFailed),
     };
   });
+}
+
+/** The one line shown under a connected number: how its templates fared. */
+export function whatsappTemplatesResultLine(
+  result: Pick<WhatsAppAddResult, "templatesCopied" | "templatesFailed">,
+): string {
+  const copied = result.templatesCopied ?? 0;
+  const failed = result.templatesFailed ?? 0;
+  const plural = (count: number) =>
+    `${count} ${count === 1 ? "template" : "templates"}`;
+  if (copied > 0 && failed > 0) {
+    return `${plural(copied)} copied, ${failed} could not be copied`;
+  }
+  if (copied > 0) return `${plural(copied)} copied`;
+  if (failed > 0) {
+    return `${failed} ${failed === 1 ? "template" : "templates"} could not be copied`;
+  }
+  return "Connected";
+}
+
+/** Account ids typed or pasted in one box: split on spaces, commas, semicolons and new lines. */
+export function parseWhatsAppAccountIds(input: string): {
+  ids: readonly string[];
+  invalid: readonly string[];
+} {
+  const parts = input.split(/[\s,;]+/u).filter(Boolean);
+  const ids: string[] = [];
+  const invalid: string[] = [];
+  for (const part of parts) {
+    if (!/^\d+$/u.test(part)) invalid.push(part);
+    else if (!ids.includes(part)) ids.push(part);
+  }
+  return { ids, invalid };
 }
 
 /** The relay's code for "Colony's Meta key cannot see that WhatsApp account". */

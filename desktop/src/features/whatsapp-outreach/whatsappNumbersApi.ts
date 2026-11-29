@@ -13,18 +13,20 @@ const REMOVE_PATH = "/api/whatsapp/numbers/remove";
 type Dependencies = Parameters<typeof postWhatsAppJson>[3];
 
 /**
- * Lists the numbers Meta shows for the WhatsApp accounts Colony already uses, or for one
- * account by id. An access key is only sent when the person typed one for that account; the
- * relay never echoes it back.
+ * Lists the numbers Meta shows for the WhatsApp accounts Colony already uses, or for the
+ * accounts given by id (one call can list several). An access key is only sent when the
+ * person typed one for those accounts; the relay never echoes it back.
  */
 export async function loadAvailableWhatsAppNumbers(
   relayUrl: string,
-  input: { wabaId?: string; accessToken?: string } = {},
+  input: { wabaIds?: readonly string[]; accessToken?: string } = {},
   dependencies?: Dependencies,
 ): Promise<readonly WhatsAppAvailableAccount[]> {
   const body: Record<string, unknown> = {};
-  if (input.wabaId) body.wabaId = input.wabaId;
-  if (input.wabaId && input.accessToken) body.accessToken = input.accessToken;
+  if (input.wabaIds?.length) {
+    body.wabaIds = input.wabaIds;
+    if (input.accessToken) body.accessToken = input.accessToken;
+  }
   return parseWhatsAppAvailableAccounts(
     await postWhatsAppJson(relayUrl, AVAILABLE_PATH, body, dependencies),
   );

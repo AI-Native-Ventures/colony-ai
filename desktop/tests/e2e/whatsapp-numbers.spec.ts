@@ -6,6 +6,10 @@ import {
   NUMBERS_HIDDEN_WABA,
   NUMBERS_HORIZON_WABA,
   NUMBERS_OTHER_WABA,
+  NUMBERS_WABA_BASHEER,
+  NUMBERS_WABA_HORIZON_LAB,
+  NUMBERS_WABA_SIGNAL_AND_STORY,
+  NUMBERS_WABA_SIGNAL_STORY,
   NUMBER_HORIZON,
   NUMBER_SIGNAL_1,
   NUMBER_SIGNAL_3,
@@ -258,6 +262,11 @@ test.describe("several WhatsApp numbers", () => {
     await expect(boxes.nth(3)).not.toBeChecked();
     await dialog.getByRole("button", { name: "Connect 3 numbers" }).click();
 
+    // One line per number says how its templates fared.
+    await expect(
+      dialog.getByTestId("whatsapp-add-result-100000000000001"),
+    ).toHaveText("12 templates copied");
+    await dialog.getByTestId("whatsapp-add-done").click();
     await expect(dialog).toHaveCount(0);
     expect(await mockCalls(page)).toMatchObject({
       add: [
@@ -303,7 +312,7 @@ test.describe("several WhatsApp numbers", () => {
     await expect(other).toHaveAttribute("aria-expanded", "false");
     await other.click();
     await expect(other).toHaveAttribute("aria-expanded", "true");
-    const accountId = dialog.getByLabel("WhatsApp account ID");
+    const accountId = dialog.getByLabel("WhatsApp account IDs");
     const accessKey = dialog.getByLabel("Access key (optional)");
     await expect(accessKey).toHaveAttribute("type", "password");
 
@@ -336,6 +345,7 @@ test.describe("several WhatsApp numbers", () => {
     await expect(notReady.getByRole("checkbox")).not.toBeChecked();
     await dialog.getByRole("button", { name: "Connect 4 numbers" }).click();
 
+    await dialog.getByTestId("whatsapp-add-done").click();
     await expect(dialog).toHaveCount(0);
     const add = (await mockCalls(page))?.add ?? [];
     expect(add).toHaveLength(1);
@@ -395,8 +405,212 @@ test.describe("several WhatsApp numbers", () => {
     await dialog
       .getByRole("button", { name: "Connect 1 number", exact: true })
       .click();
+    await dialog.getByTestId("whatsapp-add-done").click();
     await expect(dialog).toHaveCount(0);
     expect(await rowIds(page)).toHaveLength(5);
+  });
+
+  test("the real layout: each new number is in its own account and is found by pasting the four ids", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, { start: "one" });
+    await settings.getByTestId("whatsapp-add-numbers").click();
+    const dialog = page.getByTestId("whatsapp-add-numbers-dialog");
+
+    // Without an id Meta lists only the account Colony already uses.
+    await expect(dialog.getByRole("checkbox")).toHaveCount(1);
+    await expect(dialog.getByText("In Colony")).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Connect 0 numbers" }),
+    ).toBeDisabled();
+    await expect(dialog.getByTestId("whatsapp-add-nothing-more")).toContainText(
+      "Another Meta account",
+    );
+
+    await dialog.getByRole("button", { name: "Another Meta account" }).click();
+    const ids = [
+      NUMBERS_WABA_SIGNAL_STORY,
+      NUMBERS_WABA_SIGNAL_AND_STORY,
+      NUMBERS_WABA_HORIZON_LAB,
+      NUMBERS_WABA_BASHEER,
+    ];
+    // Spaces, commas and new lines all separate ids, and a repeat is ignored.
+    await dialog
+      .getByLabel("WhatsApp account IDs")
+      .fill(`${ids[0]}, ${ids[1]}\n${ids[2]} ${ids[3]};\n${ids[0]}`);
+    await dialog.getByRole("button", { name: "Look up" }).click();
+
+    const calls = await mockCalls(page);
+    expect(calls?.available).toEqual([{}, { wabaIds: ids }]);
+    await expect(dialog.getByTestId("whatsapp-add-lookup-error")).toHaveCount(
+      0,
+    );
+    await expect(dialog.getByLabel("WhatsApp account IDs")).toHaveValue("");
+    await expect(dialog.getByRole("checkbox")).toHaveCount(5);
+    for (const name of [
+      "Signal Story",
+      "Signal and Story",
+      "Horizon Lab",
+      "Basheer",
+    ]) {
+      await expect(
+        dialog.getByRole("checkbox", { name: new RegExp(`${name}$`, "u") }),
+      ).toBeChecked();
+    }
+
+    await dialog.getByRole("button", { name: "Connect 4 numbers" }).click();
+    // One add per account, each told which account it belongs to.
+    const add = (await mockCalls(page))?.add ?? [];
+    expect(add.map((entry) => entry.wabaId).sort()).toEqual([...ids].sort());
+    for (const entry of add) {
+      expect(entry).not.toHaveProperty("accessToken");
+      expect(entry.phoneNumberIds).toHaveLength(1);
+    }
+    for (const phoneId of [1, 2, 3, 4]) {
+      await expect(
+        dialog.getByTestId(`whatsapp-add-result-10000000000000${phoneId}`),
+      ).toHaveText("12 templates copied");
+    }
+    await dialog.getByTestId("whatsapp-add-done").click();
+    await expect(dialog).toHaveCount(0);
+    expect(await rowIds(page)).toHaveLength(5);
+  });
+
+  test("an account Colony cannot see among several ids is named, and the others still show", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, { start: "one" });
+    await settings.getByTestId("whatsapp-add-numbers").click();
+    const dialog = page.getByTestId("whatsapp-add-numbers-dialog");
+    await dialog.getByRole("button", { name: "Another Meta account" }).click();
+    await dialog
+      .getByLabel("WhatsApp account IDs")
+      .fill(
+        `${NUMBERS_WABA_SIGNAL_STORY} ${NUMBERS_HIDDEN_WABA} ${NUMBERS_WABA_BASHEER}`,
+      );
+    await dialog.getByRole("button", { name: "Look up" }).click();
+
+    const error = dialog.getByTestId("whatsapp-add-lookup-error");
+    await expect(error).toContainText(NUMBERS_HIDDEN_WABA);
+    await expect(error).toContainText("cannot see that WhatsApp account");
+    await expect(error).not.toContainText(NUMBERS_WABA_SIGNAL_STORY);
+    await expect(dialog.getByRole("checkbox")).toHaveCount(3);
+    // Only the id that failed is left in the box to fix.
+    await expect(dialog.getByLabel("WhatsApp account IDs")).toHaveValue(
+      NUMBERS_HIDDEN_WABA,
+    );
+  });
+
+  test("ids that are not numbers are refused before any call", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, { start: "one" });
+    await settings.getByTestId("whatsapp-add-numbers").click();
+    const dialog = page.getByTestId("whatsapp-add-numbers-dialog");
+    await dialog.getByRole("button", { name: "Another Meta account" }).click();
+    await dialog.getByLabel("WhatsApp account IDs").fill("12345 abc");
+    await dialog.getByRole("button", { name: "Look up" }).click();
+    await expect(dialog.getByTestId("whatsapp-add-lookup-error")).toContainText(
+      "numbers only. Check: abc",
+    );
+    expect((await mockCalls(page))?.available).toEqual([{}]);
+  });
+
+  test("a template copy that half failed says so on that number's line", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, { start: "one" });
+    await page.evaluate(() => {
+      const state = window.__BUZZ_E2E_WHATSAPP_NUMBERS__;
+      if (state) state.failTemplateCopy = ["100000000000002"];
+    });
+    await settings.getByTestId("whatsapp-add-numbers").click();
+    const dialog = page.getByTestId("whatsapp-add-numbers-dialog");
+    await dialog.getByRole("button", { name: "Another Meta account" }).click();
+    await dialog
+      .getByLabel("WhatsApp account IDs")
+      .fill(`${NUMBERS_WABA_SIGNAL_STORY} ${NUMBERS_WABA_SIGNAL_AND_STORY}`);
+    await dialog.getByRole("button", { name: "Look up" }).click();
+    await dialog.getByRole("button", { name: "Connect 2 numbers" }).click();
+    await expect(
+      dialog.getByTestId("whatsapp-add-result-100000000000001"),
+    ).toHaveText("12 templates copied");
+    await expect(
+      dialog.getByTestId("whatsapp-add-result-100000000000002"),
+    ).toHaveText("10 templates copied, 2 could not be copied");
+  });
+
+  test("chips say Add a card in Meta and No templates yet, in plain words", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, {
+      start: "five",
+      freshAccounts: true,
+      numberOverrides: {
+        "e2e-conn-signal-1": {
+          sending: true,
+          pauseReason: null,
+          pauseDetail: null,
+          quality: "GREEN",
+          newChatsSentToday: 3,
+          templatesApproved: 0,
+        },
+      },
+    });
+    const chip = (id: string) =>
+      settings.getByTestId(`whatsapp-number-chip-${id}`);
+    await expect(chip(HORIZON)).toHaveText("Paused by Meta");
+    // Sends, but has no approved template to open a chat with.
+    await expect(chip(SIGNAL_1)).toHaveText("No templates yet");
+    for (const id of [SIGNAL_2, SIGNAL_3, "e2e-conn-signal-4"]) {
+      await expect(chip(id)).toHaveText("Add a card in Meta");
+    }
+    // A number waiting for a card can still be paused by the owner.
+    await openNumberMenu(page, SIGNAL_2);
+    await expect(
+      page.getByRole("menuitem", { name: "Pause this number" }),
+    ).toBeVisible();
+  });
+
+  test("the header pill counts numbers waiting for a card as paused and names the reason", async ({
+    page,
+  }) => {
+    await installWhatsAppMockBridge(page, "light", {
+      numbers: {
+        start: "five",
+        freshAccounts: true,
+        numberOverrides: {
+          "e2e-conn-signal-1": {
+            sending: true,
+            pauseReason: null,
+            pauseDetail: null,
+            newChatsSentToday: 3,
+          },
+        },
+      },
+    });
+    await gotoWhatsAppScreen(page, "/channels/e2e-whatsapp-outreach-channel");
+    await page.getByTestId("channel-whatsapp-chats-trigger").click();
+    const pill = page.getByTestId("whatsapp-numbers-pill");
+    await expect(pill).toHaveText("4 numbers paused");
+    await pill.click();
+    const popover = page.getByTestId("whatsapp-numbers-popover");
+    await expect(popover).toContainText("1 of 5 numbers sending");
+    await expect(
+      popover.getByTestId(`whatsapp-numbers-popover-row-${SIGNAL_2}`),
+    ).toContainText("Add a card in Meta");
+  });
+
+  test("the header pill stays quiet when every number is paused, a missing card included", async ({
+    page,
+  }) => {
+    await installWhatsAppMockBridge(page, "light", {
+      numbers: { start: "five", freshAccounts: true },
+    });
+    await gotoWhatsAppScreen(page, "/channels/e2e-whatsapp-outreach-channel");
+    await page.getByTestId("channel-whatsapp-chats-trigger").click();
+    await expect(page.getByTestId("whatsapp-outreach")).toBeVisible();
+    await expect(page.getByTestId("whatsapp-numbers-pill")).toHaveCount(0);
   });
 
   test("an older relay shows its one number plainly, with no way to add or remove", async ({

@@ -233,6 +233,24 @@
   line-height: 1.4;
 }
 
+.c3wa-add-result {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 3.5rem;
+  color: var(--c3wa-ok);
+  font-size: calc(13.5 * var(--colony-px));
+  font-weight: 700;
+}
+
+.c3wa-add-ids {
+  min-height: 4.5rem;
+  resize: vertical;
+}
+
+.c3wa-add-error p {
+  margin: 0;
+}
+
 .c3wa-add-empty {
   padding: 0.75rem 1rem;
   color: var(--c3wa-muted);

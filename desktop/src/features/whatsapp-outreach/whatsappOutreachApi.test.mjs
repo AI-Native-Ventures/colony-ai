@@ -763,10 +763,10 @@ test("number endpoints send the contract bodies and keep the access key off othe
   await loadAvailableWhatsAppNumbers("ws://relay.example", {}, dependencies);
   await loadAvailableWhatsAppNumbers(
     "ws://relay.example",
-    { wabaId: "123", accessToken: "secret-key" },
+    { wabaIds: ["123", "456"], accessToken: "secret-key" },
     dependencies,
   );
-  // An access key without an account id is never sent.
+  // An access key without account ids is never sent.
   await loadAvailableWhatsAppNumbers(
     "ws://relay.example",
     { accessToken: "stray-key" },
@@ -787,7 +787,7 @@ test("number endpoints send the contract bodies and keep the access key off othe
       ["/api/whatsapp/numbers/available", {}],
       [
         "/api/whatsapp/numbers/available",
-        { wabaId: "123", accessToken: "secret-key" },
+        { wabaIds: ["123", "456"], accessToken: "secret-key" },
       ],
       ["/api/whatsapp/numbers/available", {}],
       ["/api/whatsapp/numbers/add", { wabaId: "123", phoneNumberIds: ["p1"] }],

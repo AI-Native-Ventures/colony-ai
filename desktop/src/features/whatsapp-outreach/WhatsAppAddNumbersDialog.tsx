@@ -15,7 +15,10 @@ import {
   loadAvailableWhatsAppNumbers,
 } from "./whatsappNumbersApi";
 import {
+  parseWhatsAppAccountIds,
   whatsappAccountLookupMessage,
+  whatsappTemplatesResultLine,
+  WABA_NOT_VISIBLE_CODE,
   type WhatsAppAvailableAccount,
   type WhatsAppAvailableNumber,
 } from "./whatsappNumbers";
@@ -67,6 +70,7 @@ function NumberChoice({
   connected,
   error,
   onToggle,
+  result,
   row,
 }: {
   checked: boolean;
@@ -74,6 +78,8 @@ function NumberChoice({
   connected: boolean;
   error: string | undefined;
   onToggle: () => void;
+  /** How the number's templates fared when this dialog connected it. */
+  result: string | undefined;
   row: Row;
 }) {
   const { number } = row;
@@ -113,6 +119,15 @@ function NumberChoice({
         <span className="c3wa-add-note" id={noteId}>
           {note}
         </span>
+      ) : null}
+      {result ? (
+        <p
+          className="c3wa-add-result"
+          data-testid={`whatsapp-add-result-${number.phoneNumberId}`}
+          role="status"
+        >
+          {result}
+        </p>
       ) : null}
       {error ? (
         <p
@@ -171,9 +186,12 @@ export function WhatsAppAddNumbersDialog({
   );
   const [showOther, setShowOther] = React.useState(false);
   const [wabaDraft, setWabaDraft] = React.useState("");
+  const [connectedLines, setConnectedLines] = React.useState<
+    ReadonlyMap<string, string>
+  >(new Map());
   const [keyDraft, setKeyDraft] = React.useState("");
   const [lookupBusy, setLookupBusy] = React.useState(false);
-  const [lookupError, setLookupError] = React.useState("");
+  const [lookupErrors, setLookupErrors] = React.useState<readonly string[]>([]);
   const [connecting, setConnecting] = React.useState(false);
   const [formError, setFormError] = React.useState("");
   /** Access keys typed for another account. Held here only until the dialog closes. */
@@ -218,43 +236,94 @@ export function WhatsAppAddNumbersDialog({
 
   async function lookUp(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const wabaId = wabaDraft.trim();
     if (!relayUrl || lookupBusy) return;
-    if (!/^\d+$/u.test(wabaId)) {
-      setLookupError("Enter the WhatsApp account ID, numbers only.");
+    const { ids, invalid } = parseWhatsAppAccountIds(wabaDraft);
+    if (ids.length === 0 || invalid.length > 0) {
+      setLookupErrors([
+        invalid.length > 0
+          ? `Account IDs are numbers only. Check: ${invalid.join(", ")}.`
+          : "Enter a WhatsApp account ID, numbers only.",
+      ]);
       return;
     }
-    const accessToken = keyDraft.trim();
+    const accessToken = keyDraft.trim() || undefined;
     setLookupBusy(true);
-    setLookupError("");
+    setLookupErrors([]);
     try {
-      const found = await loadAvailableWhatsAppNumbers(relayUrl, {
-        wabaId,
-        accessToken: accessToken || undefined,
-      });
-      if (accessToken) accountKeys.current.set(wabaId, accessToken);
-      setExtraAccounts((current) => [
-        ...current.filter(
-          (account) => !found.some((entry) => entry.wabaId === account.wabaId),
-        ),
-        ...found,
-      ]);
-      setWabaDraft("");
-      setKeyDraft("");
-      if (found.every((account) => account.numbers.length === 0)) {
-        setLookupError("That account has no WhatsApp numbers yet.");
+      const found: WhatsAppAvailableAccount[] = [];
+      const errors: string[] = [];
+      try {
+        found.push(
+          ...(await loadAvailableWhatsAppNumbers(relayUrl, {
+            wabaIds: ids,
+            accessToken,
+          })),
+        );
+      } catch (error) {
+        if (isWhatsAppEndpointMissing(error)) {
+          onEndpointMissing();
+          return;
+        }
+        const code = relayErrorDetails(error).code;
+        if (ids.length === 1 || code !== WABA_NOT_VISIBLE_CODE) {
+          errors.push(
+            whatsappAccountLookupMessage(
+              code,
+              error instanceof Error
+                ? error.message
+                : "Could not look that up.",
+            ),
+          );
+        } else {
+          // One account in the list is hidden from Colony's key. Ask one by one so the
+          // others still show and the message names the one that failed.
+          for (const wabaId of ids) {
+            try {
+              found.push(
+                ...(await loadAvailableWhatsAppNumbers(relayUrl, {
+                  wabaIds: [wabaId],
+                  accessToken,
+                })),
+              );
+            } catch (single) {
+              errors.push(
+                `${wabaId}: ${whatsappAccountLookupMessage(
+                  relayErrorDetails(single).code,
+                  single instanceof Error
+                    ? single.message
+                    : "Could not look that up.",
+                )}`,
+              );
+            }
+          }
+        }
       }
-    } catch (error) {
-      if (isWhatsAppEndpointMissing(error)) {
-        onEndpointMissing();
-        return;
+      if (accessToken) {
+        for (const account of found) {
+          accountKeys.current.set(account.wabaId, accessToken);
+        }
       }
-      setLookupError(
-        whatsappAccountLookupMessage(
-          relayErrorDetails(error).code,
-          error instanceof Error ? error.message : "Could not look that up.",
-        ),
-      );
+      if (found.length > 0) {
+        setExtraAccounts((current) => [
+          ...current.filter(
+            (account) =>
+              !found.some((entry) => entry.wabaId === account.wabaId),
+          ),
+          ...found,
+        ]);
+        setKeyDraft("");
+      }
+      if (errors.length === 0) setWabaDraft("");
+      else
+        setWabaDraft(
+          ids
+            .filter((id) => !found.some((entry) => entry.wabaId === id))
+            .join("\n"),
+        );
+      if (errors.length === 0 && found.every((a) => a.numbers.length === 0)) {
+        errors.push("Those accounts have no WhatsApp numbers yet.");
+      }
+      setLookupErrors(errors);
     } finally {
       setLookupBusy(false);
     }
@@ -266,6 +335,7 @@ export function WhatsAppAddNumbersDialog({
     setFormError("");
     const nextErrors = new Map<string, string>();
     const nextConnected = new Set(connectedKeys);
+    const nextLines = new Map(connectedLines);
     let connectedCount = 0;
     try {
       const byAccount = new Map<string, Row[]>();
@@ -285,6 +355,7 @@ export function WhatsAppAddNumbersDialog({
             );
             if (result?.ok) {
               nextConnected.add(rowKey(row));
+              nextLines.set(rowKey(row), whatsappTemplatesResultLine(result));
               connectedCount += 1;
             } else {
               nextErrors.set(
@@ -310,19 +381,19 @@ export function WhatsAppAddNumbersDialog({
     }
     setRowErrors(nextErrors);
     setConnectedKeys(nextConnected);
+    setConnectedLines(nextLines);
     if (connectedCount > 0) {
-      await queryClient.invalidateQueries({
-        queryKey: whatsappOutreachQueryKeys.all,
-      });
-    }
-    if (nextErrors.size === 0) {
+      setShowOther(false);
       onSuccess(
         connectedCount === 1
           ? "1 number connected."
           : `${connectedCount} numbers connected.`,
       );
-      onClose();
-    } else if (connectedCount > 0) {
+      await queryClient.invalidateQueries({
+        queryKey: whatsappOutreachQueryKeys.all,
+      });
+    }
+    if (nextErrors.size > 0 && connectedCount > 0) {
       setFormError(
         `${connectedCount} connected. Fix the rest below, then connect again.`,
       );
@@ -391,6 +462,7 @@ export function WhatsAppAddNumbersDialog({
                       error={rowErrors.get(rowKey(row))}
                       key={rowKey(row)}
                       onToggle={() => toggle(row)}
+                      result={connectedLines.get(rowKey(row))}
                       row={row}
                     />
                   );
@@ -403,6 +475,19 @@ export function WhatsAppAddNumbersDialog({
               </ul>
             </section>
           ))}
+          {!loading &&
+          !listError &&
+          accounts.length > 0 &&
+          !rows.some(pickable) ? (
+            <p
+              className="c3wa-add-status"
+              data-testid="whatsapp-add-nothing-more"
+            >
+              No other numbers in this account. Each new number can sit in its
+              own WhatsApp account: use Another Meta account and paste their
+              account IDs.
+            </p>
+          ) : null}
           {!loading && !listError && accounts.length === 0 ? (
             <p className="c3wa-add-status">
               Meta shows no WhatsApp numbers for this business yet.
@@ -416,16 +501,16 @@ export function WhatsAppAddNumbersDialog({
             >
               <div className="cs-field">
                 <label className="cs-label" htmlFor="wa-add-waba">
-                  WhatsApp account ID
+                  WhatsApp account IDs
                 </label>
-                <input
+                <textarea
                   autoComplete="off"
-                  className="cs-input"
+                  className="cs-input c3wa-add-ids"
                   data-testid="wa-add-waba"
                   id="wa-add-waba"
-                  inputMode="numeric"
                   onChange={(event) => setWabaDraft(event.currentTarget.value)}
-                  placeholder="Numbers only"
+                  placeholder="One or more, numbers only. Separate with spaces, commas or new lines."
+                  rows={4}
                   value={wabaDraft}
                 />
               </div>
@@ -452,14 +537,16 @@ export function WhatsAppAddNumbersDialog({
               >
                 {lookupBusy ? "Looking…" : "Look up"}
               </Button>
-              {lookupError ? (
-                <p
+              {lookupErrors.length > 0 ? (
+                <div
                   className="c3wa-add-error"
                   data-testid="whatsapp-add-lookup-error"
                   role="alert"
                 >
-                  {lookupError}
-                </p>
+                  {lookupErrors.map((message) => (
+                    <p key={message}>{message}</p>
+                  ))}
+                </div>
               ) : null}
             </form>
           ) : null}
@@ -481,22 +568,34 @@ export function WhatsAppAddNumbersDialog({
               Another Meta account
             </Button>
             <span className="c3wa-composer-spacer" />
-            <Button
-              disabled={connecting}
-              onClick={onClose}
-              type="button"
-              variant="outline"
-            >
-              Cancel
-            </Button>
-            <Button
-              data-testid="whatsapp-add-connect"
-              disabled={connecting || selected.length === 0}
-              onClick={() => void connect()}
-              type="button"
-            >
-              {connecting ? "Connecting…" : connectLabel(selected.length)}
-            </Button>
+            {connectedKeys.size > 0 && selected.length === 0 ? (
+              <Button
+                data-testid="whatsapp-add-done"
+                onClick={onClose}
+                type="button"
+              >
+                Done
+              </Button>
+            ) : (
+              <>
+                <Button
+                  disabled={connecting}
+                  onClick={onClose}
+                  type="button"
+                  variant="outline"
+                >
+                  {connectedKeys.size > 0 ? "Close" : "Cancel"}
+                </Button>
+                <Button
+                  data-testid="whatsapp-add-connect"
+                  disabled={connecting || selected.length === 0}
+                  onClick={() => void connect()}
+                  type="button"
+                >
+                  {connecting ? "Connecting…" : connectLabel(selected.length)}
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </DialogContent>

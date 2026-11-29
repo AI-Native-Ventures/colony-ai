@@ -5,7 +5,12 @@ import { expect, type Page } from "@playwright/test";
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
 import {
+  type WhatsAppNumbersMockOptions,
   NUMBERS_HORIZON_WABA,
+  NUMBERS_WABA_BASHEER,
+  NUMBERS_WABA_HORIZON_LAB,
+  NUMBERS_WABA_SIGNAL_AND_STORY,
+  NUMBERS_WABA_SIGNAL_STORY,
   NUMBER_HORIZON,
   NUMBER_SIGNAL_1,
 } from "../helpers/whatsappNumbersMock";
@@ -25,7 +30,11 @@ import {
 const OWNER_VIEWPORT = { height: 1117, width: 1728 };
 const CORNER_COTTAGE_WA_ID = "27725551188";
 
-async function installMap(page: Page, start: "five" | "one") {
+async function installMap(
+  page: Page,
+  start: "five" | "one",
+  more: Partial<WhatsAppNumbersMockOptions> = {},
+) {
   await seedCofounderTheme(page, "light");
   await installMockBridge(
     page,
@@ -43,7 +52,7 @@ async function installMap(page: Page, start: "five" | "one") {
   await seedCompanyMapMoneyRails(page);
   await installWhatsAppRelayMock(page, {
     deskFixture: true,
-    numbers: { start, othersIn: "same-account" },
+    numbers: { start, othersIn: "same-account", ...more },
   });
   await page.emulateMedia({ colorScheme: "light" });
   await page.setViewportSize(OWNER_VIEWPORT);
@@ -144,5 +153,65 @@ test.describe("several WhatsApp numbers in the Map view", () => {
       new RegExp(`^Message \\S.* from \\${NUMBER_SIGNAL_1}$`, "u"),
     );
     await capture(page, "04-chats-composer.png");
+  });
+
+  test("the real accounts: four ids pasted, found, connected, and the chips that follow", async ({
+    page,
+  }) => {
+    await installMap(page, "one", { othersIn: "own-accounts" });
+    await page.goto("/#/settings?section=whatsapp");
+    const settings = page.getByTestId("whatsapp-settings");
+    await settings.getByTestId("whatsapp-add-numbers").click();
+    const dialog = page.getByTestId("whatsapp-add-numbers-dialog");
+    await expect(dialog.getByTestId("whatsapp-add-nothing-more")).toBeVisible();
+    await dialog.getByRole("button", { name: "Another Meta account" }).click();
+    const ids = [
+      NUMBERS_WABA_HORIZON_LAB,
+      NUMBERS_WABA_SIGNAL_AND_STORY,
+      NUMBERS_WABA_SIGNAL_STORY,
+      NUMBERS_WABA_BASHEER,
+    ];
+    await dialog.getByLabel("WhatsApp account IDs").fill(ids.join("\n"));
+    await capture(page, "05-another-account-four-ids.png");
+
+    await dialog.getByRole("button", { name: "Look up" }).click();
+    await expect(
+      dialog.getByRole("button", { name: "Connect 4 numbers" }),
+    ).toBeEnabled();
+    await capture(page, "06-another-account-found.png");
+
+    await dialog.getByRole("button", { name: "Connect 4 numbers" }).click();
+    await expect(
+      dialog.getByTestId("whatsapp-add-result-100000000000003"),
+    ).toHaveText("12 templates copied");
+    await capture(page, "07-after-connect-result.png");
+    await dialog.getByTestId("whatsapp-add-done").click();
+    await expect(dialog).toHaveCount(0);
+  });
+
+  test("Settings shows the chips of the real accounts", async ({ page }) => {
+    await installMap(page, "five", {
+      freshAccounts: true,
+      othersIn: "own-accounts",
+      numberOverrides: {
+        "e2e-conn-signal-1": {
+          sending: true,
+          pauseReason: null,
+          pauseDetail: null,
+          quality: "GREEN",
+          newChatsSentToday: 3,
+          templatesApproved: 0,
+        },
+      },
+    });
+    await page.goto("/#/settings?section=whatsapp");
+    const settings = page.getByTestId("whatsapp-settings");
+    await expect(
+      settings.getByTestId("whatsapp-number-chip-e2e-conn-signal-1"),
+    ).toHaveText("No templates yet");
+    await expect(
+      settings.getByTestId("whatsapp-number-chip-e2e-conn-signal-2"),
+    ).toHaveText("Add a card in Meta");
+    await capture(page, "08-settings-real-chips.png");
   });
 });
