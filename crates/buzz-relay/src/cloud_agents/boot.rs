@@ -276,7 +276,7 @@ pub struct EnvInputs<'a> {
 
 /// Environment names that belonged to Mac lending, which was removed. The relay
 /// sets none of them and a snapshot cannot either, so no harness, old or new,
-/// is ever told to borrow a Mac.
+/// is ever told to borrow a Mac (a machine on an old image still reads them).
 const MAC_HANDS_ENV_PREFIX: &str = "COLONY_MAC_HANDS_";
 
 fn put(env: &mut BTreeMap<String, Zeroizing<String>>, key: &str, value: impl Into<String>) {
@@ -467,8 +467,6 @@ mod tests {
             last_error: None,
             created_at: now,
             updated_at: now,
-            mac_hands: None,
-            mac_online: false,
         }
     }
 
@@ -541,17 +539,10 @@ mod tests {
         chrono::Utc::now()
     }
 
-    /// "Use this Mac" was removed: a row that still lends a Mac, and a snapshot
-    /// that tries to name one, both boot a harness that is told nothing about it.
+    /// "Use this Mac" was removed: no route's boot environment names a Mac, and a
+    /// snapshot cannot add one (an old harness image still reads these names).
     #[test]
     fn boot_env_never_lends_the_mac() {
-        use buzz_core::agent_placement::MacHands;
-        let mut lending = row(Some("[\"auth\"]"));
-        lending.mac_hands = Some(MacHands {
-            device_id: "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37".to_string(),
-            device_name: "Basheer's MacBook".to_string(),
-        });
-        lending.mac_online = true;
         let mut sneaky = snapshot();
         sneaky
             .env_vars
@@ -559,20 +550,18 @@ mod tests {
         sneaky
             .env_vars
             .insert("COLONY_MAC_HANDS_NAME".to_string(), "Other".to_string());
-        for (name, row, snapshot) in [
-            ("row still lends", &lending, snapshot()),
-            ("snapshot names a Mac", &row(None), sneaky.clone()),
-            ("both", &lending, sneaky),
+        for (row, name) in [
+            (row(Some("[\"auth\"]")), "with an auth tag"),
+            (row(None), "without one"),
         ] {
-            let env = env_for(row, &snapshot);
+            let env = env_for(&row, &sneaky);
             assert!(
                 !env.keys().any(|key| key.starts_with("COLONY_MAC_HANDS_")),
                 "{name}: no Mac variable may be set"
             );
         }
-        // With an auth tag the harness learns its owner from the tag, not from
-        // a lending row.
-        let env = env_for(&lending, &snapshot());
+        // With an auth tag the harness learns its owner from the tag.
+        let env = env_for(&row(Some("[\"auth\"]")), &snapshot());
         assert!(!env.contains_key("BUZZ_ACP_AGENT_OWNER"));
     }
 
@@ -783,23 +772,16 @@ mod tests {
     }
 
     /// "Use this Mac" was removed: the OpenCode routes, which configure no MCP
-    /// server of their own, never lend the Mac either, whatever the row says.
+    /// server of their own, never name a Mac either, even for a snapshot that tries.
     #[test]
     fn the_opencode_routes_never_lend_the_mac() {
-        use buzz_core::agent_placement::MacHands;
-        let mut lending = row(Some("[\"auth\"]"));
-        lending.mac_hands = Some(MacHands {
-            device_id: "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37".to_string(),
-            device_name: "Basheer's MacBook".to_string(),
-        });
-        lending.mac_online = true;
         let mut sneaky = snapshot();
         sneaky
             .env_vars
             .insert("COLONY_MAC_HANDS_DEVICE".to_string(), "other".to_string());
         for route in [Route::OpenCodeFree, Route::OpenrouterFree] {
             for model in ["colony-free", "opencode/big-pickle"] {
-                let env = env_on(&lending, &sneaky, route, None, model);
+                let env = env_on(&row(Some("[\"auth\"]")), &sneaky, route, None, model);
                 if route == Route::OpenCodeFree {
                     assert_eq!(env["BUZZ_ACP_MCP_COMMAND"].as_str(), "", "{model}");
                 }
@@ -809,7 +791,7 @@ mod tests {
                 );
                 assert!(
                     !env.contains_key("BUZZ_ACP_AGENT_OWNER"),
-                    "{route:?} {model}: lending no longer names an owner"
+                    "{route:?} {model}: nothing names an owner"
                 );
             }
         }

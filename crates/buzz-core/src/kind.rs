@@ -158,12 +158,6 @@ pub const RESULT_GATED_KINDS: &[u32] = &[KIND_DM_VISIBILITY, KIND_AGENT_TURN_MET
 /// storage-layer search defense does not apply to them.
 pub const P_GATED_KINDS: &[u32] = &[
     KIND_AGENT_OBSERVER_FRAME,
-    // Cloud brain, Mac hands: encrypted tool calls between an agent and its
-    // owner's Mac. The heartbeat carries no `p` tag, so no subscription can
-    // ever match it: only the relay reads it.
-    KIND_MAC_HANDS_REQUEST,
-    KIND_MAC_HANDS_RESPONSE,
-    KIND_MAC_HANDS_HEARTBEAT,
     KIND_MEMBER_ADDED_NOTIFICATION,
     KIND_MEMBER_REMOVED_NOTIFICATION,
     KIND_GIFT_WRAP,
@@ -475,15 +469,21 @@ pub const KIND_PAIRING: u32 = 24134;
 pub const KIND_TYPING_INDICATOR: u32 = 20002;
 /// Ephemeral: owner-scoped encrypted agent observer telemetry and control frame.
 pub const KIND_AGENT_OBSERVER_FRAME: u32 = 24200;
-/// Ephemeral: a cloud agent asks its owner's Mac to run one tool call (agent to
-/// owner). Content is NIP-44 encrypted; the relay routes it and never stores it.
+/// REMOVED, do not reuse. Was "Use this Mac" (a cloud agent borrowing its owner's Mac):
+/// a tool call from the agent. The relay drops this kind (see [`is_removed_mac_hands_kind`]).
 pub const KIND_MAC_HANDS_REQUEST: u32 = 24210;
-/// Ephemeral: the owner's Mac answers one tool call (owner to agent). Content is
-/// NIP-44 encrypted; the relay routes it and never stores it.
+/// REMOVED, do not reuse. Was the owner's Mac answering one tool call.
 pub const KIND_MAC_HANDS_RESPONSE: u32 = 24211;
-/// Ephemeral: the owner's Mac says it is lending its hands to one agent. Signed
-/// by the owner key, read only by the relay (one per lent agent, every 60 s).
+/// REMOVED, do not reuse. Was the owner's Mac saying it was lending its hands.
 pub const KIND_MAC_HANDS_HEARTBEAT: u32 = 24212;
+/// Returns `true` for the three removed "Use this Mac" kinds (24210 to 24212).
+/// Old desktops may still send them; the relay drops them and routes nothing.
+pub const fn is_removed_mac_hands_kind(kind: u32) -> bool {
+    matches!(
+        kind,
+        KIND_MAC_HANDS_REQUEST | KIND_MAC_HANDS_RESPONSE | KIND_MAC_HANDS_HEARTBEAT
+    )
+}
 /// Ephemeral: huddle emoji reaction burst. Channel-scoped to the ephemeral
 /// huddle channel with an `h` tag; never stored in the timeline.
 pub const KIND_HUDDLE_REACTION: u32 = 24810;
@@ -863,9 +863,8 @@ pub const KIND_QUALIFY_OBSERVATION_ACTION: u32 = 47070;
 pub const KIND_AGENT_PLACEMENT_HEAD: u32 = 30682;
 /// Owner-signed agent placement command (flip home, retry wake, set cloud model), brokered by the relay.
 pub const KIND_AGENT_PLACEMENT_ACTION: u32 = 47071;
-/// Owner-signed "Notify me" choice for one task waiting for the owner's Mac (addressable, stored;
-/// `d` = the wait id, `p` and `agent` = the agent). Content `{"v":1,"notify":true|false}`; no event
-/// means notify. Readable by the owner (author) and the agent (`p`) only.
+/// REMOVED, do not reuse. Was the owner's "Notify me" choice for a task waiting for the
+/// owner's Mac. The relay no longer accepts it. Rows stored before the removal stay.
 pub const KIND_MAC_WAIT_PREFS: u32 = 30683;
 
 // Money rails payment kinds. 30680 is the co-founder lead head, 30681 and 47070 belong to
@@ -1260,9 +1259,6 @@ pub const ALL_KINDS: &[u32] = &[
     KIND_BLOSSOM_AUTH,
     KIND_PAIRING,
     KIND_AGENT_OBSERVER_FRAME,
-    KIND_MAC_HANDS_REQUEST,
-    KIND_MAC_HANDS_RESPONSE,
-    KIND_MAC_HANDS_HEARTBEAT,
     KIND_HTTP_AUTH,
     KIND_STREAM_MESSAGE,
     KIND_STREAM_MESSAGE_V2,
@@ -1431,7 +1427,6 @@ pub const ALL_KINDS: &[u32] = &[
     KIND_QUALIFY_OBSERVATION_ACTION,
     KIND_AGENT_PLACEMENT_HEAD,
     KIND_AGENT_PLACEMENT_ACTION,
-    KIND_MAC_WAIT_PREFS,
     KIND_OUTREACH_LIST_HEAD,
     KIND_OUTREACH_LIST_ACTION,
     KIND_DISCOVERY_CAMPAIGN_HEAD,
@@ -1672,7 +1667,6 @@ const _: () = assert!(is_parameterized_replaceable(KIND_MONEY_CONNECTION_HEAD));
 const _: () = assert!(is_parameterized_replaceable(KIND_COFOUNDER_LEAD_HEAD)); // 30680 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_QUALIFY_OBSERVATION_HEAD)); // 30681 in 30000..=39999
 const _: () = assert!(is_parameterized_replaceable(KIND_AGENT_PLACEMENT_HEAD)); // 30682 in 30000..=39999
-const _: () = assert!(is_parameterized_replaceable(KIND_MAC_WAIT_PREFS)); // 30683 in 30000..=39999
 const _: () = assert!(is_parameterized_replaceable(KIND_OUTREACH_LIST_HEAD)); // 30684 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_DISCOVERY_CAMPAIGN_HEAD)); // 30685 ∈ 30000–39999
 
@@ -1793,32 +1787,22 @@ mod tests {
         assert!(!is_relay_only_kind(KIND_QUALIFY_OBSERVATION_ACTION));
     }
 
+    /// The removed "Use this Mac" kinds keep their numbers so nothing reuses them,
+    /// and are no longer registered kinds.
     #[test]
-    fn mac_wait_prefs_is_a_stored_addressable_kind_the_owner_can_read() {
-        assert_eq!(KIND_MAC_WAIT_PREFS, 30683);
-        assert!(is_parameterized_replaceable(KIND_MAC_WAIT_PREFS));
-        assert!(!is_ephemeral(KIND_MAC_WAIT_PREFS));
-        assert!(ALL_KINDS.contains(&KIND_MAC_WAIT_PREFS));
-        // The owner signs it and the agent is in `p`: the plain p-gate would lock
-        // the owner out, so it has its own author-or-p read gate instead.
-        assert!(!P_GATED_KINDS.contains(&KIND_MAC_WAIT_PREFS));
-        assert!(!is_relay_only_kind(KIND_MAC_WAIT_PREFS));
-    }
-
-    #[test]
-    fn mac_hands_kinds_are_ephemeral_and_p_gated() {
+    fn removed_mac_hands_kinds_keep_their_numbers_and_are_not_registered() {
         assert_eq!(KIND_MAC_HANDS_REQUEST, 24210);
         assert_eq!(KIND_MAC_HANDS_RESPONSE, 24211);
         assert_eq!(KIND_MAC_HANDS_HEARTBEAT, 24212);
-        for kind in [
-            KIND_MAC_HANDS_REQUEST,
-            KIND_MAC_HANDS_RESPONSE,
-            KIND_MAC_HANDS_HEARTBEAT,
-        ] {
-            assert!(is_ephemeral(kind), "kind {kind} is never stored");
-            assert!(P_GATED_KINDS.contains(&kind), "kind {kind} is p-gated");
-            assert!(ALL_KINDS.contains(&kind), "kind {kind} is registered");
+        assert_eq!(KIND_MAC_WAIT_PREFS, 30683);
+        for kind in [24210, 24211, 24212] {
+            assert!(is_removed_mac_hands_kind(kind));
+            assert!(!ALL_KINDS.contains(&kind), "kind {kind} is not registered");
+            assert!(!P_GATED_KINDS.contains(&kind));
         }
+        assert!(!ALL_KINDS.contains(&KIND_MAC_WAIT_PREFS));
+        assert!(!is_removed_mac_hands_kind(KIND_AGENT_OBSERVER_FRAME));
+        assert!(!is_removed_mac_hands_kind(KIND_MAC_WAIT_PREFS));
     }
 
     #[test]

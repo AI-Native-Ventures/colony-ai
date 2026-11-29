@@ -725,7 +725,7 @@ mod postgres_tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 74);
+        assert_eq!(migrations.len(), 75);
         assert_eq!(migrations[53].version, 54);
         assert_eq!(migrations[54].version, 55);
         assert_eq!(migrations[55].version, 56);
@@ -1488,11 +1488,19 @@ mod postgres_tests {
             );
         }
         assert_eq!(migrations[72].version, 73);
-        let mac_waits = migrations[72].sql.as_str();
-        assert!(mac_waits.contains("CREATE TABLE cloud_mac_waits"));
-        assert!(mac_waits.contains("ADD COLUMN mac_hands_device_id"));
-        assert!(mac_waits.contains("SELECT attach_community_write_fence('cloud_mac_waits')"));
-        assert!(desired_schema.contains("CREATE TABLE cloud_mac_waits"));
+        assert_eq!(migrations[74].version, 75);
+        let drop_mac = migrations[74].sql.as_str();
+        assert!(drop_mac.contains("DROP TABLE cloud_mac_waits"));
+        for column in ["mac_online", "mac_hands_device_id", "mac_hands_device_name"] {
+            assert!(
+                drop_mac.contains(&format!("DROP COLUMN {column}")),
+                "{column}"
+            );
+        }
+        // The desired schema no longer has the table, the columns or the fence.
+        assert!(!desired_schema.contains("cloud_mac_waits"));
+        assert!(!desired_schema.contains("mac_hands_device_id"));
+        assert!(!desired_schema.contains("mac_online"));
     }
 
     #[test]

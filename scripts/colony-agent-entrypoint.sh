@@ -25,7 +25,7 @@ fi
 data_dir="/data"
 home_dir="${HOME:-/data/home}"
 workspace_dir="${data_dir}/workspace"
-# Turn context and Mac-offline marker shared by the harness and colony-mac-mcp.
+# Step log shared by the harness and the Colony CLI.
 run_dir="${data_dir}/run"
 
 if [[ "$(id -u)" == 0 ]]; then

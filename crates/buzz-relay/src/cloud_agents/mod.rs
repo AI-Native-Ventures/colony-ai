@@ -13,7 +13,6 @@ pub mod fake_host;
 pub mod fence;
 pub mod fly;
 pub mod host;
-pub mod mac_hands;
 pub mod opencode_models;
 pub mod ops;
 pub mod presence;
@@ -73,10 +72,6 @@ pub fn placement_head(row: &CloudAgentRow, default_model: Option<&str>, now: i64
             .or_else(|| default_model.map(str::to_owned)),
         status: row.status,
         updated_at: now,
-        // "Use this Mac" was removed: the head never names a Mac, whatever an old
-        // row still says.
-        mac_hands: None,
-        mac_online: false,
     }
 }
 
@@ -137,8 +132,6 @@ mod tests {
             last_error: None,
             created_at: now,
             updated_at: now,
-            mac_hands: None,
-            mac_online: false,
         }
     }
 
@@ -169,26 +162,6 @@ mod tests {
         assert_eq!(head.cloud_model.as_deref(), Some("free/a"));
         assert_eq!(head.status, None);
         assert_eq!(head.home, Home::Mac);
-    }
-
-    /// "Use this Mac" was removed: a row that still lends a Mac, online or not,
-    /// publishes a head that says nothing about one.
-    #[test]
-    fn head_never_carries_a_mac() {
-        use buzz_core::agent_placement::MacHands;
-        let mut stored = row(Home::Cloud, Some(PlacementStatus::Asleep), None);
-        stored.mac_hands = Some(MacHands {
-            device_id: "dev-1".to_string(),
-            device_name: "Basheer's MacBook".to_string(),
-        });
-        for online in [false, true] {
-            stored.mac_online = online;
-            let head = placement_head(&stored, None, 1);
-            assert_eq!((head.mac_hands.clone(), head.mac_online), (None, false));
-            let json = serde_json::to_value(&head).expect("serialize");
-            assert!(json.get("macHands").is_none(), "{json}");
-            assert!(json.get("macOnline").is_none(), "{json}");
-        }
     }
 
     #[test]

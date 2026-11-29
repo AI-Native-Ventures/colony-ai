@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Colony cloud agent image: the box one Fly Machine runs for one cloud agent.
 #
-# Built from the Sprig stages (buzz-acp, buzz-agent, buzz-dev-mcp, colony-mac-mcp,
+# Built from the Sprig stages (buzz-acp, buzz-agent, buzz-dev-mcp,
 # rg, tree, the Colony CLI and the git signing helpers in one multicall binary)
 # plus jq.
 # It also carries OpenCode, pinned by release and checked by SHA-256, for the
@@ -64,7 +64,7 @@ COPY --from=builder --chmod=0755 /build/target/sprig/sprig /usr/local/bin/sprig
 COPY --from=opencode --chmod=0755 /opencode/opencode /usr/local/bin/opencode
 COPY --chmod=0755 scripts/colony-agent-entrypoint.sh /usr/local/bin/colony-agent-entrypoint
 RUN for name in \
-      buzz-acp buzz-agent buzz-dev-mcp colony-mac-mcp rg tree buzz colony \
+      buzz-acp buzz-agent buzz-dev-mcp rg tree buzz colony \
       git-credential-nostr git-sign-nostr; do \
         ln -s sprig "/usr/local/bin/$name"; \
     done

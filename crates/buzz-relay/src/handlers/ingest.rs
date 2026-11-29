@@ -527,8 +527,6 @@ fn required_scope_for_kind(kind: u32, event: &Event) -> Result<Scope, &'static s
         // Agent placement: the owner's command is a member write (the broker checks that
         // the signer owns the agent); the head is relay-only and refused before this point.
         buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION | buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD => Ok(Scope::MessagesWrite),
-        // The owner's "Notify me" choice for a task waiting for the Mac (the validator checks ownership).
-        buzz_core::kind::KIND_MAC_WAIT_PREFS => Ok(Scope::MessagesWrite),
         // Company records (goals and asks): member commands; the broker owns authority.
         k if buzz_core::kind::COMPANY_RECORD_KINDS.contains(&k) => Ok(Scope::MessagesWrite),
         // WhatsApp outreach commands: the handler owns role and Outreach membership checks.
@@ -805,8 +803,6 @@ pub(crate) fn is_global_only_kind(kind: u32) -> bool {
             // Agent placement is per agent, community-wide: the owner's command and the relay's head carry no `h` tag.
             | buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD
             | buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION
-            // The owner's "Notify me" choice for a waiting task is per agent, never channel-scoped.
-            | buzz_core::kind::KIND_MAC_WAIT_PREFS
             // NIP-34: git events use `a` tags (repo reference), not `h` tags (channel scope).
             // Parameterized replaceable kinds are keyed by (pubkey, kind, d_tag).
             | KIND_GIT_REPO_ANNOUNCEMENT
@@ -2975,30 +2971,6 @@ async fn ingest_event_inner(
         }
     }
 
-    if kind_u32 == buzz_core::kind::KIND_MAC_WAIT_PREFS {
-        use crate::cloud_agents::mac_hands::PrefsRefusal;
-        let prefs = crate::cloud_agents::mac_hands::wait_prefs(&event)
-            .map_err(|e| IngestError::Rejected(format!("invalid: {e}")))?;
-        crate::cloud_agents::mac_hands::authorize_wait_prefs(
-            &state.db,
-            tenant.community(),
-            &event.pubkey.to_bytes(),
-            &prefs,
-        )
-        .await
-        .map_err(|refusal| match refusal {
-            PrefsRefusal::NotOwner => IngestError::AuthFailed(
-                "restricted: only the agent's owner can set Notify me for its tasks".into(),
-            ),
-            PrefsRefusal::UnknownTask => {
-                IngestError::Rejected("invalid: that task is not waiting for the Mac".into())
-            }
-            PrefsRefusal::Unavailable(e) => {
-                IngestError::Internal(format!("error: db error checking Notify me ownership: {e}"))
-            }
-        })?;
-    }
-
     if kind_u32 == KIND_EVENT_REMINDER {
         validate_event_reminder(&event)
             .map_err(|e| IngestError::Rejected(format!("invalid: {e}")))?;
@@ -4092,7 +4064,6 @@ mod postgres_tests {
         for kind in [
             buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION,
             buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD,
-            buzz_core::kind::KIND_MAC_WAIT_PREFS,
         ] {
             assert_eq!(
                 required_scope_for_kind(kind, &event),

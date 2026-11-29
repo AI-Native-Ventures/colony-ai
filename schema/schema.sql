@@ -676,18 +676,9 @@ CREATE TABLE cloud_agents (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     free_route_until TIMESTAMPTZ,
-    mac_hands_device_id TEXT
-        CHECK (mac_hands_device_id IS NULL OR mac_hands_device_id ~ '^[A-Za-z0-9-]{1,64}$'),
-    mac_hands_device_name TEXT
-        CHECK (mac_hands_device_name IS NULL OR char_length(mac_hands_device_name) BETWEEN 1 AND 80),
-    mac_online BOOLEAN NOT NULL DEFAULT false,
     PRIMARY KEY (community_id, agent_pubkey),
     CHECK ((home = 'cloud') = (status IS NOT NULL)),
-    CHECK ((boot_token_hash IS NULL) = (boot_token_expires_at IS NULL)),
-    CONSTRAINT cloud_agents_mac_hands_pair
-        CHECK ((mac_hands_device_id IS NULL) = (mac_hands_device_name IS NULL)),
-    CONSTRAINT cloud_agents_mac_online_needs_a_mac
-        CHECK (NOT mac_online OR mac_hands_device_id IS NOT NULL)
+    CHECK ((boot_token_hash IS NULL) = (boot_token_expires_at IS NULL))
 );
 
 -- Boot tokens are looked up by hash alone (the machine knows no community), so this
@@ -727,30 +718,6 @@ CREATE UNIQUE INDEX cloud_agent_ops_pending_once
 CREATE INDEX cloud_agent_ops_due
     ON cloud_agent_ops (next_attempt_at)
     WHERE status = 'pending';
-
--- Tasks that need the owner's Mac while it is off (cloud brain, Mac hands). The harness writes
--- a row with its home token; the relay wakes the agent when the Mac's heartbeat returns while
--- a row is `waiting`.
-CREATE TABLE cloud_mac_waits (
-    id UUID NOT NULL DEFAULT gen_random_uuid(),
-    community_id UUID NOT NULL REFERENCES communities(id),
-    agent_pubkey BYTEA NOT NULL CHECK (octet_length(agent_pubkey) = 32),
-    channel_id UUID NOT NULL,
-    root_event BYTEA NOT NULL CHECK (octet_length(root_event) = 32),
-    notice_event BYTEA CHECK (notice_event IS NULL OR octet_length(notice_event) = 32),
-    need TEXT NOT NULL CHECK (char_length(need) BETWEEN 1 AND 200),
-    state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'resumed', 'done', 'cancelled')),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (community_id, id)
-);
-
-CREATE UNIQUE INDEX cloud_mac_waits_one_waiting_per_task
-    ON cloud_mac_waits (community_id, agent_pubkey, root_event)
-    WHERE state = 'waiting';
-CREATE INDEX cloud_mac_waits_agent_open
-    ON cloud_mac_waits (community_id, agent_pubkey)
-    WHERE state IN ('waiting', 'resumed');
 
 -- WhatsApp outreach on the official Cloud API, one or more numbers per company.
 -- Secrets are sealed with the relay KEK (AES-GCM); the plaintext never lands here.
@@ -2465,7 +2432,6 @@ SELECT attach_community_write_fence('business_proposal_conversion_claims');
 SELECT attach_community_write_fence('company_work_watchdog_deliveries');
 SELECT attach_community_write_fence('cloud_agents');
 SELECT attach_community_write_fence('cloud_agent_ops');
-SELECT attach_community_write_fence('cloud_mac_waits');
 SELECT attach_community_write_fence('cofounder_wakes');
 SELECT attach_community_write_fence('discovery_usage');
 SELECT attach_community_write_fence('whatsapp_settings');

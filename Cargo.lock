@@ -892,7 +892,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
- "colony-mac-mcp",
  "evalexpr",
  "futures-util",
  "hex",
@@ -1787,24 +1786,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
  "thiserror 2.0.18",
-]
-
-[[package]]
-name = "colony-mac-mcp"
-version = "0.1.0"
-dependencies = [
- "buzz-ws-client",
- "nostr 0.44.7",
- "rmcp",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -9199,7 +9180,6 @@ dependencies = [
  "buzz-acp",
  "buzz-agent",
  "buzz-dev-mcp",
- "colony-mac-mcp",
 ]
 
 [[package]]

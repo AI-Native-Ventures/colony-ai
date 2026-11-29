@@ -365,10 +365,6 @@ pub fn spawn_reconciler(state: Arc<AppState>) -> JoinHandle<()> {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            // Lending switched on before "Use this Mac" was removed is cleared
-            // and the head says so. It needs no host, so it runs even where
-            // machines are not managed.
-            super::mac_hands::clear_removed_lending(&state).await;
             let Some(host) = state.cloud_host.clone() else {
                 continue;
             };
