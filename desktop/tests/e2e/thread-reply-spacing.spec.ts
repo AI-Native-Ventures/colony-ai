@@ -233,7 +233,7 @@ async function openSpacingThread(
     }),
   });
 
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
   await page.getByTestId(`channel-${options.channelName}`).click();
   await expect(page.getByTestId("chat-title")).toHaveText(options.channelName);

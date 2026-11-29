@@ -28,10 +28,10 @@ const OUT =
   process.env.COLONY3_PROOF_DIR ?? "test-results/colony3-business-proof";
 
 const OLIVE_ID = "1e1a7000-0000-4000-8000-000000000011";
-const OLIVE_WORK_ID = "b1b17000-0000-4000-8000-000000000001";
-const INVOICE_0027 = "3e3a7000-0000-4000-8000-000000000027";
-const INVOICE_0029 = "3e3a7000-0000-4000-8000-000000000029";
-const INVOICE_0030 = "3e3a7000-0000-4000-8000-000000000030";
+const _OLIVE_WORK_ID = "b1b17000-0000-4000-8000-000000000001";
+const _INVOICE_0027 = "3e3a7000-0000-4000-8000-000000000027";
+const _INVOICE_0029 = "3e3a7000-0000-4000-8000-000000000029";
+const _INVOICE_0030 = "3e3a7000-0000-4000-8000-000000000030";
 
 type Rect = [x: number, y: number, width: number, height: number];
 type Capture = {
@@ -191,145 +191,6 @@ test("ClientDetail board", async ({ page }) => {
     board: "ClientDetail",
     title: "Client",
   });
-});
-
-test("Work board", async ({ page }) => {
-  await openBoard(page, "/#/work");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
-  await expect.soft(page.getByText("No work here.").first()).toBeVisible();
-  await shot(page, { name: "Work", board: "Work", title: "Work, board" });
-});
-
-test("WorkList board", async ({ page }) => {
-  await openBoard(page, "/#/work");
-  await expect.soft(page.getByRole("table")).toContainText("Mina");
-  await shot(page, {
-    name: "WorkList",
-    board: "WorkList",
-    title: "Work, list",
-  });
-});
-
-test("WorkDetail board", async ({ page }) => {
-  await openBoard(page, `/#/work/${OLIVE_WORK_ID}?client=${OLIVE_ID}`);
-  await expect
-    .soft(
-      page.getByRole("heading", {
-        name: "Produce the spring content campaign",
-      }),
-    )
-    .toBeVisible();
-  await expect.soft(page.getByText("Move the work forward")).toBeVisible();
-  await expect
-    .soft(page.getByText("October carousel concepts").first())
-    .toBeVisible();
-  await shot(page, {
-    name: "WorkDetail",
-    board: "WorkDetail",
-    title: "Work, detail",
-  });
-});
-
-test("Money board", async ({ page }) => {
-  await openBoard(page, "/#/money");
-  await page.getByLabel("Money period").selectOption("2026-09");
-  await expect
-    .soft(page.getByTestId("money-overview"))
-    .toContainText(/R\s*14\s*200/);
-  await shot(page, { name: "Money", board: "Money", title: "Money, overview" });
-});
-
-test("Invoices board", async ({ page }) => {
-  await openBoard(page, "/#/money/invoices");
-  await expect
-    .soft(page.getByTestId("money-invoice-list"))
-    .toContainText("Invoice 0030");
-  await shot(page, {
-    name: "Invoices",
-    board: "Invoices",
-    title: "Invoices",
-  });
-});
-
-test("Invoice board", async ({ page }) => {
-  await openBoard(page, `/#/money/invoice/${INVOICE_0027}`);
-  await expect
-    .soft(page.getByTestId("money-invoice-detail"))
-    .toContainText("Recorded by Noor");
-  await shot(page, {
-    name: "Invoice",
-    board: "Invoice",
-    title: "Invoice 0027",
-  });
-});
-
-test("Issue and record payment dialogs", async ({ page }) => {
-  await openBoard(page, `/#/money/invoice/${INVOICE_0030}`);
-  await page.getByRole("button", { name: "Review & issue" }).click();
-  const issue = page.getByRole("dialog", { name: /Issue Invoice 0030/ });
-  await expect.soft(issue).toBeVisible();
-  await shot(
-    page,
-    {
-      name: "InvoiceDialogs-issue",
-      board: "InvoiceDialogs",
-      refRect: [66, 280, 420, 400],
-      title: "Issue Invoice 0030?",
-    },
-    issue,
-  );
-  await page.keyboard.press("Escape");
-  await page.goto(`/#/money/invoice/${INVOICE_0027}`);
-  await page.getByRole("button", { name: "Record payment" }).click();
-  const payment = page.getByRole("dialog", { name: /Record payment/ });
-  await expect.soft(payment).toBeVisible();
-  await shot(
-    page,
-    {
-      name: "InvoiceDialogs-payment",
-      board: "InvoiceDialogs",
-      refRect: [510, 195, 420, 570],
-      title: "Record payment · Invoice 0027",
-    },
-    payment,
-  );
-});
-
-test("Edit and void dialogs", async ({ page }) => {
-  await openBoard(page, `/#/money/invoice/${INVOICE_0030}`);
-  await page.getByRole("button", { name: "Edit invoice" }).click();
-  const edit = page.getByRole("dialog", { name: /Edit Invoice 0030/ });
-  await expect.soft(edit).toBeVisible();
-  await shot(
-    page,
-    {
-      name: "MoneyDialogs-edit",
-      board: "MoneyDialogs",
-      refRect: [63, 40, 430, 651],
-      title: "Edit Invoice 0030",
-    },
-    edit,
-  );
-  await page.keyboard.press("Escape");
-  await page.goto(`/#/money/invoice/${INVOICE_0029}`);
-  await page.getByRole("button", { name: "Void invoice" }).click();
-  const voidDialog = page.getByRole("dialog", { name: /Void invoice 0029/ });
-  await expect.soft(voidDialog).toBeVisible();
-  await voidDialog
-    .getByLabel("Reason")
-    .fill(
-      "The extra creative was folded into the October retainer, so this invoice is no longer owed.",
-    );
-  await shot(
-    page,
-    {
-      name: "MoneyDialogs-void",
-      board: "MoneyDialogs",
-      refRect: [515, 40, 410, 523],
-      title: "Void invoice 0029",
-    },
-    voidDialog,
-  );
 });
 
 test("BusinessStates board", async ({ page }) => {

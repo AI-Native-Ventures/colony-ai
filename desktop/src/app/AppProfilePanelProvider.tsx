@@ -7,13 +7,13 @@ import { ProfilePanelProvider } from "@/shared/context/ProfilePanelContext";
 export function AppProfilePanelProvider({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
-  const { goActivityProfile, goProfile } = useAppNavigation();
+  const { goMapProfilePanel, goProfile } = useAppNavigation();
   const mapShellEnabled = useMapShellEnabled();
   const handleOpenProfilePanel = React.useCallback(
     (pubkey: string) => {
-      void (mapShellEnabled ? goActivityProfile(pubkey) : goProfile(pubkey));
+      void (mapShellEnabled ? goMapProfilePanel(pubkey) : goProfile(pubkey));
     },
-    [goActivityProfile, goProfile, mapShellEnabled],
+    [goMapProfilePanel, goProfile, mapShellEnabled],
   );
 
   return (

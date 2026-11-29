@@ -453,3 +453,22 @@ export function needsYouRowOpenLabel(row: NeedsYouRow): string {
   }
   return `Open ${needsYouRowCopy(row).title}`;
 }
+
+/**
+ * Whether opening the row leads anywhere. Reviews, workflows, plans and goals
+ * were opened on pages that no longer exist, so those rows are answered with
+ * Yes or No on the row itself and have nothing behind them to open.
+ */
+export function needsYouRowHasDetail(row: NeedsYouRow): boolean {
+  if (row.kind !== "item") return true;
+  switch (row.item.source.kind) {
+    case "review_decision":
+    case "playbook":
+    case "playbook_job":
+    case "plan":
+    case "goal":
+      return false;
+    default:
+      return true;
+  }
+}

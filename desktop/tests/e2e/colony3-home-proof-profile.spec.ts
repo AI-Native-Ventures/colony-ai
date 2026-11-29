@@ -61,7 +61,7 @@ async function openAvatarDialog(page: Page) {
 }
 
 test("ProfilePopover board: account menu", async ({ page }) => {
-  await openLerato(page, { route: "/#/today" });
+  await openLerato(page, { route: "/#/" });
   await waitForShell(page);
   const menu = await openAccountMenu(page);
   await shot(
@@ -77,7 +77,7 @@ test("ProfilePopover board: account menu", async ({ page }) => {
 });
 
 test("ProfilePopover board: set a status", async ({ page }) => {
-  await openLerato(page, { route: "/#/today" });
+  await openLerato(page, { route: "/#/" });
   await waitForShell(page);
   await openAccountMenu(page);
   await page.getByTestId("profile-popover-set-status").click();
@@ -98,7 +98,7 @@ test("ProfilePopover board: set a status", async ({ page }) => {
 });
 
 test("EditAvatar board: presence menu", async ({ page }) => {
-  await openLerato(page, { route: "/#/today" });
+  await openLerato(page, { route: "/#/" });
   await waitForShell(page);
   await openAccountMenu(page);
   await page.getByTestId("profile-popover-presence-trigger").click();
@@ -118,7 +118,7 @@ test("EditAvatar board: presence menu", async ({ page }) => {
 });
 
 test("EditAvatar board: choose", async ({ page }) => {
-  await openLerato(page, { route: "/#/today" });
+  await openLerato(page, { route: "/#/" });
   await waitForShell(page);
   const dialog = await openAvatarDialog(page);
   await expect(dialog.getByTestId("avatar-options")).toBeVisible();
@@ -136,7 +136,7 @@ test("EditAvatar board: choose", async ({ page }) => {
 
 test("EditAvatar board: camera", async ({ page }) => {
   await installFakeCamera(page, { holdCamera: true });
-  await openLerato(page, { route: "/#/today" });
+  await openLerato(page, { route: "/#/" });
   await waitForShell(page);
   const dialog = await openAvatarDialog(page);
   await dialog.getByTestId("avatar-camera-open").click();
@@ -157,7 +157,7 @@ test("EditAvatar board: camera", async ({ page }) => {
 test("EditAvatar board: crop and saving", async ({ page }) => {
   await installFakeCamera(page);
   await openLerato(page, {
-    route: "/#/today",
+    route: "/#/",
     mock: {
       uploadDescriptors: [UPLOADED_PNG_DESCRIPTOR],
       uploadDelayMs: 20_000,

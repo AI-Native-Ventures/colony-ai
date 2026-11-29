@@ -2,11 +2,6 @@ import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
 import { installDiscoveryImageMocks } from "../helpers/discoveryImages";
-import {
-  gotoWhatsAppScreen,
-  installWhatsAppMockBridge,
-  PLANE_TREE_WA_ID,
-} from "../helpers/whatsappOutreach";
 
 async function installDiscovery(page: Parameters<typeof installMockBridge>[0]) {
   await installDiscoveryImageMocks(page);
@@ -169,84 +164,6 @@ test.describe("Back to origin", () => {
     ).toBeVisible();
   });
 
-  test("an invoice opened from Revenue returns with its period filter", async ({
-    page,
-  }) => {
-    await page.clock.install({
-      time: new Date("2026-09-23T12:00:00+02:00"),
-    });
-    await installMockBridge(page, {
-      referenceWorkspace: true,
-      referenceWorkspaceMoneyRecords: true,
-    });
-    await page.goto("/#/money/revenue", { waitUntil: "domcontentloaded" });
-
-    await expect(page.getByTestId("money-invoice-list")).toBeVisible();
-    await page.getByLabel("Money period").selectOption("2026-09");
-    const invoice = page.locator(
-      'a[href="#/money/revenue/3e3a7000-0000-4000-8000-000000000027"]',
-    );
-    await expect(invoice).toBeVisible();
-    await invoice.click();
-
-    await expect(page.getByTestId("money-invoice-detail")).toBeVisible();
-    const back = page.getByRole("button", { name: "Back to All revenue" });
-    await expect(back).toBeVisible();
-    await back.click();
-
-    await expect(page.getByTestId("money-invoice-list")).toBeVisible();
-    await expect(page).toHaveURL(/#\/money\/revenue$/);
-    await expect(page.getByLabel("Money period")).toHaveValue("2026-09");
-  });
-
-  test("a lead opened from Outreach chats returns to the channel and contact", async ({
-    page,
-  }) => {
-    await installWhatsAppMockBridge(page);
-    await gotoWhatsAppScreen(page, "/channels/e2e-whatsapp-outreach-channel");
-    await page.getByTestId("channel-whatsapp-chats-trigger").click();
-
-    const outreach = page.getByTestId("whatsapp-outreach");
-    await expect(outreach).toBeVisible();
-    await outreach.getByTestId(`whatsapp-contact-${PLANE_TREE_WA_ID}`).click();
-    await outreach.getByRole("button", { name: "Open lead" }).first().click();
-
-    const lead = page.getByTestId("w10-prospect-page");
-    await expect(lead).toBeVisible();
-    const breadcrumb = page.getByTestId("lead-breadcrumb");
-    await expect(
-      breadcrumb.getByRole("button", { name: "Back to Outreach" }),
-    ).toBeVisible();
-    await expect(page.getByTestId("lead-breadcrumb")).toContainText(
-      "Business/Outreach/Plane Tree Guesthouse",
-    );
-    await breadcrumb.getByRole("button", { name: "Back to Outreach" }).click();
-
-    await expect(outreach).toBeVisible();
-    await expect(
-      outreach.getByTestId(`whatsapp-contact-${PLANE_TREE_WA_ID}`),
-    ).toHaveAttribute("aria-current", "true");
-    await expect(page.locator(".c3wa-thread-head-copy")).toContainText(
-      "Plane Tree Guesthouse",
-    );
-  });
-
-  test("a deep linked lead falls back to All leads", async ({ page }) => {
-    await installDiscovery(page);
-    await page.goto("/#/sales/lead/form-field", {
-      waitUntil: "domcontentloaded",
-    });
-
-    const lead = page.getByTestId("w10-prospect-page");
-    await expect(lead).toBeVisible();
-    const breadcrumb = page.getByTestId("lead-breadcrumb");
-    await expect(
-      breadcrumb.getByRole("button", { name: "Back to All leads" }),
-    ).toBeVisible();
-    await breadcrumb.getByRole("button", { name: "Back to All leads" }).click();
-    await expect(page.getByTestId("w10-leads-page")).toBeVisible();
-  });
-
   test("audited detail pages return to their natural parent on deep links", async ({
     page,
   }) => {
@@ -259,21 +176,6 @@ test.describe("Back to origin", () => {
         target: /#\/clients$/,
       },
       {
-        route: "/#/money/invoice/3e3a7000-0000-4000-8000-000000000027",
-        back: () => page.getByRole("button", { name: "Back to All invoices" }),
-        target: /#\/money\/invoices$/,
-      },
-      {
-        route: "/#/money/revenue/3e3a7000-0000-4000-8000-000000000027",
-        back: () => page.getByRole("button", { name: "Back to All revenue" }),
-        target: /#\/money\/revenue$/,
-      },
-      {
-        route: "/#/company/function/operations",
-        back: () => page.getByTestId("global-back"),
-        target: /#\/company\/map$/,
-      },
-      {
         route: `/#/agents?agent=${"deadbeef".repeat(8)}`,
         back: () => page.getByRole("button", { name: "Back to Agents" }),
         target: /#\/agents$/,
@@ -281,7 +183,7 @@ test.describe("Back to origin", () => {
       {
         route: "/#/settings?section=business-profile",
         back: () => page.getByTestId("settings-history-back"),
-        target: /#\/today$/,
+        target: /#\/$/,
       },
       {
         route: "/#/campaign",

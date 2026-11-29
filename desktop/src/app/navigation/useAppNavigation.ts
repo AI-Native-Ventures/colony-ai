@@ -83,26 +83,9 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  const goActivity = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation({ to: "/activity" }, behavior),
-    [commitNavigation],
-  );
-
   const goNeedsYou = React.useCallback(
     (behavior?: NavigationBehavior) =>
       commitNavigation({ to: "/today/needs-you" }, behavior),
-    [commitNavigation],
-  );
-
-  const goToday = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/today",
-        },
-        behavior,
-      ),
     [commitNavigation],
   );
 
@@ -129,12 +112,6 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  const goPower = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation({ to: "/power" }, behavior),
-    [commitNavigation],
-  );
-
   const goProfile = React.useCallback(
     (pubkey: string, behavior?: NavigationBehavior) =>
       commitNavigation(
@@ -147,11 +124,16 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  const goActivityProfile = React.useCallback(
+  /**
+   * Open a person's profile panel when the map shell is on. The map home has no
+   * room for the panel, so it opens over the agents directory, which hosts the
+   * same panel for any person (`?profile=`).
+   */
+  const goMapProfilePanel = React.useCallback(
     (pubkey: string, behavior?: NavigationBehavior) =>
       commitNavigation(
         {
-          to: "/activity",
+          to: "/agents",
           search: { profile: pubkey },
         },
         behavior,
@@ -201,27 +183,9 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  const goHireRoles = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation({ to: "/hire/roles" }, behavior),
-    [commitNavigation],
-  );
-
   const goCompanyMap = React.useCallback(
     (behavior?: NavigationBehavior) =>
       commitNavigation({ to: "/company/map" }, behavior),
-    [commitNavigation],
-  );
-
-  const goHireRolePack = React.useCallback(
-    (personaId?: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/hire/role-pack",
-          search: { personaId },
-        },
-        behavior,
-      ),
     [commitNavigation],
   );
 
@@ -298,6 +262,27 @@ export function useAppNavigation() {
         {
           to: "/sales/lead/$prospectId",
           params: { prospectId: leadId },
+        },
+        behavior,
+      ),
+    [commitNavigation],
+  );
+
+  // Stage 1 of "strip to core": these four screens are unreachable (their
+  // routes redirect to the map home). The helpers stay only so the dead screens
+  // still compile; stage 2 deletes the screens and these helpers together.
+  const goHireRoles = React.useCallback(
+    (behavior?: NavigationBehavior) =>
+      commitNavigation({ to: "/hire/roles" }, behavior),
+    [commitNavigation],
+  );
+
+  const goHireRolePack = React.useCallback(
+    (personaId?: string, behavior?: NavigationBehavior) =>
+      commitNavigation(
+        {
+          to: "/hire/role-pack",
+          search: { personaId },
         },
         behavior,
       ),
@@ -482,8 +467,6 @@ export function useAppNavigation() {
 
   return {
     closeSettings,
-    goActivity,
-    goActivityProfile,
     goAgents,
     goAgentProfile,
     goAskDetail,
@@ -491,6 +474,7 @@ export function useAppNavigation() {
     goClient,
     goClients,
     goHome,
+    goMapProfilePanel,
     goNeedsYou,
     goLead,
     goTeam,
@@ -498,19 +482,17 @@ export function useAppNavigation() {
     goTeamEdit,
     goTeamPause,
     goTeamArchive,
-    goHireRoles,
     goCompanyMap,
+    goHireRoles,
     goHireRolePack,
+    goWork,
+    goWorkItem,
     goHireConfigure,
     goHireReview,
     goHireSuccess,
-    goPower,
-    goToday,
     goNewMessage,
     goProfile,
     goSettings,
-    goWork,
-    goWorkItem,
     openSearchHit,
   };
 }

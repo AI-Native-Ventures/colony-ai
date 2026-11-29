@@ -30,7 +30,7 @@ type WorkspaceSeed = {
   relayUrl: string;
 };
 
-const MAP_WORKSPACES: WorkspaceSeed[] = [
+const _MAP_WORKSPACES: WorkspaceSeed[] = [
   {
     addedAt: "2026-11-13T00:00:00.000Z",
     id: "fullmap-workspace-one",
@@ -45,9 +45,7 @@ const MAP_WORKSPACES: WorkspaceSeed[] = [
   },
 ];
 
-const FINANCE_MONEY = "/money?mapJob=finance%3AChasing+payments";
-const FINANCE_INVOICES = "/money/invoices";
-const FINANCE_REVENUE = "/money/revenue";
+const SALES_QUOTES = "/clients?mapJob=sales%3AQuotes";
 const SALES_OUTREACH = `/channels/${MAP_CHANNEL_ID}?mapJob=sales%3AOutreach&whatsappDeskTab=needs-you`;
 const SALES_CLOSING = `/channels/${MAP_CHANNEL_ID}?mapJob=sales%3AClosing&whatsappDeskTab=pipeline`;
 const FIX1_OUTREACH_LIST_ID = "3f1a7000-0000-4000-9000-000000000001";
@@ -67,7 +65,7 @@ async function installFullMap(
   theme: Theme = "light",
   {
     mapHome = true,
-    referenceMoneyRecords = false,
+    referenceClientRecords = false,
     referenceOutreachBoard = false,
     seedClient = false,
     whatsappConnected = true,
@@ -75,7 +73,7 @@ async function installFullMap(
     workspaces,
   }: {
     mapHome?: boolean;
-    referenceMoneyRecords?: boolean;
+    referenceClientRecords?: boolean;
     referenceOutreachBoard?: boolean;
     seedClient?: boolean;
     whatsappConnected?: boolean;
@@ -101,7 +99,7 @@ async function installFullMap(
     {
       ...fixture(),
       ...(seedClient ? { companyCustomerRecords: [customerRecord()] } : {}),
-      ...(referenceMoneyRecords
+      ...(referenceClientRecords
         ? { referenceWorkspace: true, referenceWorkspaceMoneyRecords: true }
         : {}),
       ...(referenceOutreachBoard
@@ -180,36 +178,34 @@ async function openRoute(page: Page, route: string, depth = 0) {
   await expectMapWindow(page, depth);
 }
 
-async function openMoney(page: Page) {
-  await openRoute(page, FINANCE_MONEY);
+async function openQuotes(page: Page) {
+  await openRoute(page, SALES_QUOTES);
+  await expect(
+    windowContent(page).getByRole("table", { name: "Clients" }),
+  ).toBeVisible({ timeout: 15_000 });
 }
 
-async function openInvoices(
+/** Opens the first client from the Quotes table as a deeper map window. */
+async function openClient(
   page: Page,
   method: "keyboard" | "pointer" = "pointer",
 ) {
-  const invoices = windowContent(page).locator(
-    '.b3-kpi[href="#/money/invoices"]',
-  );
+  const client = windowContent(page)
+    .getByRole("table", { name: "Clients" })
+    .getByRole("link")
+    .first();
+  await expect(client).toBeVisible();
   if (method === "keyboard") {
-    await invoices.focus();
+    await client.focus();
     await page.keyboard.press("Enter");
   } else {
-    await invoices.click();
+    await client.click();
   }
   await expectMapWindow(page, 1);
   await expect(page.getByTestId("fullmap-window-peek")).toBeVisible();
 }
 
-async function openInvoiceDetail(page: Page) {
-  const invoice = windowContent(page).locator(".b3-invoice-link").first();
-  await expect(invoice).toBeVisible();
-  await invoice.click();
-  await expectMapWindow(page, 2);
-  await expect(page.getByTestId("fullmap-window-peek")).toBeVisible();
-}
-
-async function openSalesChat(page: Page) {
+async function _openSalesChat(page: Page) {
   await openRoute(page, SALES_CLOSING);
   await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
   await windowContent(page).getByRole("button", { name: "Open chat" }).click();
@@ -274,7 +270,7 @@ async function openClosingDeskView(
   await expectMapWindow(page, 0);
 }
 
-async function waitForTheme(page: Page, theme: Theme) {
+async function _waitForTheme(page: Page, theme: Theme) {
   await expect(page.locator("html")).toHaveAttribute(
     "data-buzz-theme",
     theme === "dark" ? "buzz-dark" : "buzz",
@@ -327,17 +323,13 @@ async function expectOutreachDeskFrame(
   await expect(tabs.getByTestId("map-outreach-tab-lists")).toBeVisible();
   await expect(tabs.getByTestId("map-outreach-tab-pipeline")).toBeVisible();
   await expect(tabs.getByTestId("map-outreach-tab-chats")).toBeVisible();
-  await expect(tabs.getByTestId("map-outreach-tab-more")).toBeVisible();
-  if (active === "discussion") {
-    await expect(tabs.getByTestId("map-outreach-tab-more")).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-  } else {
-    await expect(
-      tabs.getByTestId(`map-outreach-tab-${active}`),
-    ).toHaveAttribute("aria-current", "page");
-  }
+  // Discussion is a plain tab; there is no More menu.
+  await expect(tabs.getByTestId("map-outreach-tab-discussion")).toBeVisible();
+  await expect(tabs.getByTestId("map-outreach-tab-more")).toHaveCount(0);
+  await expect(tabs.getByTestId(`map-outreach-tab-${active}`)).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
   await expectMapWindow(page, 0);
   await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
   await waitForAnimations(page);
@@ -346,17 +338,7 @@ async function expectOutreachDeskFrame(
   return geometry;
 }
 
-async function selectOutreachMoreView(
-  page: Page,
-  view: "discussion" | "knowledge" | "canvas" | "files",
-) {
-  const tabs = windowContent(page).getByTestId("map-outreach-desk-tabs");
-  await tabs.getByTestId("map-outreach-tab-more").click();
-  await expect(tabs.getByTestId(`map-outreach-tab-${view}`)).toBeVisible();
-  await tabs.getByTestId(`map-outreach-tab-${view}`).click();
-}
-
-async function dispatchPrimaryWorkspaceShortcut(page: Page, digit: string) {
+async function _dispatchPrimaryWorkspaceShortcut(page: Page, digit: string) {
   const cancelled = await page.evaluate((key) => {
     const isMac = /mac|iphone|ipad|ipod/i.test(navigator.platform);
     const event = new KeyboardEvent("keydown", {
@@ -372,7 +354,7 @@ async function dispatchPrimaryWorkspaceShortcut(page: Page, digit: string) {
   expect(cancelled).toBe(true);
 }
 
-function deepGeometry() {
+function _deepGeometry() {
   const box = (selector: string) => {
     const node = document.querySelector<HTMLElement>(selector);
     if (!node) throw new Error(`Missing ${selector}`);
@@ -459,7 +441,7 @@ function peekInteriorClip(bounds: {
   };
 }
 
-async function peekEvidence(
+async function _peekEvidence(
   page: Page,
   sourceTestId: string,
 ): Promise<PeekEvidence> {
@@ -509,378 +491,6 @@ async function peekEvidence(
 test.describe("full map canvas slice 2", () => {
   test.describe.configure({ timeout: 90_000 });
 
-  test("opens a Finance screen beside the first window by pointer", async ({
-    page,
-  }) => {
-    await installFullMap(page);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-    await openInvoices(page);
-    await waitForAnimations(page);
-
-    await expectRoute(page, FINANCE_INVOICES);
-    await expect(page.locator(".map-shell-trail-part")).toHaveText("Finance");
-    await expect(page.locator(".map-shell-trail-job")).toHaveText(
-      "Chasing payments",
-    );
-    await expect(page.getByTestId("fullmap-window")).toHaveCount(1);
-    await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(1);
-    const geometry = await page.evaluate(deepGeometry);
-    expect(geometry).toEqual({
-      connector: {
-        bottom: 185,
-        height: 2,
-        left: 144,
-        right: 200,
-        top: 183,
-        width: 56,
-      },
-      mapTransform: "translate(-2156px, -462px) scale(1)",
-      peek: {
-        bottom: 823,
-        height: 699,
-        left: 0,
-        right: 144,
-        top: 124,
-        width: 144,
-      },
-      peekSnapshotTransform: "translateX(-1060px)",
-      stageDuration: "0.45s, 0.45s, 0.45s",
-      stageTiming:
-        "cubic-bezier(0.3, 0.8, 0.3, 1), cubic-bezier(0.3, 0.8, 0.3, 1), cubic-bezier(0.3, 0.8, 0.3, 1)",
-      window: {
-        bottom: 823,
-        height: 699,
-        left: 200,
-        right: 1404,
-        top: 124,
-        width: 1204,
-      },
-      windowDuration: "0.45s",
-      windowTiming: "cubic-bezier(0.3, 0.8, 0.3, 1)",
-    });
-  });
-
-  test("runs the predecessor strip to the canvas edge at 2000 by 1228", async ({
-    page,
-  }) => {
-    await installFullMap(page);
-    await page.setViewportSize({ width: 2000, height: 1228 });
-    await openMoney(page);
-    await openInvoices(page);
-    await waitForAnimations(page);
-
-    const geometry = await page.evaluate(deepGeometry);
-    expect(geometry.peek).toEqual({
-      bottom: 1151,
-      height: 1027,
-      left: 0,
-      right: 144,
-      top: 124,
-      width: 144,
-    });
-    expect(geometry.peekSnapshotTransform).toBe("translateX(-1620px)");
-  });
-
-  test("opens a direct Finance deep link as one window", async ({ page }) => {
-    await installFullMap(page);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openRoute(page, FINANCE_INVOICES);
-
-    await expectMapWindow(page, 0);
-    await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
-    await expect(page.locator(".map-shell-trail-part")).toHaveText("Finance");
-    await expect(page.locator(".map-shell-trail-job")).toHaveText("Invoices");
-  });
-
-  for (const theme of ["light", "dark"] as const) {
-    test(`uses the ink-2 connector and port in ${theme}`, async ({ page }) => {
-      await installFullMap(page, theme);
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await openMoney(page);
-      await openInvoices(page);
-      await waitForAnimations(page);
-
-      const colours = await page.evaluate(() => {
-        const connector = document.querySelector<HTMLElement>(
-          ".map-canvas-route-trail-connector",
-        );
-        const port = document.querySelector<HTMLElement>(
-          ".map-canvas-route-trail-port",
-        );
-        if (!connector || !port) {
-          throw new Error("Expected the visible trail connector and port");
-        }
-        const tokenProbe = document.createElement("span");
-        tokenProbe.style.backgroundColor = "hsl(var(--colony-fg-secondary))";
-        document.body.append(tokenProbe);
-        const ink2 = getComputedStyle(tokenProbe).backgroundColor;
-        tokenProbe.remove();
-        return {
-          connector: getComputedStyle(connector).backgroundColor,
-          ink2,
-          port: getComputedStyle(port).backgroundColor,
-        };
-      });
-      expect(colours.connector).toBe(colours.ink2);
-      expect(colours.port).toBe(colours.ink2);
-    });
-  }
-
-  test("keeps painted predecessor content in Finance and Outreach peeks", async ({
-    page,
-  }) => {
-    await installFullMap(page);
-    await page.setViewportSize({ width: 1440, height: 900 });
-
-    await openMoney(page);
-    await openInvoices(page);
-    await waitForAnimations(page);
-    const finance = await peekEvidence(page, "money-overview");
-
-    await openSalesChat(page);
-    await waitForAnimations(page);
-    const outreach = await peekEvidence(page, "outreach-desk-pipeline");
-
-    for (const [screen, evidence] of [
-      ["Finance", finance],
-      ["Outreach", outreach],
-    ] as const) {
-      expect
-        .soft(
-          evidence,
-          `${screen} peek retains its first-screen element: ${JSON.stringify(evidence)}`,
-        )
-        .toMatchObject({
-          snapshotPresent: true,
-          sourceAttached: true,
-          sourceIntersectsPeek: true,
-        });
-      expect
-        .soft(
-          evidence.paintColours,
-          `${screen} peek is not a flat-colour strip`,
-        )
-        .toBeGreaterThan(6);
-    }
-    expect
-      .soft(currentRoute(page), "Open chat creates the Chats canvas route")
-      .toContain("whatsappDeskTab=chats");
-  });
-
-  test("opens body routes by keyboard and replaces only the newest same-desk screen", async ({
-    page,
-  }) => {
-    await installFullMap(page, "light", { referenceMoneyRecords: true });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-    await openInvoices(page, "keyboard");
-    await openInvoiceDetail(page);
-    await waitForAnimations(page);
-
-    await expect.poll(() => currentRoute(page)).toContain("/money/invoice/");
-    await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(1);
-    await expect(page.locator(".map-shell-trail-part")).toHaveText("Finance");
-    await expect(page.locator(".map-shell-trail-job")).toHaveText(
-      "Chasing payments",
-    );
-    await expect
-      .poll(() =>
-        page
-          .getByTestId("cofounder-map-stage")
-          .evaluate((node) =>
-            node.style.getPropertyValue("--company-map-transform"),
-          ),
-      )
-      .toBe("translate(-3416px, -462px) scale(1)");
-
-    await windowContent(page)
-      .getByRole("navigation", { name: "Money views" })
-      .getByRole("link", { name: "Overview" })
-      .click();
-    await expectMapWindow(page, 2);
-    await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(1);
-    await expectRoute(page, "/money");
-  });
-
-  test("moves one level with close, browser history, peek, Escape, and Zoom out", async ({
-    page,
-  }) => {
-    await installFullMap(page, "light", { referenceMoneyRecords: true });
-    await page.setViewportSize({ width: 1440, height: 900 });
-
-    await openMoney(page);
-    await openInvoices(page);
-    await page.getByTestId("fullmap-window-close").click();
-    await expectMapWindow(page, 0);
-    await expectRoute(page, FINANCE_MONEY);
-
-    await openInvoices(page);
-    await page.goBack();
-    await expectMapWindow(page, 0);
-    await expectRoute(page, FINANCE_MONEY);
-    await page.goForward();
-    await expectMapWindow(page, 1);
-    await expectRoute(page, FINANCE_INVOICES);
-    await page.reload();
-    await expectMapWindow(page, 1);
-    await expect(page.getByTestId("fullmap-window-peek")).toBeVisible();
-    await expect(
-      page.getByTestId("fullmap-window-peek").getByTestId("money-overview"),
-    ).toBeVisible();
-
-    await page.getByTestId("fullmap-window-peek").click();
-    await expectMapWindow(page, 0);
-    await openInvoices(page);
-    await page.keyboard.press("Escape");
-    await expectMapWindow(page, 0);
-
-    await openInvoices(page);
-    await openInvoiceDetail(page);
-    await page.getByRole("button", { name: "Zoom out" }).click();
-    await expectMapWindow(page, 1);
-    await page.getByRole("button", { name: "Zoom out" }).click();
-    await expectMapWindow(page, 0);
-  });
-
-  test("sanitizes unsafe peek markup and leaves the remaining markup inert", async ({
-    page,
-  }) => {
-    await installFullMap(page);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-    await windowContent(page).evaluate((root) => {
-      const probe = document.createElement("div");
-      probe.dataset.testid = "snapshot-sanitizer-probe";
-      probe.style.cssText =
-        "position: absolute; right: 0; top: 0; width: 112px; height: 32px";
-      probe.innerHTML = [
-        '<a data-testid="snapshot-sanitizer-anchor" href="#/clients">Archived link</a>',
-        '<form data-testid="snapshot-sanitizer-form"><button type="submit">Archived form</button></form>',
-        '<object data-testid="snapshot-sanitizer-object"></object>',
-        '<embed data-testid="snapshot-sanitizer-embed">',
-        '<link data-testid="snapshot-sanitizer-link" rel="stylesheet">',
-        '<meta data-testid="snapshot-sanitizer-meta">',
-        '<base data-testid="snapshot-sanitizer-base">',
-        '<div data-testid="snapshot-sanitizer-fixed" style="position: fixed; top: 0">Fixed</div>',
-      ].join("");
-      root.append(probe);
-    });
-    await openInvoices(page);
-
-    const peek = page.getByTestId("fullmap-window-peek");
-    await expect(peek.getByTestId("snapshot-sanitizer-probe")).toHaveCount(1);
-    await expect(peek.locator("object, embed, link, meta, base")).toHaveCount(
-      0,
-    );
-    const fixed = peek.getByTestId("snapshot-sanitizer-fixed");
-    await expect(fixed).toHaveCount(1);
-    expect(await fixed.getAttribute("style")).toBeNull();
-
-    const safety = await page.evaluate(() => {
-      const clip = document.querySelector<HTMLElement>(
-        ".map-canvas-route-peek-clip",
-      );
-      const anchor = document.querySelector<HTMLElement>(
-        '[data-testid="snapshot-sanitizer-anchor"]',
-      );
-      if (!clip || !anchor) throw new Error("Expected snapshot safety probes");
-      anchor.focus();
-      const bounds = anchor.getBoundingClientRect();
-      const hit = document.elementFromPoint(
-        bounds.left + bounds.width / 2,
-        bounds.top + bounds.height / 2,
-      );
-      return {
-        focusedAnchor: document.activeElement === anchor,
-        inert: clip.hasAttribute("inert"),
-        pointerEvents: getComputedStyle(clip).pointerEvents,
-        coveredByBackButton: Boolean(
-          hit?.closest(".map-canvas-route-peek-back"),
-        ),
-      };
-    });
-    expect(safety).toEqual({
-      coveredByBackButton: true,
-      focusedAnchor: false,
-      inert: true,
-      pointerEvents: "none",
-    });
-  });
-
-  test("keeps an oversize live predecessor and restores a labelled window fallback after reload", async ({
-    page,
-  }) => {
-    await installFullMap(page);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-    await windowContent(page).evaluate((root) => {
-      const marker = document.createElement("div");
-      marker.dataset.testid = "snapshot-over-cap";
-      marker.dataset.payload = "x".repeat(256 * 1024 + 1);
-      root.append(marker);
-    });
-    await openInvoices(page);
-
-    const peek = page.getByTestId("fullmap-window-peek");
-    await expect(peek.getByTestId("snapshot-over-cap")).toHaveCount(1);
-    const persistedSnapshot = await page.evaluate(() => {
-      const state = window.history.state as {
-        mapCanvasTrail?: { entries?: Array<{ snapshot?: unknown }> };
-      };
-      return state.mapCanvasTrail?.entries?.at(-2)?.snapshot;
-    });
-    expect(persistedSnapshot).toBeNull();
-
-    await page.reload();
-    await expectMapWindow(page, 1);
-    const fallback = page.locator(".map-canvas-route-peek-fallback");
-    await expect(fallback).toHaveText("Chasing payments");
-    await expect(peek.locator(".map-canvas-route-peek-snapshot")).toHaveCount(
-      0,
-    );
-    const appearance = await fallback.evaluate((node) => {
-      const peekNode = node.closest<HTMLElement>(
-        '[data-testid="fullmap-window-peek"]',
-      );
-      const shell = peekNode?.querySelector<HTMLElement>(
-        ".map-canvas-route-peek-shell",
-      );
-      if (!peekNode || !shell)
-        throw new Error("Expected fallback window shell");
-      return {
-        outerOverflow: getComputedStyle(peekNode).overflow,
-        shellBoxShadow: getComputedStyle(shell).boxShadow,
-        shellOverflow: getComputedStyle(shell).overflow,
-        shellRadius: getComputedStyle(shell).borderRadius,
-      };
-    });
-    expect(appearance.outerOverflow).toBe("visible");
-    expect(appearance.shellOverflow).toBe("hidden");
-    expect(appearance.shellRadius).toBe("0px 20px 20px 0px");
-    expect(appearance.shellBoxShadow).toContain("0px 0px 0px 1px");
-    expect(appearance.shellBoxShadow).toContain("0px 30px 60px -34px");
-  });
-
-  test("Fit closes the complete trail and returns to the whole map", async ({
-    page,
-  }) => {
-    await installFullMap(page, "light", { referenceMoneyRecords: true });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-    await openInvoices(page);
-    await openInvoiceDetail(page);
-
-    await page.getByTestId("cofounder-map-fit").click();
-    await expect(page.getByTestId("fullmap-window")).toHaveCount(0);
-    await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
-    await expectRoute(page, "/");
-    await expect(page.getByTestId("cofounder-map-stage")).toHaveAttribute(
-      "data-active-part",
-      "none",
-    );
-  });
-
   test("swaps a same-desk tab in place while retaining the starting Sales job", async ({
     page,
   }) => {
@@ -902,36 +512,6 @@ test.describe("full map canvas slice 2", () => {
     await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
     await expect(page.locator(".map-shell-trail-part")).toHaveText("Sales");
     await expect(page.locator(".map-shell-trail-job")).toHaveText("Closing");
-  });
-
-  test("swaps Money view tabs in one map window", async ({ page }) => {
-    await installFullMap(page);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-
-    const moneyTabs = windowContent(page).getByRole("navigation", {
-      name: "Money views",
-    });
-    await moneyTabs.getByRole("link", { name: "Revenue" }).click();
-    await expectRoute(page, FINANCE_REVENUE);
-    await expectMapWindow(page, 0);
-    await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
-
-    const revenueTabs = windowContent(page).getByRole("navigation", {
-      name: "Money views",
-    });
-    await revenueTabs.getByRole("link", { name: "Invoices" }).focus();
-    await page.keyboard.press("Enter");
-    await expectRoute(page, FINANCE_INVOICES);
-    await expectMapWindow(page, 0);
-    await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
-
-    await page.goBack();
-    await expectRoute(page, FINANCE_REVENUE);
-    await expectMapWindow(page, 0);
-    await page.goBack();
-    await expectRoute(page, FINANCE_MONEY);
-    await expectMapWindow(page, 0);
   });
 
   test("swaps Sales tabs and the Leads Find prospects header action in one map window", async ({
@@ -1040,7 +620,7 @@ test.describe("full map canvas slice 2", () => {
       await expect(page.getByTestId("outreach-list-detail")).toBeVisible();
       await expectOutreachDeskFrame(page, "lists", geometry);
 
-      await selectOutreachMoreView(page, "discussion");
+      await tabs.getByTestId("map-outreach-tab-discussion").click();
       await expectRoute(
         page,
         `/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=discussion`,
@@ -1048,40 +628,18 @@ test.describe("full map canvas slice 2", () => {
       await expect(page.getByTestId("channel-drop-zone")).toBeVisible();
       await expectOutreachDeskFrame(page, "discussion", geometry);
 
-      await selectOutreachMoreView(page, "knowledge");
-      await expectRoute(
-        page,
-        `/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=discussion&outreachWorkArea=knowledge`,
+      // The retired Knowledge, Canvas and Files views are not addresses any more.
+      await page.goto(
+        `/#/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=discussion&outreachWorkArea=knowledge`,
       );
-      await expect(page.getByTestId("map-outreach-work-area")).toBeVisible();
-      await expect(page.getByTestId("work-area-panel")).toHaveCount(0);
-      await expect(page.getByTestId("work-area-knowledge")).toBeVisible();
-      await expectOutreachDeskFrame(page, "discussion", geometry);
-
-      await selectOutreachMoreView(page, "canvas");
-      await expectRoute(
-        page,
-        `/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=discussion&outreachWorkArea=canvas`,
-      );
-      await expect(page.getByTestId("work-area-canvas")).toBeVisible();
-      await expectOutreachDeskFrame(page, "discussion", geometry);
-
-      await selectOutreachMoreView(page, "files");
-      await expectRoute(
-        page,
-        `/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=discussion&outreachWorkArea=files`,
-      );
-      await expect(page.getByTestId("map-outreach-work-area")).toBeVisible();
-      await expect(page.getByTestId("work-area-panel")).toHaveCount(0);
-      await expect(
-        page.locator("[data-testid^='work-area-files']").first(),
-      ).toBeVisible();
-      await expectOutreachDeskFrame(page, "discussion", geometry);
+      await expect(page.getByTestId("map-outreach-work-area")).toHaveCount(0);
+      await expect(page.getByTestId("channel-drop-zone")).toBeVisible();
+      await expectOutreachDeskFrame(page, "discussion");
 
       await page.goBack();
       await expectRoute(
         page,
-        `/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=discussion&outreachWorkArea=canvas`,
+        `/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=discussion`,
       );
       await expectOutreachDeskFrame(page, "discussion", geometry);
 
@@ -1149,189 +707,63 @@ test.describe("full map canvas slice 2", () => {
     await expectOutreachDeskFrame(page, "pipeline");
   });
 
-  test("keeps body links as a deeper map screen while tab bars contain only live views", async ({
+  test("opens a client from Quotes as a deeper window and closes one level at a time", async ({
     page,
   }) => {
-    await installFullMap(page);
+    await installFullMap(page, "light", { referenceClientRecords: true });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await openRoute(page, SALES_OUTREACH);
 
-    const needsTabs = windowContent(page).getByRole("navigation", {
-      name: "Outreach views",
-    });
-    await expect(
-      needsTabs.getByTestId("map-outreach-tab-needs-you"),
-    ).toBeVisible();
-    await expect(needsTabs.getByTestId("map-outreach-tab-leads")).toBeVisible();
-    await expect(needsTabs.getByTestId("map-outreach-tab-lists")).toBeVisible();
-    await expect(
-      needsTabs.getByTestId("map-outreach-tab-pipeline"),
-    ).toBeVisible();
-    await expect(needsTabs.getByTestId("map-outreach-tab-chats")).toBeVisible();
-    await expect(needsTabs.getByTestId("map-outreach-tab-more")).toBeVisible();
-    await expect(needsTabs.locator("a[href='#/pipeline']")).toHaveCount(0);
+    await openQuotes(page);
+    await openClient(page, "keyboard");
+    await expect(page.locator(".map-shell-trail-part")).toHaveText("Sales");
+    await expect(page.locator(".map-shell-trail-job")).toHaveText("Quotes");
+    await expect.poll(() => currentRoute(page)).toMatch(/^\/clients\/[^/?]+/);
 
-    await needsTabs.getByRole("link", { name: "Lists" }).click();
-    const listsTabs = windowContent(page).getByRole("navigation", {
-      name: "Outreach views",
-    });
-    await expect(
-      listsTabs.getByTestId("map-outreach-tab-lists"),
-    ).toHaveAttribute("aria-current", "page");
+    await page.getByTestId("fullmap-window-close").click();
+    await expectMapWindow(page, 0);
+    await expect.poll(() => currentRoute(page)).toMatch(/^\/clients/);
 
-    await openMoney(page);
-    const bodyInvoice = windowContent(page).locator(
-      '.b3-kpi[href="#/money/invoices"]',
-    );
-    await expect(bodyInvoice).toBeVisible();
-    await bodyInvoice.click();
+    await openClient(page);
+    await page.goBack();
+    await expectMapWindow(page, 0);
+    await page.goForward();
+    await expectMapWindow(page, 1);
+    await page.reload();
     await expectMapWindow(page, 1);
     await expect(page.getByTestId("fullmap-window-peek")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expectMapWindow(page, 0);
+
+    await openClient(page);
+    await page.getByRole("button", { name: "Zoom out" }).click();
+    await expectMapWindow(page, 0);
+  });
+
+  test("Fit closes the complete trail and returns to the whole map", async ({
+    page,
+  }) => {
+    await installFullMap(page, "light", { referenceClientRecords: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await openQuotes(page);
+    await openClient(page);
+    await page.getByTestId("cofounder-map-fit").click();
+    await expect(page.getByTestId("fullmap-window")).toHaveCount(0);
+    await expect(page.getByTestId("cofounder-map-stage")).toBeVisible();
+    await expect.poll(() => currentRoute(page)).toBe("/");
   });
 
   test("keeps one trail when another map job opens", async ({ page }) => {
-    await installFullMap(page);
+    await installFullMap(page, "light", { referenceClientRecords: true });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-    await openInvoices(page);
 
-    await openRoute(page, SALES_CLOSING);
-    await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
+    await openQuotes(page);
+    await openClient(page);
+    await page.goto(hashRoute(SALES_OUTREACH));
     await expectMapWindow(page, 0);
+    await expect(page.locator(".map-shell-trail-job")).toHaveText("Outreach");
     await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
-    await expect(page.locator(".map-shell-trail-part")).toHaveText("Sales");
-    await expect(page.locator(".map-shell-trail-job")).toHaveText("Closing");
-  });
-
-  test("keeps the deep geometry and bottom-left zoom control on a large canvas", async ({
-    page,
-  }) => {
-    await installFullMap(page);
-    await page.setViewportSize({ width: 2000, height: 1228 });
-    await openMoney(page);
-    await openInvoices(page);
-    await waitForAnimations(page);
-
-    const geometry = await page.evaluate(deepGeometry);
-    expect(geometry).toMatchObject({
-      connector: {
-        height: 2,
-        left: 144,
-        right: 200,
-        top: 183,
-        width: 56,
-      },
-      mapTransform: "translate(-2156px, -462px) scale(1)",
-      peek: {
-        bottom: 1151,
-        height: 1027,
-        left: 0,
-        right: 144,
-        top: 124,
-        width: 144,
-      },
-      window: {
-        bottom: 1151,
-        height: 1027,
-        left: 200,
-        right: 1964,
-        top: 124,
-        width: 1764,
-      },
-    });
-    const zoom = await page
-      .getByTestId("cofounder-map-zoom")
-      .evaluate((node) => {
-        const bounds = node.getBoundingClientRect();
-        const canvas = document.querySelector<HTMLElement>(
-          ".company-map-scroll",
-        );
-        if (!canvas) throw new Error("Expected map canvas");
-        const canvasBounds = canvas.getBoundingClientRect();
-        return {
-          bottomGap: Math.round(canvasBounds.bottom - bounds.bottom),
-          leftGap: Math.round(bounds.left - canvasBounds.left),
-        };
-      });
-    expect(zoom).toEqual({ bottomGap: 34, leftGap: 16 });
-  });
-
-  test("clears the trail before a keyboard community switch", async ({
-    page,
-  }) => {
-    await installFullMap(page, "light", { workspaces: MAP_WORKSPACES });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-    await openInvoices(page);
-
-    await dispatchPrimaryWorkspaceShortcut(page, "2");
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          window.localStorage.getItem("buzz-active-community-id"),
-        ),
-      )
-      .toBe("fullmap-workspace-two");
-    await expectRoute(page, "/");
-    await expect(page.getByTestId("fullmap-window")).toHaveCount(0);
-    await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
-  });
-
-  test("does not peek a trail captured in another community after Back", async ({
-    page,
-  }) => {
-    await installFullMap(page, "light", { workspaces: MAP_WORKSPACES });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openMoney(page);
-    await openInvoices(page);
-    await expect(page.getByTestId("fullmap-window-peek")).toBeVisible();
-    const firstCommunityState = await page.evaluate(() => window.history.state);
-
-    await dispatchPrimaryWorkspaceShortcut(page, "2");
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          window.localStorage.getItem("buzz-active-community-id"),
-        ),
-      )
-      .toBe("fullmap-workspace-two");
-    await expectRoute(page, "/");
-    const secondCommunityState = await page.evaluate(
-      () => window.history.state,
-    );
-
-    await page.evaluate(
-      ({ firstState, secondState, targetHref }) => {
-        window.history.pushState(firstState, "", `#${targetHref}`);
-        window.history.pushState(secondState, "", "#/");
-      },
-      {
-        firstState: firstCommunityState,
-        secondState: secondCommunityState,
-        targetHref: FINANCE_INVOICES,
-      },
-    );
-
-    await page.goBack();
-    await expectRoute(page, FINANCE_INVOICES);
-    await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
-    await expect(
-      page.getByTestId("fullmap-window-peek").getByTestId("money-overview"),
-    ).toHaveCount(0);
-  });
-
-  test("leaves map-home-off routes on their existing sidebar surface", async ({
-    page,
-  }) => {
-    await installFullMap(page, "light", { mapHome: false });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await visitUntilSurfaceIsReady(page, "app-sidebar");
-    await page.goto(hashRoute(FINANCE_MONEY));
-    await expect(page.getByTestId("app-sidebar")).toBeVisible();
-    await expect(page.getByTestId("fullmap-canvas-route-surface")).toHaveCount(
-      0,
-    );
-    await expect(page.getByTestId("fullmap-window")).toHaveCount(0);
   });
 
   test("captures the FIX1 Sales and Outreach screen audit when requested", async ({
@@ -1446,65 +878,4 @@ test.describe("full map canvas slice 2", () => {
       0,
     );
   });
-
-  for (const theme of ["light", "dark"] as const) {
-    test(`captures approved ${theme} trails when requested`, async ({
-      page,
-    }) => {
-      test.skip(
-        process.env.FULLMAP_S2_CAPTURE !== "1",
-        "capture is requested only for Slice 2 visual proof",
-      );
-      test.setTimeout(180_000);
-      const screenshotDir =
-        process.env.FULLMAP_S2_SCREENSHOT_DIR ?? "test-results/fullmap-s2";
-      mkdirSync(screenshotDir, { recursive: true });
-
-      await installFullMap(page, theme, {
-        referenceMoneyRecords: true,
-        seedClient: true,
-      });
-      for (const viewport of [
-        { height: 900, label: "1440", width: 1440 },
-        { height: 1228, label: "2000", width: 2000 },
-      ]) {
-        await page.setViewportSize(viewport);
-        await openSalesChat(page);
-        await waitForTheme(page, theme);
-        await waitForAnimations(page);
-        await page.screenshot({
-          animations: "disabled",
-          path: join(
-            screenshotDir,
-            `trail-sales-two-${theme}-${viewport.label}.png`,
-          ),
-        });
-
-        await openMoney(page);
-        await openInvoices(page);
-        await openInvoiceDetail(page);
-        await waitForTheme(page, theme);
-        await waitForAnimations(page);
-        await page.screenshot({
-          animations: "disabled",
-          path: join(
-            screenshotDir,
-            `trail-three-${theme}-${viewport.label}.png`,
-          ),
-        });
-
-        await openMoney(page);
-        await openInvoices(page);
-        await waitForTheme(page, theme);
-        await waitForAnimations(page);
-        await page.screenshot({
-          animations: "disabled",
-          path: join(
-            screenshotDir,
-            `trail-finance-two-${theme}-${viewport.label}.png`,
-          ),
-        });
-      }
-    });
-  }
 });

@@ -10,6 +10,7 @@ import type {
 } from "@/features/cofounder/cofounderRecords";
 import { companyMapJobDoer } from "@/features/cofounder/companyMapAssignments";
 import {
+  COMPANY_MAP_JOBS,
   FUNCTION_DESCRIPTIONS,
   FUNCTION_DETAILS,
   FUNCTION_ORDER,
@@ -19,8 +20,8 @@ import {
   companyMapJobKey,
   companyMapWindowSearch,
   getCompanyMapJobRoute,
-  isCompanyMapJobFallback,
 } from "@/features/cofounder/companyMapJobRoutes";
+import { companyMapPartClickAction } from "@/features/cofounder/companyMapPartAction";
 import { prebuiltHeadForFunction } from "@/features/cofounder/prebuiltAgents";
 import { prebuiltAgentAvatarDataUrl } from "@/features/cofounder/prebuiltAgentAvatar";
 import type {
@@ -225,17 +226,16 @@ function PhoneJobLink({
   children: ReactNode;
 }) {
   const route = getCompanyMapJobRoute(functionId, jobName);
-  const fallback = isCompanyMapJobFallback(functionId, jobName);
+  if (!route) return null;
   const retainsLegacyOutreachLeads =
     functionId === "sales" && jobName === "Outreach";
   const mapWindowSearch = companyMapWindowSearch(functionId, jobName);
   const testProps = {
-    "aria-label": fallback
-      ? `${jobName}. No screen for this job yet. Opens ${FUNCTION_DETAILS[functionId].name}.`
-      : route.kind === "whatsapp" &&
-          !whatsappChannelId &&
-          !retainsLegacyOutreachLeads
-        ? `${jobName}. WhatsApp is not set up. Opens ${FUNCTION_DETAILS[functionId].name}.`
+    "aria-label":
+      route.kind === "whatsapp" &&
+      !whatsappChannelId &&
+      !retainsLegacyOutreachLeads
+        ? `${jobName}. WhatsApp is not set up. Opens Outreach setup.`
         : count > 0
           ? `${jobName}, ${countLabel(count)}`
           : jobName,
@@ -268,20 +268,7 @@ function PhoneJobLink({
       </Link>
     );
   }
-  if (route.kind === "work") {
-    return (
-      <Link
-        {...testProps}
-        className="company-map-job-link"
-        params={{ workSurface: "work" }}
-        search={mapWindowSearch}
-        to="/$workSurface"
-      >
-        {children}
-      </Link>
-    );
-  }
-  if (route.kind === "whatsapp" && whatsappChannelId) {
+  if (whatsappChannelId) {
     return (
       <Link
         {...testProps}
@@ -297,14 +284,12 @@ function PhoneJobLink({
       </Link>
     );
   }
-  const target = route.kind === "part" ? route.functionId : functionId;
   return (
     <Link
       {...testProps}
       className="company-map-job-link"
-      params={{ function: target }}
-      search={mapWindowSearch}
-      to="/company/function/$function"
+      search={{ mapJob: mapWindowSearch?.mapJob, outreachDeskTab: route.tab }}
+      to="/leads"
     >
       {children}
     </Link>
@@ -514,17 +499,6 @@ function PhoneActionCard({
             Hire {prebuiltHead.name}
           </button>
         ) : null}
-        <Link
-          className={
-            canHireHead
-              ? "company-map-secondary-action"
-              : "company-map-primary-action"
-          }
-          params={{ function: activePart }}
-          to="/company/function/$function"
-        >
-          Open {detail.name}
-        </Link>
         <button
           className="company-map-secondary-action"
           onClick={onClose}
@@ -551,6 +525,7 @@ export function CompanyMapPhone({
   whatsAppChannelId,
   canHirePrebuiltHeads = false,
   onHireHead = () => undefined,
+  onOpenHeadChat = () => undefined,
   onRetryPrebuiltHireStart = () => undefined,
   recentPrebuiltHires,
   prebuiltHireStartups,
@@ -597,6 +572,13 @@ export function CompanyMapPhone({
           const slot = slotFor(functionId, slots);
           const count = countForPart(summary, functionId);
           const expanded = activePart === functionId;
+          const jobs = COMPANY_MAP_JOBS[functionId];
+          const action = companyMapPartClickAction({
+            functionId,
+            headStartFailed:
+              prebuiltHireStartups?.[functionId]?.status === "failed",
+            slot,
+          });
           return (
             <section
               className="company-map-phone-part"
@@ -604,10 +586,19 @@ export function CompanyMapPhone({
               key={functionId}
             >
               <button
-                aria-expanded={expanded}
+                aria-expanded={
+                  action.kind === "open-head-chat" ? undefined : expanded
+                }
                 className="company-map-phone-part-button"
                 data-testid={`cofounder-map-phone-${functionId}`}
-                onClick={() => setActivePart(expanded ? null : functionId)}
+                onClick={() => {
+                  if (action.kind === "open-head-chat") {
+                    setActivePart(null);
+                    void onOpenHeadChat(functionId, action.headPubkey);
+                    return;
+                  }
+                  setActivePart(expanded ? null : functionId);
+                }}
                 type="button"
               >
                 <span className="company-map-phone-part-disc">
@@ -641,12 +632,16 @@ export function CompanyMapPhone({
                   {count > 0 ? count : ""}
                 </span>
                 <span aria-hidden="true" className="company-map-phone-chevron">
-                  {expanded ? "−" : "+"}
+                  {action.kind === "open-head-chat"
+                    ? "›"
+                    : expanded
+                      ? "−"
+                      : "+"}
                 </span>
               </button>
-              {expanded ? (
+              {expanded && jobs.length > 0 ? (
                 <div className="company-map-phone-jobs">
-                  {detail.subFunctions.map((jobName) => {
+                  {jobs.map((jobName) => {
                     const jobCount = countForJob(summary, functionId, jobName);
                     return (
                       <PhoneJobLink
@@ -675,13 +670,7 @@ export function CompanyMapPhone({
                               </span>
                             ) : null}
                           </span>
-                          <span
-                            data-built={
-                              !isCompanyMapJobFallback(functionId, jobName)
-                            }
-                          >
-                            {jobName}
-                          </span>
+                          <span data-built="true">{jobName}</span>
                           <span
                             aria-hidden="true"
                             className="company-map-phone-job-arrow"
@@ -692,13 +681,6 @@ export function CompanyMapPhone({
                       </PhoneJobLink>
                     );
                   })}
-                  <Link
-                    className="company-map-phone-open-part"
-                    params={{ function: functionId }}
-                    to="/company/function/$function"
-                  >
-                    Open {detail.name}
-                  </Link>
                 </div>
               ) : null}
             </section>

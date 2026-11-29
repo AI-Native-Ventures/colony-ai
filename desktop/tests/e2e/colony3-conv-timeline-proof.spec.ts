@@ -123,7 +123,7 @@ async function openLerato(
       ],
     }),
   });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await seedColony3Activity(page);
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
   await page.waitForTimeout(1200);
@@ -367,7 +367,7 @@ test("Channel states board", async ({ page }) => {
     },
     { x: 280, y: 0, width: 1160, height: 960 },
   );
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await page.getByTestId("channel-Sales").click();
   await expect(page.getByTestId("chat-title")).toHaveText("Sales");
   await page.waitForTimeout(1500);

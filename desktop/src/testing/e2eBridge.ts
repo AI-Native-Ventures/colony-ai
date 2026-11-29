@@ -1035,6 +1035,9 @@ type E2eConfig = {
     /** Reject `clear_pending_navigation_deep_links` with this message. */
     clearPendingNavigationDeepLinksError?: string;
     openDmDelayMs?: number;
+    /** Reject `open_dm` with this message, as a relay that cannot start a
+     *  direct chat does in the real app. */
+    openDmError?: string;
     sendMessageDelayMs?: number;
     /** Delay (ms) for `start_managed_agent` so e2e tests can switch the
      *  community mid-startup and observe the fail-closed scope check.
@@ -16793,6 +16796,7 @@ async function handleOpenDm(
   if (delayMs > 0) {
     await new Promise((resolve) => window.setTimeout(resolve, delayMs));
   }
+  if (config?.mock?.openDmError) throw new Error(config.mock.openDmError);
   // After the injected delay, like the real command's post-await check: a
   // caller-captured tenant scope and signer identity must still match the
   // active community/identity.

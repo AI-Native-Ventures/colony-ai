@@ -178,14 +178,10 @@ export function AppShell() {
   const {
     goChannel,
     goHome,
-    goActivity,
-    goPower,
     goNewMessage,
     goAgents,
     goTeam,
     goClients,
-    goWork,
-    goToday,
     goNeedsYou,
     goSettings,
     closeSettings,
@@ -504,9 +500,8 @@ export function AppShell() {
       notificationSettings.settings,
       notificationSettings.setDesktopEnabled,
       true,
-      mapShellEnabled
-        ? location.pathname === "/activity"
-        : selectedView === "home" && !settingsOpen,
+      // The map shell has no activity feed to be looking at.
+      mapShellEnabled ? false : selectedView === "home" && !settingsOpen,
       getChannelReadAt,
       readStateVersion,
       highPriorityUnreadChannelIds,
@@ -693,7 +688,7 @@ export function AppShell() {
       currentPubkey={identityQuery.data?.pubkey}
       fallbackDisplayName={identityQuery.data?.displayName}
       homeBadgeCount={homeBadgeCount}
-      onActivity={() => void goActivity()}
+      onBell={() => void goNeedsYou()}
       onBrowseChannels={handleOpenBrowseChannels}
       onClients={() => void goClients()}
       onCopyWorkspaceLink={() => {
@@ -717,7 +712,6 @@ export function AppShell() {
       onOpenWhatsAppContact={handleOpenWhatsAppContact}
       onOpenWorkspaceSettings={openWorkspaceSettings}
       onRemoveChat={handleHideDm}
-      onPower={() => void goPower()}
       onSendFeedback={() => setIsSendFeedbackOpen(true)}
       onSetPresenceStatus={(status) => presenceSession.setStatus(status)}
       onSetUserStatus={setUserStatusMutation.mutate}
@@ -873,15 +867,10 @@ export function AppShell() {
               className="relative z-10 min-h-0 min-w-0 flex-1 flex-col overflow-visible"
               data-colony-workspace-route={
                 !settingsOpen &&
-                (location.pathname === "/today" ||
-                  location.pathname.startsWith("/today/") ||
+                (location.pathname.startsWith("/today/") ||
                   location.pathname.startsWith("/navigation/") ||
                   selectedView === "channel" ||
-                  selectedView === "pins" ||
-                  // Commitment and tracking screens under /work still draw
-                  // their own header; the work list and a work item do not.
-                  (selectedView === "work" &&
-                    location.pathname.split("/").filter(Boolean).length > 2))
+                  selectedView === "pins")
                   ? "true"
                   : undefined
               }
@@ -917,7 +906,6 @@ export function AppShell() {
                         errorMessage={channelsErrorDisplay}
                         fallbackDisplayName={identityQuery.data?.displayName}
                         homeBadgeCount={homeBadgeCount}
-                        isPowerActive={location.pathname === "/power"}
                         addCommunityPrefill={addCommunityDialog.prefill}
                         isAddCommunityOpen={addCommunityDialog.open}
                         workspaceDialogMode={workspaceDialogMode}
@@ -958,8 +946,6 @@ export function AppShell() {
                           const directMessage = await openDm({ pubkeys });
                           await goChannel(directMessage.id);
                         }}
-                        onSelectToday={() => void goToday()}
-                        onSelectPower={() => void goPower()}
                         onSelectChannel={handleSidebarChannelSelect}
                         onOpenSearchResult={handleOpenSearchResult}
                         searchChannels={channels}
@@ -971,7 +957,6 @@ export function AppShell() {
                         onSelectAgents={() => void goAgents()}
                         onSelectTeam={() => void goTeam()}
                         onSelectClients={() => void goClients()}
-                        onSelectWork={() => void goWork()}
                         onSelectSettings={handleOpenSettings}
                         onSetPresenceStatus={(status) =>
                           presenceSession.setStatus(status)
@@ -985,9 +970,6 @@ export function AppShell() {
                         }
                         profile={profileQuery.data}
                         showSidebarCollapseButton
-                        suppressTodaySelection={location.pathname.startsWith(
-                          "/navigation/",
-                        )}
                         selfUserStatus={
                           deferredPubkey
                             ? (visibleUserStatus(

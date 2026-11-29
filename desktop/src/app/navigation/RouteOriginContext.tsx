@@ -120,32 +120,6 @@ function fallbackOriginDetails(
   if (location.pathname === "/clients") {
     return { backLabel: "All clients", breadcrumbs: ["Business", "Clients"] };
   }
-  if (location.pathname.startsWith("/money/invoice/")) {
-    return {
-      backLabel: "All invoices",
-      breadcrumbs: ["Business", "Money", "Invoices"],
-    };
-  }
-  if (location.pathname.startsWith("/money/revenue/")) {
-    return {
-      backLabel: "All revenue",
-      breadcrumbs: ["Business", "Money", "Revenue"],
-    };
-  }
-  if (location.pathname.startsWith("/money/")) {
-    const section = location.pathname.split("/")[2];
-    const label = section === "revenue" ? "Revenue" : "Invoices";
-    return {
-      backLabel: label,
-      breadcrumbs: ["Business", "Money", label],
-    };
-  }
-  if (location.pathname.startsWith("/company/function/")) {
-    return {
-      backLabel: "Company map",
-      breadcrumbs: ["Company", "Company map"],
-    };
-  }
   if (location.pathname.startsWith("/team/detail/")) {
     return { backLabel: "Team", breadcrumbs: ["Company", "Team"] };
   }
@@ -170,17 +144,11 @@ function fallbackOriginDetails(
     }
     return { backLabel: "Activity", breadcrumbs: ["Activity"] };
   }
-  if (location.pathname === "/today") {
-    return { backLabel: "Today", breadcrumbs: ["Today"] };
-  }
   if (location.pathname === "/today/needs-you") {
     return {
       backLabel: "Needs you",
       breadcrumbs: ["Today", "Needs you"],
     };
-  }
-  if (location.pathname === "/today/reviews-empty") {
-    return { backLabel: "Today", breadcrumbs: ["Today", "Reviews"] };
   }
 
   const labels = crumbs?.length ? crumbs : ["Workspace"];
@@ -209,27 +177,6 @@ export function routeBackFallback(
       breadcrumbs: ["Business", "Clients"],
     };
   }
-  if (pathname.startsWith("/money/invoice/")) {
-    return {
-      to: "/money/invoices",
-      label: "All invoices",
-      breadcrumbs: ["Business", "Money", "Invoices"],
-    };
-  }
-  if (pathname.startsWith("/money/revenue/")) {
-    return {
-      to: "/money/revenue",
-      label: "All revenue",
-      breadcrumbs: ["Business", "Money", "Revenue"],
-    };
-  }
-  if (pathname.startsWith("/company/function/")) {
-    return {
-      to: "/company/map",
-      label: "Company map",
-      breadcrumbs: ["Company", "Company map"],
-    };
-  }
   if (pathname.startsWith("/team/detail/")) {
     return { to: "/team", label: "Team", breadcrumbs: ["Company", "Team"] };
   }
@@ -255,7 +202,7 @@ export function routeBackFallback(
     };
   }
   if (pathname === "/settings") {
-    return { to: "/today", label: "Workspace", breadcrumbs: ["Today"] };
+    return { to: "/", label: "Workspace", breadcrumbs: ["Home"] };
   }
   return null;
 }

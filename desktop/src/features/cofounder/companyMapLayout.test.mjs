@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { FUNCTION_DETAILS, FUNCTION_ORDER } from "./functions.ts";
+import { COMPANY_MAP_JOBS, FUNCTION_ORDER } from "./functions.ts";
 import {
   COMPANY_MAP_CENTER,
   COMPANY_MAP_LAYOUT,
@@ -9,7 +9,7 @@ import {
   buildCompanyMapLayout,
 } from "./companyMapLayout.ts";
 
-test("the measured layout includes every app part and current app job once", () => {
+test("the layout includes every part and only the jobs the map draws, once", () => {
   const layout = buildCompanyMapLayout();
   assert.deepEqual(
     layout.parts.map((part) => part.functionId),
@@ -18,9 +18,7 @@ test("the measured layout includes every app part and current app job once", () 
   assert.deepEqual(
     layout.jobs.map((job) => `${job.functionId}:${job.name}`).sort(),
     FUNCTION_ORDER.flatMap((functionId) =>
-      FUNCTION_DETAILS[functionId].subFunctions.map(
-        (name) => `${functionId}:${name}`,
-      ),
+      COMPANY_MAP_JOBS[functionId].map((name) => `${functionId}:${name}`),
     ).sort(),
   );
   assert.equal(
@@ -50,8 +48,50 @@ test("the company hub and arm distances match the board measurements", () => {
   assert.equal(COMPANY_MAP_LAYOUT.jobs[0]?.point.x, 1180);
   assert.equal(COMPANY_MAP_LAYOUT.jobs[1]?.point.x, 1180);
   assert.equal(
-    COMPANY_MAP_LAYOUT.jobs.find((job) => job.functionId === "operations")
-      ?.point.x,
-    220,
+    COMPANY_MAP_LAYOUT.jobs.every((job) => job.point.x === 1180),
+    true,
+  );
+});
+
+test("only Sales has jobs, so no other part gets a job position", () => {
+  const jobParts = new Set(
+    COMPANY_MAP_LAYOUT.jobs.map((job) => job.functionId),
+  );
+  assert.deepEqual([...jobParts], ["sales"]);
+  assert.equal(COMPANY_MAP_LAYOUT.jobs.length, 5);
+  assert.equal(
+    COMPANY_MAP_LAYOUT.jobs.some((job) => job.name === "Calls"),
+    false,
+  );
+});
+
+test("every part keeps the position it had on the approved board", () => {
+  assert.deepEqual(
+    Object.fromEntries(
+      COMPANY_MAP_LAYOUT.parts.map(({ functionId, point }) => [
+        functionId,
+        point.y,
+      ]),
+    ),
+    {
+      sales: 239,
+      operations: 151,
+      customer_success: 387,
+      finance: 562,
+      brand: 623,
+    },
+  );
+});
+
+test("Sales jobs are centred on the Sales part, one row apart", () => {
+  assert.deepEqual(
+    COMPANY_MAP_LAYOUT.jobs.map((job) => [job.name, job.point.y]),
+    [
+      ["Lead finding", 131],
+      ["Outreach", 185],
+      ["Follow-ups", 239],
+      ["Quotes", 293],
+      ["Closing", 347],
+    ],
   );
 });

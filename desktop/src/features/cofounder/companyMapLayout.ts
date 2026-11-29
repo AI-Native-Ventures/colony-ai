@@ -1,4 +1,4 @@
-import { FUNCTION_DETAILS, FUNCTION_ORDER } from "./functions";
+import { COMPANY_MAP_JOBS, FUNCTION_ORDER } from "./functions";
 import type { FunctionId } from "./cofounderRecords";
 
 export const COMPANY_MAP_SIZE = { width: 1400, height: 790 } as const;
@@ -35,68 +35,55 @@ export function companyMapPartSide(functionId: FunctionId): CompanyMapSide {
   return PART_SIDE[functionId];
 }
 
+/**
+ * Where each part sits on the approved board. These were measured when every
+ * part carried a list of jobs; removing the jobs of four parts must not move
+ * the parts, so the heights are fixed here rather than derived from job counts.
+ */
+const PART_Y: Record<FunctionId, number> = {
+  sales: 239,
+  operations: 151,
+  customer_success: 387,
+  finance: 562,
+  brand: 623,
+};
+
+/** Rows between a part's jobs. */
+const JOB_PITCH: Record<CompanyMapSide, number> = { 1: 54, [-1]: 48 };
+
 /** Match the measured arm and job coordinates in the approved company board. */
 export function buildCompanyMapLayout(): CompanyMapLayout {
-  const parts: CompanyMapPartPosition[] = [];
+  const parts: CompanyMapPartPosition[] = FUNCTION_ORDER.map((functionId) => ({
+    functionId,
+    side: companyMapPartSide(functionId),
+    point: {
+      x: COMPANY_MAP_CENTER.x + companyMapPartSide(functionId) * 280,
+      y: PART_Y[functionId],
+    },
+  }));
   const jobs: CompanyMapJobPosition[] = [];
 
-  for (const side of [1, -1] as const) {
-    const group = FUNCTION_ORDER.filter(
-      (functionId) => companyMapPartSide(functionId) === side,
-    );
-    const pitch = side === 1 ? 54 : 48;
-    const gap = side === 1 ? 26 : 20;
-    const jobCount = group.reduce(
-      (total, functionId) =>
-        total + FUNCTION_DETAILS[functionId].subFunctions.length,
-      0,
-    );
-    const totalHeight = jobCount * pitch + (group.length - 1) * gap;
-    let y = (COMPANY_MAP_SIZE.height - totalHeight) / 2 - 8;
-
-    for (const functionId of group) {
-      const subFunctions = FUNCTION_DETAILS[functionId].subFunctions;
-      const firstJobY = y + pitch / 2;
-
-      for (const name of subFunctions) {
-        jobs.push({
-          functionId,
-          name,
-          side,
-          point: {
-            x: COMPANY_MAP_CENTER.x + side * 480,
-            y: Math.round(y + pitch / 2),
-          },
-        });
-        y += pitch;
-      }
-
-      const lastJobY = y - pitch / 2;
-      parts.push({
+  for (const functionId of FUNCTION_ORDER) {
+    const names = COMPANY_MAP_JOBS[functionId];
+    const side = companyMapPartSide(functionId);
+    const pitch = JOB_PITCH[side];
+    // A part's jobs are centred on the part.
+    names.forEach((name, index) => {
+      jobs.push({
         functionId,
+        name,
         side,
         point: {
-          x: COMPANY_MAP_CENTER.x + side * 280,
-          y: Math.round((firstJobY + lastJobY) / 2),
+          x: COMPANY_MAP_CENTER.x + side * 480,
+          y: Math.round(
+            PART_Y[functionId] + (index - (names.length - 1) / 2) * pitch,
+          ),
         },
       });
-      y += gap;
-    }
+    });
   }
 
-  return {
-    parts: FUNCTION_ORDER.map((functionId) => {
-      const part = parts.find(
-        (candidate) => candidate.functionId === functionId,
-      );
-      if (!part)
-        throw new Error(`Missing company map position for ${functionId}.`);
-      return part;
-    }),
-    jobs: FUNCTION_ORDER.flatMap((functionId) =>
-      jobs.filter((job) => job.functionId === functionId),
-    ),
-  };
+  return { parts, jobs };
 }
 
 export const COMPANY_MAP_LAYOUT = buildCompanyMapLayout();

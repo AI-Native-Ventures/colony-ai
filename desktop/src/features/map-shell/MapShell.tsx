@@ -1,19 +1,13 @@
 import * as React from "react";
 import { useLocation } from "@tanstack/react-router";
-import { ChevronDown, LogOut, Menu, Power, Search } from "lucide-react";
+import { ChevronDown, LogOut, Menu, Search } from "lucide-react";
 import { toast } from "sonner";
 
 import { mapShellTrailForPath } from "@/app/topBarBreadcrumbs";
 import { mapCanvasTrailForHref } from "@/app/mapCanvasTrail";
-import {
-  companyMapWindowJobForRoute,
-  type CompanyMapOperationsWindowJob,
-  type CompanyMapWindowJob,
-} from "@/features/cofounder/companyMapJobRoutes";
-import { operationsMapWorkflows } from "@/features/cofounder/companyMapOperations";
+import { companyMapWindowJobForRoute } from "@/features/cofounder/companyMapJobRoutes";
 import { FUNCTION_DETAILS } from "@/features/cofounder/functions";
 import { useNeedsYouSummary } from "@/features/cofounder/needsYouSummary";
-import { usePlaybooksQuery } from "@/features/cofounder/playbookHooks";
 import {
   setCompanyMapOpenPart,
   useCompanyMapOpenPart,
@@ -64,7 +58,8 @@ type MapShellProps = {
   currentPubkey?: string;
   fallbackDisplayName?: string;
   homeBadgeCount: number;
-  onActivity: () => void;
+  /** The bell opens the Needs you screen. */
+  onBell: () => void;
   onBrowseChannels: () => void;
   onClients: () => void;
   onCopyWorkspaceLink: () => void;
@@ -83,7 +78,6 @@ type MapShellProps = {
   /** Take a direct chat out of the person's chats; resolves `false` when it failed. */
   onRemoveChat?: (channelId: string) => Promise<boolean>;
   onOpenWorkspaceSettings: () => void;
-  onPower: () => void;
   onSendFeedback?: () => void;
   onSetPresenceStatus: (status: PresenceStatus) => void;
   onSetUserStatus: (status: UserStatusInput) => void;
@@ -100,12 +94,6 @@ type MapShellProps = {
   unreadChannelCounts: ReadonlyMap<string, number>;
   workspaces: Community[];
 };
-
-function isOperationsMapWindowJob(
-  job: CompanyMapWindowJob | null,
-): job is CompanyMapOperationsWindowJob {
-  return job !== null && "kind" in job;
-}
 
 function MapMark({ activePart }: { activePart?: string }) {
   const partFill = (part: string, inactiveToken: string) =>
@@ -209,7 +197,6 @@ function AccountMenu({
   currentPubkey,
   fallbackDisplayName,
   onOpenSettings,
-  onPower,
   onSendFeedback,
   onSetPresenceStatus,
   onSetUserStatus,
@@ -223,7 +210,6 @@ function AccountMenu({
   | "currentPubkey"
   | "fallbackDisplayName"
   | "onOpenSettings"
-  | "onPower"
   | "onSendFeedback"
   | "onSetPresenceStatus"
   | "onSetUserStatus"
@@ -269,19 +255,6 @@ function AccountMenu({
   }, []);
   const extraMenuItems = (
     <>
-      <button
-        className="pm-row"
-        data-testid="map-shell-power"
-        onClick={() => {
-          setOpen(false);
-          window.requestAnimationFrame(onPower);
-        }}
-        role="menuitem"
-        type="button"
-      >
-        <Power className="size-[1.125rem]" />
-        <span className="pm-row-label">Power</span>
-      </button>
       <button
         className="pm-row"
         data-testid="map-shell-signout"
@@ -351,7 +324,7 @@ export function MapShell({
   currentPubkey,
   fallbackDisplayName,
   homeBadgeCount,
-  onActivity,
+  onBell,
   onBrowseChannels,
   onClients,
   onCopyWorkspaceLink,
@@ -369,7 +342,6 @@ export function MapShell({
   onOpenWhatsAppContact,
   onRemoveChat,
   onOpenWorkspaceSettings,
-  onPower,
   onSendFeedback,
   onSetPresenceStatus,
   onSetUserStatus,
@@ -403,59 +375,23 @@ export function MapShell({
       location.pathname,
       location.search as Record<string, unknown>,
     );
-  const operationsMapWindowJob = isOperationsMapWindowJob(mapWindowJob)
-    ? mapWindowJob
-    : null;
-  const playbooksQuery = usePlaybooksQuery(Boolean(operationsMapWindowJob));
-  const operationsWorkflows = React.useMemo(
-    () =>
-      operationsMapWorkflows({
-        jobs: playbooksQuery.data?.jobs ?? [],
-        playbooks: playbooksQuery.data?.playbooks ?? [],
-      }),
-    [playbooksQuery.data],
-  );
-  const mapWorkflow = operationsMapWindowJob?.playbookId
-    ? (operationsWorkflows.find(
-        (workflow) => workflow.playbookId === operationsMapWindowJob.playbookId,
-      ) ?? null)
-    : null;
   const isHome = mapHomeRoute && openMapPart === null;
   const activeChannel = channels.find(
     (channel) => channel.id === currentChannelId,
   );
-  const trail = operationsMapWindowJob
+  const trail = mapWindowJob
     ? {
-        part: "Operations",
-        workflow:
-          mapWorkflow?.title ??
-          (operationsMapWindowJob.kind === "add-workflow"
-            ? "New workflow"
-            : "Workflow"),
-        ...(operationsMapWindowJob.kind === "step"
-          ? {
-              step:
-                mapWorkflow?.steps.find(
-                  (step) => step.stepId === operationsMapWindowJob.stepId,
-                )?.title ?? "Step",
-            }
-          : operationsMapWindowJob.kind === "add-step"
-            ? { step: "Add a step" }
-            : {}),
+        part: FUNCTION_DETAILS[mapWindowJob.functionId].name,
+        job: mapWindowJob.jobName,
       }
-    : mapWindowJob
+    : mapHomeRoute && openMapPart
       ? {
-          part: FUNCTION_DETAILS[mapWindowJob.functionId].name,
-          job: mapWindowJob.jobName,
+          part: FUNCTION_DETAILS[openMapPart].name,
+          job: `All of ${FUNCTION_DETAILS[openMapPart].name}`,
         }
-      : mapHomeRoute && openMapPart
-        ? {
-            part: FUNCTION_DETAILS[openMapPart].name,
-            job: `All of ${FUNCTION_DETAILS[openMapPart].name}`,
-          }
-        : mapShellTrailForPath(location.pathname, {
-            channelName: activeChannel?.name,
-          });
+      : mapShellTrailForPath(location.pathname, {
+          channelName: activeChannel?.name,
+        });
   const activePart = trail && "part" in trail ? trail.part : undefined;
   const workspaceName = activeWorkspace?.name ?? "No workspace";
   const workspaceInitial =
@@ -472,7 +408,6 @@ export function MapShell({
       isPresencePending={isPresencePending}
       onClearUserStatus={onClearUserStatus}
       onOpenSettings={onOpenSettings}
-      onPower={onPower}
       onSendFeedback={onSendFeedback}
       onSetPresenceStatus={onSetPresenceStatus}
       onSetUserStatus={onSetUserStatus}
@@ -567,33 +502,7 @@ export function MapShell({
                 className="map-shell-trail"
                 data-testid="map-shell-trail"
               >
-                {"part" in trail && "workflow" in trail ? (
-                  <>
-                    <span className="map-shell-trail-part">{trail.part}</span>
-                    <span
-                      aria-hidden="true"
-                      className="map-shell-trail-separator"
-                    >
-                      /
-                    </span>
-                    <span className="map-shell-trail-job">
-                      {trail.workflow}
-                    </span>
-                    {trail.step ? (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          className="map-shell-trail-separator"
-                        >
-                          /
-                        </span>
-                        <span className="map-shell-trail-job">
-                          {trail.step}
-                        </span>
-                      </>
-                    ) : null}
-                  </>
-                ) : "part" in trail ? (
+                {"part" in trail ? (
                   <>
                     <span className="map-shell-trail-part">{trail.part}</span>
                     <span
@@ -650,10 +559,10 @@ export function MapShell({
           />
         </div>
         <button
-          aria-label="Activity"
+          aria-label="Open Needs you"
           className="map-shell-icon-button"
-          data-testid="map-shell-activity"
-          onClick={onActivity}
+          data-testid="map-shell-bell"
+          onClick={onBell}
           type="button"
         >
           <ActivityBellIcon />
@@ -708,15 +617,6 @@ export function MapShell({
                 type="button"
               >
                 Team
-              </button>
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onActivity();
-                }}
-                type="button"
-              >
-                Activity
               </button>
               <button
                 onClick={() => {

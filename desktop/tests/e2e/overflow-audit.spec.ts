@@ -10,7 +10,6 @@ import { makeCofounderNumbersFixture } from "../../src/testing/cofounderNumbersF
 import {
   REFERENCE_AGENTS,
   REFERENCE_CHANNEL_IDS,
-  REFERENCE_MONEY_INVOICE_IDS,
 } from "../../src/testing/e2eReferenceWorkspace";
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge, openChannelBrowser } from "../helpers/bridge";
@@ -73,20 +72,10 @@ let scanSequence = 0;
 const routeScreens = [
   { screen: "Activity", route: "/", selector: '[data-testid="home-inbox"]' },
   {
-    screen: "Today",
-    route: "/#/today",
-    selector: '[data-testid="today-screen"]',
-  },
-  {
     screen: "Company map",
     route: "/#/company/map",
     selector: '[data-testid="cofounder-company-map"]',
   },
-  ...FUNCTION_ORDER.map((functionId) => ({
-    screen: `Company function: ${functionId}`,
-    route: `/#/company/function/${functionId}`,
-    selector: '[data-testid="cofounder-function-screen"]',
-  })),
   {
     screen: "Business: Discovery",
     route: "/#/discovery",
@@ -121,21 +110,6 @@ const routeScreens = [
     screen: "Business: client page",
     route: `/#/clients/${COMPANY_OLIVE_ID}`,
     selector: "main:has(h1)",
-  },
-  {
-    screen: "Business: Money",
-    route: "/#/money",
-    selector: '[data-testid="money-overview"]',
-  },
-  {
-    screen: "Business: invoices",
-    route: "/#/money/invoices",
-    selector: '[data-testid="money-invoice-list"]',
-  },
-  {
-    screen: "Business: invoice page",
-    route: `/#/money/invoice/${REFERENCE_MONEY_INVOICE_IDS.oliveIssued}`,
-    selector: '[data-testid="money-invoice-detail"], [role="alert"]',
   },
   {
     screen: "Sales channel",
@@ -178,9 +152,9 @@ const routeScreens = [
     selector: '[data-testid="settings-business-profile"]',
   },
   {
-    screen: "Settings: Money and calendar",
-    route: "/#/settings?section=money-calendar",
-    selector: '[data-testid="settings-panel-money-calendar"]',
+    screen: "Settings: Access",
+    route: "/#/settings?section=access",
+    selector: '[data-testid="settings-panel-access"]',
   },
   {
     screen: "Settings: Agents",
@@ -191,11 +165,6 @@ const routeScreens = [
     screen: "Settings: WhatsApp",
     route: "/#/settings?section=whatsapp",
     selector: '[data-testid="whatsapp-settings"]',
-  },
-  {
-    screen: "Settings: templates",
-    route: "/#/settings?section=custom-emoji",
-    selector: '[data-testid="settings-custom-emoji"]',
   },
   {
     screen: "Settings: App and devices",
@@ -1222,7 +1191,7 @@ test("all screens, widths and important states", async ({ page, browser }) => {
   await page.clock.setFixedTime(new Date(COLONY3_NOW));
   const mock = makeMock();
   await installMockBridge(page, mock);
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
   await seedColony3Activity(page);
 
@@ -1335,30 +1304,6 @@ test("all screens, widths and important states", async ({ page, browser }) => {
         },
       },
       {
-        screen: "Money create invoice dialog",
-        route: "/#/money/invoices",
-        action: async () => {
-          await page.getByRole("button", { name: "New invoice" }).click();
-          await page
-            .getByRole("dialog", { name: "New invoice" })
-            .waitFor({ state: "visible" });
-        },
-      },
-      {
-        screen: "Money provider dialog",
-        route: "/#/settings?section=money-calendar",
-        selector: '[data-testid="settings-panel-money-calendar"]',
-        action: async () => {
-          const addProvider = page.getByTestId("money-rail-add-provider");
-          await expect(addProvider).toBeVisible({ timeout: 8_000 });
-          await addProvider.scrollIntoViewIfNeeded({ timeout: 8_000 });
-          await addProvider.click({ timeout: 8_000 });
-          await page
-            .getByTestId("money-rail-connect-dialog")
-            .waitFor({ state: "visible" });
-        },
-      },
-      {
         screen: "Channel management sheet",
         route: `/#/channels/${REFERENCE_CHANNEL_IDS.sales}`,
         action: async () => {
@@ -1394,8 +1339,8 @@ test("all screens, widths and important states", async ({ page, browser }) => {
       },
       {
         screen: "Channel browser dialog",
-        route: "/#/today",
-        selector: '[data-testid="today-screen"]',
+        route: "/#/",
+        selector: '[data-testid="home-inbox"]',
         action: async () => {
           if (width < 768) {
             await page.getByTestId("section-actions-channels").click();
@@ -1483,8 +1428,8 @@ test("all screens, widths and important states", async ({ page, browser }) => {
       },
       {
         screen: "Search dialog",
-        route: "/#/today",
-        selector: '[data-testid="today-screen"]',
+        route: "/#/",
+        selector: '[data-testid="home-inbox"]',
         action: async () => {
           await page.getByTestId("open-search").click();
           await page.getByRole("dialog").last().waitFor({ state: "visible" });
@@ -1753,11 +1698,11 @@ test("all screens, widths and important states", async ({ page, browser }) => {
     try {
       await darkPage.clock.setFixedTime(new Date(COLONY3_NOW));
       await installMockBridge(darkPage, makeMock());
-      await darkPage.goto("/#/today");
-      await expect(darkPage.getByTestId("today-screen")).toBeVisible();
+      await darkPage.goto("/#/");
+      await expect(darkPage.getByTestId("home-inbox")).toBeVisible();
       await scanState(
         darkPage,
-        "Today (dark spot check)",
+        "Home (dark spot check)",
         width,
         "light-sidebar",
         "dark",
@@ -1767,11 +1712,6 @@ test("all screens, widths and important states", async ({ page, browser }) => {
           name: "Discovery",
           route: "/#/discovery",
           selector: '[data-testid="w10-discovery-page"]',
-        },
-        {
-          name: "Money",
-          route: "/#/money",
-          selector: '[data-testid="money-overview"]',
         },
         {
           name: "Agents",

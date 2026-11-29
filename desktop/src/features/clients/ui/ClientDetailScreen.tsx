@@ -9,12 +9,9 @@ import { usePeople, type PersonInfo } from "@/features/clients/lib/usePeople";
 import { useClientRecordsQuery } from "@/features/clients/useBusinessRecords";
 import {
   ArrowLeftIcon,
-  ArrowRightIcon,
-  ChevronRightIcon,
   ClientStatusPill,
   formatStatus,
   LockIcon,
-  PlusIcon,
   PersonAvatar,
   WorkStatusPill,
 } from "@/features/clients/ui/BusinessBits";
@@ -24,9 +21,6 @@ import {
   ClientWorkspace,
   RecordMessage,
 } from "@/features/clients/ui/ClientWorkspace";
-import { useMyRelayMembershipQuery } from "@/features/community-members/hooks";
-import { InvoiceCreateDialog } from "@/features/money/MoneyInvoiceCreateDialog";
-import { navigateMoney } from "@/features/money/moneyUtils";
 import { BusinessLogoMark } from "@/features/discovery/BusinessLogoMark";
 import { useBusinessRecords } from "@/features/discovery/useBusinessRecords";
 import { useIdentityQuery } from "@/shared/api/hooks";
@@ -41,11 +35,7 @@ export function ClientDetailScreen({ clientId }: { clientId: string }) {
   const clientRecords = useClientRecordsQuery(clientId);
   const salesRecords = useBusinessRecords({ createIfMissing: false });
   const identityQuery = useIdentityQuery();
-  const membership = useMyRelayMembershipQuery();
-  const [invoiceOpen, setInvoiceOpen] = React.useState(false);
-  const canManageMoney =
-    membership.data?.role === "owner" || membership.data?.role === "admin";
-  const { goChannel, goWork, goWorkItem } = useAppNavigation();
+  const { goChannel } = useAppNavigation();
   const routeBack = useRouteBack({
     to: "/clients",
     label: "All clients",
@@ -190,16 +180,6 @@ export function ClientDetailScreen({ clientId }: { clientId: string }) {
               <ArrowLeftIcon />
               <span className="max-w-64 truncate">{routeBack.backLabel}</span>
             </button>
-            {canManageMoney && head.status !== "archived" ? (
-              <button
-                className="b3-btn"
-                onClick={() => setInvoiceOpen(true)}
-                type="button"
-              >
-                <PlusIcon size={16} />
-                New invoice
-              </button>
-            ) : null}
             <button
               className="b3-btn"
               data-variant="primary"
@@ -245,15 +225,6 @@ export function ClientDetailScreen({ clientId }: { clientId: string }) {
                 {workItems.length} {workItems.length === 1 ? "item" : "items"}
               </span>
             ) : null}
-            <button
-              className="b3-btn"
-              data-variant="soft"
-              onClick={() => void goWork(head.clientId)}
-              type="button"
-            >
-              Open in Work
-              <ArrowRightIcon size={15} />
-            </button>
           </div>
           {clientRecords.workItemsQuery.isPending ? (
             <RecordMessage kind="loading">Loading work</RecordMessage>
@@ -263,12 +234,7 @@ export function ClientDetailScreen({ clientId }: { clientId: string }) {
               ? person(value.assignedPubkeys[0])
               : null;
             return (
-              <button
-                className="b3-work-row"
-                key={event.id}
-                onClick={() => void goWorkItem(value.workItemId, head.clientId)}
-                type="button"
-              >
+              <div className="b3-work-row" key={event.id}>
                 {owner ? <PersonAvatar person={owner} size={44} /> : null}
                 <span className="b3-work-row-copy">
                   <span className="b3-work-row-title">{value.title}</span>
@@ -277,8 +243,7 @@ export function ClientDetailScreen({ clientId }: { clientId: string }) {
                   </span>
                 </span>
                 <WorkStatusPill size="lg" status={value.status} />
-                <ChevronRightIcon className="b3-muted-icon" />
-              </button>
+              </div>
             );
           })}
           {reviewWork && reviewOwner ? (
@@ -359,14 +324,6 @@ export function ClientDetailScreen({ clientId }: { clientId: string }) {
           ) : null}
         </div>
       </div>
-      <InvoiceCreateDialog
-        canManage={canManageMoney}
-        clients={[{ clientId: head.clientId, displayName: head.displayName }]}
-        initialClientId={head.clientId}
-        onCreated={(invoiceId) => navigateMoney(`/money/invoice/${invoiceId}`)}
-        onOpenChange={setInvoiceOpen}
-        open={invoiceOpen}
-      />
     </ClientWorkspace>
   );
 }

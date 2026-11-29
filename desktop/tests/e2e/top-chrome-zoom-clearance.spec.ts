@@ -108,7 +108,7 @@ test.describe("top chrome macOS traffic-light clearance under text zoom", () => 
   }) => {
     await spoofMacPlatform(page);
     await installMockBridge(page);
-    await page.goto("/#/today");
+    await page.goto("/#/team");
 
     // Lock the native and webview placements together: removing this explicit
     // Tauri inset or shifting the nav row regresses the macOS chrome alignment.
@@ -131,7 +131,7 @@ test.describe("top chrome macOS traffic-light clearance under text zoom", () => 
     // fixed-position native controls.
     await seedTextScale(page, 0.75);
     await installMockBridge(page);
-    await page.goto("/#/today");
+    await page.goto("/#/team");
 
     // Confirm the zoomed-out scale reached the root.
     await expectRootFontSize(page, "12px");
@@ -149,7 +149,7 @@ test.describe("top chrome macOS traffic-light clearance under text zoom", () => 
     // here) grew visibly taller than the fixed-size traffic lights.
     await seedTextScale(page, 1.5);
     await installMockBridge(page);
-    await page.goto("/#/today");
+    await page.goto("/#/team");
 
     await expectRootFontSize(page, "24px");
 

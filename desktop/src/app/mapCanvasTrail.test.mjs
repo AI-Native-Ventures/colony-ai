@@ -189,21 +189,22 @@ test("rejects a persisted trail owned by another community", () => {
   );
 });
 
-test("restores a persisted left-side screen-backed trail", () => {
-  const leftRoot = { functionId: "operations", jobName: "Revisions" };
+test("rejects a persisted trail whose root job the map no longer has", () => {
+  // Operations had jobs on the left of the map; no part but Sales does now.
+  const staleRoot = { functionId: "operations", jobName: "Revisions" };
   const trail = createMapCanvasTrail(
-    leftRoot,
+    staleRoot,
     "/work?mapJob=operations%3ARevisions",
     3,
     communityId,
   );
 
-  assert.deepEqual(
+  assert.equal(
     mapCanvasTrailForHref(
       { mapCanvasTrail: trail },
       "/work?mapJob=operations%3ARevisions",
       communityId,
     ),
-    trail,
+    null,
   );
 });

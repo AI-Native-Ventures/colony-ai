@@ -24,7 +24,6 @@ export type AppSidebarProps = {
   currentPubkey?: string;
   fallbackDisplayName?: string;
   homeBadgeCount: number;
-  isPowerActive: boolean;
   isAddCommunityOpen?: boolean;
   workspaceDialogMode: "add-community" | "create" | "join";
   isLoading: boolean;
@@ -35,7 +34,6 @@ export type AppSidebarProps = {
   showSidebarCollapseButton: boolean;
   errorMessage?: string;
   selectedChannelId: string | null;
-  suppressTodaySelection?: boolean;
   selectedView:
     | "today"
     | "home"
@@ -73,12 +71,9 @@ export type AppSidebarProps = {
   onBrowseChannels?: (onCreated?: (channelId: string) => void) => void;
   onOpenDm: (input: { pubkeys: string[] }) => Promise<void>;
   onCreateAgent: () => void;
-  onSelectToday: () => void;
   onSelectAgents: () => void;
   onSelectTeam: () => void;
-  onSelectPower: () => void;
   onSelectClients?: () => void;
-  onSelectWork: () => void;
   onSelectHome: () => void;
   onSelectChannel: (channelId: string) => void;
   onOpenSearchResult: (hit: SearchHit, query: string) => void;

@@ -1,6 +1,5 @@
 import * as React from "react";
-import { useLocation, useNavigate } from "@tanstack/react-router";
-import { ChevronDown } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
 
 import { UpdateIndicator } from "@/features/settings/UpdateIndicator";
@@ -16,12 +15,6 @@ import {
 import { getWhatsAppNeedsYouItems } from "./whatsappOutreachStages";
 import { useMyPubkey } from "./WhatsAppCallBriefDialog";
 import { Button } from "@/shared/ui/button";
-import { WorkAreaChannelContext } from "@/features/workarea/dock/workAreaChannelContext";
-import { WorkAreaCanvasTab } from "@/features/workarea/dock/tabs/WorkAreaCanvasTab";
-import { WorkAreaFilesTab } from "@/features/workarea/dock/tabs/WorkAreaFilesTab";
-import { WorkAreaKnowledgeTab } from "@/features/workarea/dock/tabs/WorkAreaKnowledgeTab";
-import type { WorkAreaChannel } from "@/features/workarea/dock/workAreaChannelContext";
-import type { WorkAreaTab } from "@/features/workarea/dock/workAreaTypes";
 
 import "../discovery/colony3-leads.css";
 import "./MapOutreachDesk.css";
@@ -32,10 +25,7 @@ export type MapOutreachDeskView =
   | "lists"
   | "pipeline"
   | "chats"
-  | "discussion"
-  | "knowledge"
-  | "canvas"
-  | "files";
+  | "discussion";
 
 type MapOutreachDeskContextValue = {
   outlet: HTMLDivElement | null;
@@ -45,11 +35,6 @@ type MapOutreachDeskContextValue = {
 const MapOutreachDeskContext =
   React.createContext<MapOutreachDeskContextValue | null>(null);
 
-const MORE_VIEWS: readonly Extract<
-  MapOutreachDeskView,
-  "discussion" | "knowledge" | "canvas" | "files"
->[] = ["discussion", "knowledge", "canvas", "files"];
-
 function mapOutreachDeskHref(
   view: MapOutreachDeskView,
   outreachChannelId: string | null | undefined,
@@ -57,13 +42,8 @@ function mapOutreachDeskHref(
   if (view === "leads") return "#/leads";
   if (view === "lists") return "#/lists";
 
-  const tab = MORE_VIEWS.includes(view as (typeof MORE_VIEWS)[number])
-    ? "discussion"
-    : view;
-  const workArea =
-    view === "knowledge" || view === "canvas" || view === "files" ? view : null;
+  const tab = view;
   const search = new URLSearchParams({ whatsappDeskTab: tab });
-  if (workArea) search.set("outreachWorkArea", workArea);
 
   if (outreachChannelId) {
     return `#/channels/${encodeURIComponent(outreachChannelId)}?${search}`;
@@ -154,9 +134,6 @@ export function MapOutreachDeskHeader({
   chromeWrapperRef?: React.Ref<HTMLDivElement>;
   outreachChannelId?: string | null;
 }) {
-  const [moreOpen, setMoreOpen] = React.useState(false);
-  const { href } = useLocation();
-  const previousHref = React.useRef(href);
   const myPubkey = useMyPubkey();
   const statusQuery = useWhatsAppStatusQuery(true, true);
   const connected = statusQuery.data?.connected === true;
@@ -175,17 +152,6 @@ export function MapOutreachDeskHeader({
       .map((contact) => contact.waId),
     ...(draftsQuery.data ?? []).map((draft) => draft.waId),
   ]).size;
-  const moreCurrent = MORE_VIEWS.includes(
-    active as (typeof MORE_VIEWS)[number],
-  );
-
-  React.useEffect(() => {
-    if (previousHref.current !== href) {
-      previousHref.current = href;
-      setMoreOpen(false);
-    }
-  }, [href]);
-
   return (
     <div className="map-outreach-desk-header-chrome" ref={chromeWrapperRef}>
       <header
@@ -255,42 +221,13 @@ export function MapOutreachDeskHeader({
               {chatsNeedingReplyCount}
             </span>
           </MapOutreachDeskLink>
-          <div className="map-outreach-desk-more">
-            <button
-              aria-current={moreCurrent ? "page" : undefined}
-              aria-controls="map-outreach-more-menu"
-              aria-expanded={moreOpen}
-              data-testid="map-outreach-tab-more"
-              onClick={() => setMoreOpen((open) => !open)}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape") return;
-                event.preventDefault();
-                setMoreOpen(false);
-              }}
-              type="button"
-            >
-              More <ChevronDown aria-hidden="true" size={15} />
-            </button>
-            {moreOpen ? (
-              <nav
-                aria-label="More Outreach views"
-                className="map-outreach-desk-more-menu"
-                id="map-outreach-more-menu"
-              >
-                {MORE_VIEWS.map((view) => (
-                  <MapOutreachDeskLink
-                    active={active}
-                    key={view}
-                    onClick={() => setMoreOpen(false)}
-                    outreachChannelId={outreachChannelId}
-                    view={view}
-                  >
-                    {view.slice(0, 1).toUpperCase() + view.slice(1)}
-                  </MapOutreachDeskLink>
-                ))}
-              </nav>
-            ) : null}
-          </div>
+          <MapOutreachDeskLink
+            active={active}
+            outreachChannelId={outreachChannelId}
+            view="discussion"
+          >
+            Discussion
+          </MapOutreachDeskLink>
         </nav>
         <WhatsAppRateLimitNotice />
       </header>
@@ -324,54 +261,6 @@ export function MapOutreachDeskSetupState({
         Open WhatsApp settings
       </Button>
     </main>
-  );
-}
-
-/**
- * Renders the More views in the desk body instead of opening the channel's
- * side dock. The map desk keeps its single window and shared header geometry
- * while still reusing the existing channel-owned view implementations.
- */
-export function MapOutreachDeskWorkArea({
-  channelId,
-  currentPubkey,
-  isArchived,
-  view,
-}: {
-  channelId: string;
-  currentPubkey: string | undefined;
-  isArchived: boolean;
-  view: Extract<MapOutreachDeskView, "knowledge" | "canvas" | "files">;
-}) {
-  const channel = React.useMemo<WorkAreaChannel>(
-    () => ({
-      channelId,
-      channelType: "stream",
-      currentPubkey,
-      isArchived,
-    }),
-    [channelId, currentPubkey, isArchived],
-  );
-  const tab = React.useMemo<WorkAreaTab>(
-    () => ({ id: view, kind: view }),
-    [view],
-  );
-  const Panel =
-    view === "knowledge"
-      ? WorkAreaKnowledgeTab
-      : view === "canvas"
-        ? WorkAreaCanvasTab
-        : WorkAreaFilesTab;
-
-  return (
-    <WorkAreaChannelContext.Provider value={channel}>
-      <main
-        className="map-outreach-desk-work-area"
-        data-testid="map-outreach-work-area"
-      >
-        <Panel active channelId={channelId} tab={tab} tabId={tab.id} />
-      </main>
-    </WorkAreaChannelContext.Provider>
   );
 }
 
