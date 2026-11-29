@@ -278,6 +278,8 @@ export type MockManagedAgentSeed = {
   relayUrl?: string;
   pubkey: string;
   name: string;
+  /** Who owns the agent's profile. Defaults to the default mock identity. */
+  ownerPubkey?: string;
   about?: string | null;
   avatarUrl?: string | null;
   personaId?: string | null;
@@ -3723,7 +3725,10 @@ function resetMockManagedAgents(config?: E2eConfig) {
       avatar_url: null,
       about: seed.about ?? null,
       nip05_handle: null,
-      owner_pubkey: MOCK_IDENTITY_PUBKEY,
+      // The default identity owns it unless the spec says who does. A spec that signs in as
+      // somebody else must say so, or it sees its own employee labelled as another
+      // person's ("Mina (Morgan)").
+      owner_pubkey: seed.ownerPubkey ?? MOCK_IDENTITY_PUBKEY,
       is_agent: true,
       has_profile_event: true,
     });
