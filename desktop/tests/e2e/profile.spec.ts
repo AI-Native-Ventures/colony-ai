@@ -1380,7 +1380,6 @@ test("renders the six settings pages with one tab bar", async ({ page }) => {
     "settings-group-preferences",
     "settings-group-business",
     "settings-group-agents-group",
-    "settings-group-blocks-templates",
     "settings-group-app-devices",
   ]) {
     await expect(page.getByTestId(group)).toBeVisible();
@@ -1389,6 +1388,7 @@ test("renders the six settings pages with one tab bar", async ({ page }) => {
   for (const group of [
     "settings-group-administration",
     "settings-group-storage-group",
+    "settings-group-blocks-templates",
   ]) {
     await expect(page.getByTestId(group)).toHaveCount(0);
   }
@@ -1790,7 +1790,6 @@ test("every settings page runs its line under the title in one secondary colour"
     "preferences",
     "business",
     "agents-group",
-    "blocks-templates",
     "app-devices",
   ]) {
     await page.getByTestId(`settings-group-${group}`).click();
