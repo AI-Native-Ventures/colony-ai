@@ -495,7 +495,7 @@ pub async fn mac_hands_stop(host: State<'_, MacHandsHost>, agent: String) -> Res
 
 /// The menu bar's "Stop" and "Don't let ... use this Mac" items.
 #[cfg(target_os = "macos")]
-pub(crate) fn stop_from_menu(app: &AppHandle, agent: String) {
+pub(crate) fn stop_from_menu<R: tauri::Runtime>(app: &AppHandle<R>, agent: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let host = app.state::<MacHandsHost>();

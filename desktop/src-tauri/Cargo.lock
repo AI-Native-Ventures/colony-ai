@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "buzz-desktop"
-version = "3.0.80"
+version = "3.0.81"
 dependencies = [
  "anyhow",
  "arboard",
