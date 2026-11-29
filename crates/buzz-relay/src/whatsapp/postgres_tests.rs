@@ -8150,9 +8150,11 @@ async fn a_new_number_in_its_own_account_gets_the_templates_copied_and_can_send(
     // GUARD (A): `numbers::copy_templates` copies the oldest number's templates into a new
     // account that has none. GUARD (B): `numbers[].templatesApproved`.
     let fx = fixture().await;
-    let mut empty = fx.graph.waba_templates.lock().expect("waba templates");
-    empty.insert(WABA_ID_2.to_string(), Vec::new());
-    drop(empty);
+    fx.graph
+        .waba_templates
+        .lock()
+        .expect("waba templates")
+        .insert(WABA_ID_2.to_string(), Vec::new());
 
     let added = add_numbers(&fx, WABA_ID_2, &[PHONE_ID_2]).await;
     assert_eq!(added["results"][0]["ok"], json!(true));
