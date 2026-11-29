@@ -1279,7 +1279,7 @@ mod postgres_tests {
                 .method("POST")
                 .uri("/api/cloud-agents/boot")
                 .header(header::HOST, &fixture.host)
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
                 .body(Body::empty())
                 .expect("build request");
             let (status, body) = send(request, &fixture.state).await;
