@@ -118,6 +118,17 @@ New cloud agents use the model value `colony-free`. Users pay nothing on it.
    "Free AI is busy right now." The desktop shows it with "Top up" and
    "Move to This Mac".
 
+A cloud agent can also name one of OpenCode's free models: the model value
+`opencode/<id>` (for example `opencode/big-pickle`). It boots on `openCodeFree`
+with `BUZZ_ACP_MODEL=opencode/<id>` and hands over to `openrouterFree` exactly
+like `colony-free`. The relay lists these models from OpenCode's Zen list
+(`https://opencode.ai/zen/v1/models`, ids ending `-free` or priced at zero): it
+reads the list in the background every 6 hours (15 minutes after a failure),
+with a 10 second timeout and a 2 MiB cap, keeps the last good list when a read
+fails or comes back empty, and always offers the image's pinned model
+(`opencode/deepseek-v4.1-flash-free`). A stored `opencode/<id>` model that
+OpenCode no longer lists boots the pinned model.
+
 Paid DeepSeek through credits stays an explicit choice of the owner.
 
 The gateway's free chain is `COLONY_CREDITS_UPSTREAM_MODEL` followed by

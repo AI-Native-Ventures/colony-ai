@@ -660,6 +660,9 @@ pub struct AppState {
     /// Where cloud agent machines run. `None` until Fly is configured; the
     /// journal and the reconciler stay idle without it.
     pub cloud_host: Option<Arc<dyn crate::cloud_agents::host::CloudHost>>,
+    /// OpenCode's free models for the cloud model menu, refreshed in the
+    /// background; holds only the image's pinned model until a list is read.
+    pub opencode_models: Arc<crate::cloud_agents::opencode_models::OpenCodeModels>,
     /// Semaphore limiting total concurrent connections.
     pub conn_semaphore: Arc<Semaphore>,
     /// Semaphore limiting concurrent message handler tasks.
@@ -912,6 +915,7 @@ impl AppState {
             community_revalidator_cancel: CancellationToken::new(),
             community_disconnect_publish_attempts: Arc::new(AtomicU64::new(0)),
             cloud_host: None,
+            opencode_models: Arc::new(crate::cloud_agents::opencode_models::OpenCodeModels::new()),
             conn_semaphore: Arc::new(Semaphore::new(max_connections)),
             handler_semaphore: Arc::new(Semaphore::new(max_concurrent_handlers)),
             git_semaphore: Arc::new(Semaphore::new(git_max_concurrent_ops)),

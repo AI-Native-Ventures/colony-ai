@@ -892,6 +892,9 @@ async fn run_relay_main(boot: BootTracker) -> anyhow::Result<()> {
     // Cloud agents: durable journal of Fly operations (idle without a host).
     buzz_relay::cloud_agents::ops::spawn_ops_worker(Arc::clone(&state));
     buzz_relay::cloud_agents::reconcile::spawn_reconciler(Arc::clone(&state));
+    // OpenCode's free models for the cloud model menu: the first read happens in
+    // the task, so startup never waits on opencode.ai.
+    buzz_relay::cloud_agents::opencode_models::spawn_refresher(Arc::clone(&state.opencode_models));
 
     // Operator admin metrics: counter flush every minute, rollups every 15 minutes.
     {
