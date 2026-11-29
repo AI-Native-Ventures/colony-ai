@@ -155,6 +155,34 @@ test("an employee whose owner left the company is not on the team", () => {
     ].sort(),
   );
 
+  // An employee this app runs is never dropped, whatever the member list says about its owner.
+  const mine = mergeTeamMembers({
+    relayMembers: [
+      { pubkey: OWNER, role: "owner", addedBy: null, createdAt: "2026-01-01" },
+    ],
+    relayAgents: [
+      {
+        pubkey: ORPHAN,
+        ownerPubkey: GONE,
+        name: "Scout",
+        agentType: "employee",
+      },
+    ],
+    managedAgents: [
+      {
+        pubkey: ORPHAN,
+        name: "Scout",
+        relayUrl: "wss://relay.example",
+        createdAt: "2026-01-03",
+      },
+    ],
+    positions: [],
+    relayUrl: "wss://relay.example",
+  });
+  const kept = mine.find((member) => member.pubkey === ORPHAN);
+  assert.equal(kept?.kind, "employee");
+  assert.notEqual(kept?.relayAgent, null, "what the relay knows of it is kept");
+
   // With no member list to compare against, nobody is dropped.
   const open = mergeTeamMembers({
     relayMembers: [],

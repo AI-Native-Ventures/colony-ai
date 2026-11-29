@@ -102,6 +102,8 @@ for (const viewport of [
         {
           pubkey: employeePubkey,
           name: employee.name,
+          // This spec signs in as the founder, so the founder runs and owns Mina.
+          ownerPubkey: owner,
           status: "running",
           channelNames: ["general"],
         },
