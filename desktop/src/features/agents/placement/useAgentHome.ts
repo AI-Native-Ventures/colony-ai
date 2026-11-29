@@ -9,23 +9,15 @@ import { useIdentityQuery } from "@/shared/api/hooks";
 import { normalizePubkey } from "@/shared/lib/pubkey";
 
 import { useCloudCapabilities } from "./cloudQueries";
-import { useMacHandsDevice } from "./macHandsDevice";
-import { flipHome, macHandsRowState } from "./macHandsModel";
-import type { FlipPublish, MacHandsRowState } from "./macHandsModel";
 import {
   capMessage,
   cloudModelLabel,
   cloudSetupLabel,
-  macHandsLendingFailedMessage,
   notCloudReadyMessage,
   statusLabel,
 } from "./placementCopy";
 import { usePlacement } from "./placementQueries";
-import {
-  getPlacement,
-  noteRelayRefusedMacHands,
-  relayRefusedMacHands,
-} from "./placementStore";
+import { getPlacement } from "./placementStore";
 import { classifyPlacementError, publishPlacement } from "./publishPlacement";
 import type { AgentPlacement, Home } from "./placementTypes";
 
@@ -34,8 +26,6 @@ export type AgentHomeModel = {
   /** The person owns this agent and the switch applies to it. */
   show: boolean;
   owned: boolean;
-  /** The agent's pubkey, lowercased; empty when none. */
-  pubkey: string;
   /** This device keeps a copy of the agent. */
   hasLocalRecord: boolean;
   /** The relay says this account may use cloud agents. */
@@ -55,10 +45,6 @@ export type AgentHomeModel = {
   pending: boolean;
   /** A plain sentence about the last attempt, or null. */
   message: string | null;
-  /** "Use this Mac when it's on": what the row shows. */
-  macHands: MacHandsRowState;
-  /** Turns lending on for this Mac, or off. */
-  setMacHands: (on: boolean) => Promise<void>;
   choose: (home: Home) => Promise<void>;
   chooseModel: (model: string) => Promise<void>;
   retryWake: () => Promise<void>;
@@ -84,7 +70,6 @@ export function useAgentHome(
     (candidate) => normalizePubkey(candidate.pubkey) === key,
   );
   const runtimes = useAcpRuntimesQuery().data;
-  const device = useMacHandsDevice();
 
   const localHere = managed?.backend.type === "local";
   const me = identity ? normalizePubkey(identity) : null;
@@ -123,28 +108,6 @@ export function useAgentHome(
     placement.status === "notCloudReady" ||
     (!placement.cloudReady && !localHere);
 
-  const runtimeId = managed?.runningRuntimeId ?? managed?.runtime ?? null;
-  const macHands = macHandsRowState({
-    home: placement.home,
-    runtimeId,
-    macHands: placement.macHands,
-    macOnline: placement.macOnline,
-    relayRefusedMacHands: relayRefusedMacHands(),
-    thisDevice: device,
-  });
-
-  // An old relay refuses the Mac commands as unknown: remember it, so the row
-  // says "Update needed" instead of failing on every try.
-  const publish: FlipPublish = async (...args) => {
-    try {
-      await publishPlacement(...args);
-    } catch (error) {
-      const refusal = classifyPlacementError(error);
-      if (refusal.code === "update_needed") noteRelayRefusedMacHands();
-      throw refusal;
-    }
-  };
-
   async function run(work: () => Promise<void>) {
     if (pending) return;
     setPending(true);
@@ -161,9 +124,6 @@ export function useAgentHome(
         setMessage(notCloudReadyMessage(name));
       } else if (refusal.code === "not_allowed") {
         setMessage("Cloud agents are not available for this account.");
-      } else if (refusal.code === "update_needed") {
-        // The row says so; no relay text for the person to read.
-        setMessage(null);
       } else {
         setMessage(refusal.message);
       }
@@ -175,7 +135,6 @@ export function useAgentHome(
   return {
     show: owned && (available || placement.home === "cloud"),
     owned,
-    pubkey: key,
     hasLocalRecord: localHere,
     cloudAvailable: available,
     name,
@@ -188,40 +147,14 @@ export function useAgentHome(
     status: statusLabel(placement.status),
     pending,
     message,
-    macHands,
-    setMacHands: (on) =>
-      run(async () => {
-        if (on === (placement.macHands !== null)) return;
-        if (on && !device) return;
-        await publish(
-          key,
-          "setMacHands",
-          placement.generation,
-          undefined,
-          undefined,
-          on ? device : null,
-        );
-      }),
     choose: (home) =>
       run(async () => {
         if (home === placement.home) return;
-        const result = await flipHome({
-          agent: key,
-          to: home,
-          generation: placement.generation,
-          currentMacHands: placement.macHands,
-          fromThisMac: localHere && placement.home === "mac",
-          runtimeId,
-          device,
-          publish,
-          readPlacement: () => getPlacement(key),
-        });
+        await publishPlacement(key, "setHome", placement.generation, home);
         // The relay keeps the home when it holds no key for the agent and says
         // so in the head; say it here too.
         if (home === "cloud" && getPlacement(key).status === "notCloudReady") {
           setMessage(notCloudReadyMessage(name));
-        } else if (result.lending === "failed") {
-          setMessage(macHandsLendingFailedMessage(name));
         }
       }),
     chooseModel: (model) =>

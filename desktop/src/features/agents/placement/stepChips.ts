@@ -5,7 +5,8 @@
  * read the same.
  */
 
-export type StepWhere = "mac" | "cloud";
+/** Every step chip is a cloud step: the Mac lending that made "mac" is gone. */
+export type StepWhere = "cloud";
 export type StepChip = { label: string; where: StepWhere };
 export type StepChips = { chips: StepChip[]; more: number };
 
@@ -14,8 +15,6 @@ const MAX_LABEL = 60;
 const MAX_COMMAND = 40;
 const STEP_TAG = "colony_step";
 const MORE_TAG = "colony_steps_more";
-/** The MCP server `colony-mac-mcp` registers as: its tools are `mac__<tool>`. */
-const MAC_TOOL_PREFIX = /^mac__/i;
 
 /** The chips on a reply, or null when it carries none. */
 export function parseStepChips(
@@ -31,7 +30,8 @@ export function parseStepChips(
       if (
         label.length === 0 ||
         label.length > MAX_LABEL ||
-        (where !== "mac" && where !== "cloud") ||
+        // A "mac" chip comes from a step of the scrapped Mac lending: ignored.
+        where !== "cloud" ||
         chips.length >= MAX_CHIPS
       ) {
         continue;
@@ -57,11 +57,7 @@ export function stepChipLabel(
   toolName: string,
   args: Record<string, unknown>,
 ): string {
-  // The transcript folds `mac__read_file` to `mac_read_file`: both are the Mac's
-  // `read_file`.
-  const base = (toolName.split("__").pop() ?? toolName)
-    .trim()
-    .replace(/^mac_(?=shell$|read_file$|str_replace$|view_image$)/i, "");
+  const base = (toolName.split("__").pop() ?? toolName).trim();
   let label: string;
   switch (base) {
     case "shell": {
@@ -98,20 +94,6 @@ type TranscriptTool = {
   timestamp?: string;
 };
 
-/** Whether a tool step came from the lending Mac. */
-export function toolIsOnMac(item: {
-  toolName?: string | null;
-  title?: string | null;
-  buzzToolName?: string | null;
-}): boolean {
-  return [item.toolName, item.title, item.buzzToolName].some(
-    (name) =>
-      typeof name === "string" &&
-      (MAC_TOOL_PREFIX.test(name.trim()) ||
-        /^mac_(shell|read_file|str_replace|view_image)$/i.test(name.trim())),
-  );
-}
-
 /**
  * The step a running turn is on now (board 10.5): the newest tool still running
  * in this channel, from the owner's observer frames. Null when none runs.
@@ -133,6 +115,6 @@ export function liveStepChip(
   const name = item.toolName || item.title || "";
   return {
     label: stepChipLabel(name, item.args ?? {}),
-    where: toolIsOnMac(item) ? "mac" : "cloud",
+    where: "cloud",
   };
 }
