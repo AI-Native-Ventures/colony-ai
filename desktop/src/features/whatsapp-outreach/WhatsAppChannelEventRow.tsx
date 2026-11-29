@@ -29,6 +29,7 @@ import {
   type WhatsAppBatchRow,
   type WhatsAppContact,
 } from "./whatsappOutreachModels";
+import { whatsappSendsFromLabel } from "./whatsappNumbers";
 import { canSendNowWhatsAppBatch } from "./whatsappSendNowEligibility";
 import { isRelayHttpRateLimitError } from "@/shared/api/relayHttpRequestGate";
 
@@ -188,6 +189,12 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
   const contactsQuery = useWhatsAppContactsQuery(Boolean(batch));
   const templatesQuery = useWhatsAppTemplatesQuery(Boolean(batch));
   const statusQuery = useWhatsAppStatusQuery(Boolean(batch));
+  const sendsFrom = statusQuery.data
+    ? whatsappSendsFromLabel(
+        statusQuery.data.numbers,
+        statusQuery.data.displayPhoneNumber,
+      )
+    : null;
   const approvedDetailsQuery = useWhatsAppApprovedBatchDetailsQuery(
     initialDisplayStatus === "approved",
   );
@@ -437,10 +444,8 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
                   <span className="rounded-full bg-colony-bg-secondary px-3 py-1 text-colony-fg-secondary">
                     WhatsApp batch
                   </span>
-                  {statusQuery.data?.displayPhoneNumber ? (
-                    <span className="text-colony-fg-muted">
-                      Sends from {statusQuery.data.displayPhoneNumber}
-                    </span>
+                  {sendsFrom ? (
+                    <span className="text-colony-fg-muted">{sendsFrom}</span>
                   ) : null}
                 </div>
                 <h3 className="m-0 text-base font-bold">
