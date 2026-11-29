@@ -66,6 +66,13 @@ pub(super) async fn handle(
             "placement command d tag must be the agent's pubkey",
         ));
     }
+    // "Use this Mac" was removed. Old desktops still send the command, so it is
+    // parsed and refused with a plain message; only turning it off is accepted.
+    if action.op == PlacementOp::SetMacHands && action.mac_hands.is_some() {
+        return Err(IngestError::Rejected(
+            crate::cloud_agents::mac_hands::REMOVED_MESSAGE.to_owned(),
+        ));
+    }
 
     let community = tenant.community();
     let signer_hex = auth.pubkey().to_hex();
@@ -116,7 +123,8 @@ pub(super) async fn handle(
     // Moving to the Mac is always allowed, even with the feature off or the
     // account off the beta list: it is the way back for anyone stuck in the
     // cloud. Everything that uses the cloud is gated.
-    // Turning lending off is the same kind of way back: it only ever removes a power.
+    // Turning lending off is the same kind of way back: it only ever removes a power
+    // (lending itself is refused above).
     let moves_to_mac = matches!(
         (action.op, action.home),
         (PlacementOp::SetHome, Some(Home::Mac))
@@ -199,7 +207,9 @@ pub(super) async fn handle(
                 .cloud_model
                 .as_deref()
                 .ok_or_else(|| invalid("setCloudModel requires cloudModel"))?;
-            if !state.config.cloud_agents.model_allowed(model) {
+            if !state.config.cloud_agents.model_allowed(model)
+                && !state.opencode_models.contains(model)
+            {
                 return Err(invalid("that cloud model is not allowed"));
             }
             let row = require_cloud_ready(row)?;
@@ -1120,38 +1130,100 @@ mod postgres_tests {
         assert_eq!(balance().await, 1_000_000_000);
     }
 
+    /// [red-proof] "Use this Mac" was removed: lending a Mac is refused whatever
+    /// the generation, the signer or the cloud switch, and changes nothing.
     #[tokio::test]
     #[ignore = "requires Postgres"]
-    async fn set_mac_hands_keeps_the_generation() {
+    async fn set_mac_hands_with_a_device_is_refused() {
         let fixture = fixture(config(CloudMode::On)).await;
         let agent = agent(&fixture, true).await;
         flip(&fixture, &fixture.owner, &agent, Home::Cloud, 0)
             .await
             .expect("flip accepted");
+        let head_before = head(&fixture, &agent).await.expect("head");
         let ops_before = pending_ops(&fixture, &agent).await;
 
-        handle(
-            &fixture.tenant,
-            &fixture.state,
-            mac_command(&fixture.owner, &agent, Some(lender()), 1),
-            auth(&fixture.owner),
+        let stranger = Keys::generate();
+        for (name, signer, generation) in [
+            ("owner, current generation", &fixture.owner, 1),
+            ("owner, stale generation", &fixture.owner, 0),
+            ("a stranger", &stranger, 1),
+        ] {
+            let message = rejection(
+                handle(
+                    &fixture.tenant,
+                    &fixture.state,
+                    mac_command(signer, &agent, Some(lender()), generation),
+                    auth(signer),
+                )
+                .await,
+            );
+            assert_eq!(message, "restricted: Use this Mac was removed", "{name}");
+        }
+        let row = stored(&fixture, &agent).await;
+        assert_eq!((row.mac_hands, row.mac_online), (None, false));
+        assert_eq!(row.generation, 1);
+        let head_after = head(&fixture, &agent).await.expect("head");
+        assert_eq!(
+            head_after, head_before,
+            "a refused command publishes nothing"
+        );
+        assert_eq!(pending_ops(&fixture, &agent).await, ops_before);
+    }
+
+    /// Turning lending off is still accepted, keeps the generation and clears a
+    /// row left from before the removal; a stale generation still conflicts.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn turning_lending_off_is_accepted_and_clears_an_old_row() {
+        let fixture = fixture(config(CloudMode::On)).await;
+        let agent = agent(&fixture, true).await;
+        flip(&fixture, &fixture.owner, &agent, Home::Cloud, 0)
+            .await
+            .expect("flip accepted");
+        let agent_key = agent.public_key().to_bytes().to_vec();
+        let mut conn = fixture.pool.acquire().await.expect("connection");
+        buzz_db::cloud_agents::set_mac_hands_in(
+            &mut conn,
+            fixture.tenant.community(),
+            &agent_key,
+            Some(&lender()),
         )
         .await
-        .expect("lending on is accepted");
-        let head_on = head(&fixture, &agent).await.expect("head");
-        assert_eq!(head_on.mac_hands, Some(lender()));
-        assert!(!head_on.mac_online, "named, not heard from yet");
-        assert_eq!(head_on.generation, 1, "the head keeps its generation");
-        let row = stored(&fixture, &agent).await;
-        assert_eq!(row.generation, 1, "lending never bumps the generation");
-        assert_eq!(row.mac_hands, Some(lender()));
-        assert_eq!(
-            pending_ops(&fixture, &agent).await,
-            ops_before,
-            "lending queues no machine operation"
-        );
+        .expect("seed an old lending row");
+        drop(conn);
+        sqlx::query("UPDATE cloud_agents SET mac_online = true WHERE community_id = $1")
+            .bind(fixture.tenant.community().as_uuid())
+            .execute(&fixture.pool)
+            .await
+            .expect("mark online");
 
-        // Off again with the same generation: still no bump.
+        let message = rejection(
+            handle(
+                &fixture.tenant,
+                &fixture.state,
+                mac_command(&fixture.owner, &agent, None, 0),
+                auth(&fixture.owner),
+            )
+            .await,
+        );
+        assert_eq!(message, "conflict: generation_conflict:1");
+        assert_eq!(stored(&fixture, &agent).await.mac_hands, Some(lender()));
+
+        let stranger = Keys::generate();
+        let message = rejection(
+            handle(
+                &fixture.tenant,
+                &fixture.state,
+                mac_command(&stranger, &agent, None, 1),
+                auth(&stranger),
+            )
+            .await,
+        );
+        assert!(message.starts_with("restricted:"), "{message}");
+        assert_eq!(stored(&fixture, &agent).await.mac_hands, Some(lender()));
+
+        let ops_before = pending_ops(&fixture, &agent).await;
         handle(
             &fixture.tenant,
             &fixture.state,
@@ -1160,76 +1232,14 @@ mod postgres_tests {
         )
         .await
         .expect("lending off is accepted");
-        assert_eq!(head(&fixture, &agent).await.expect("head").mac_hands, None);
-        assert_eq!(stored(&fixture, &agent).await.generation, 1);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires Postgres"]
-    async fn set_mac_hands_refuses_a_stale_generation() {
-        let fixture = fixture(config(CloudMode::On)).await;
-        let agent = agent(&fixture, true).await;
-        flip(&fixture, &fixture.owner, &agent, Home::Cloud, 0)
-            .await
-            .expect("flip accepted");
-        let message = rejection(
-            handle(
-                &fixture.tenant,
-                &fixture.state,
-                mac_command(&fixture.owner, &agent, Some(lender()), 0),
-                auth(&fixture.owner),
-            )
-            .await,
-        );
-        assert_eq!(message, "conflict: generation_conflict:1");
-        assert_eq!(stored(&fixture, &agent).await.mac_hands, None);
-        assert_eq!(head(&fixture, &agent).await.expect("head").mac_hands, None);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires Postgres"]
-    async fn only_the_owner_can_lend_a_mac_and_turning_it_off_is_always_open() {
-        let fixture = fixture(config(CloudMode::On)).await;
-        let agent = agent(&fixture, true).await;
-        flip(&fixture, &fixture.owner, &agent, Home::Cloud, 0)
-            .await
-            .expect("flip accepted");
-        let stranger = Keys::generate();
-        let message = rejection(
-            handle(
-                &fixture.tenant,
-                &fixture.state,
-                mac_command(&stranger, &agent, Some(lender()), 1),
-                auth(&stranger),
-            )
-            .await,
-        );
-        assert!(message.starts_with("restricted:"), "{message}");
-        assert_eq!(stored(&fixture, &agent).await.mac_hands, None);
-
-        // Turning lending off also clears the online mirror.
-        handle(
-            &fixture.tenant,
-            &fixture.state,
-            mac_command(&fixture.owner, &agent, Some(lender()), 1),
-            auth(&fixture.owner),
-        )
-        .await
-        .expect("lending on");
-        sqlx::query("UPDATE cloud_agents SET mac_online = true WHERE community_id = $1")
-            .bind(fixture.tenant.community().as_uuid())
-            .execute(&fixture.pool)
-            .await
-            .expect("mark online");
-        handle(
-            &fixture.tenant,
-            &fixture.state,
-            mac_command(&fixture.owner, &agent, None, 1),
-            auth(&fixture.owner),
-        )
-        .await
-        .expect("lending off");
         let row = stored(&fixture, &agent).await;
         assert_eq!((row.mac_hands, row.mac_online), (None, false));
+        assert_eq!(
+            row.generation, 1,
+            "turning it off never bumps the generation"
+        );
+        assert_eq!(pending_ops(&fixture, &agent).await, ops_before);
+        let head = head(&fixture, &agent).await.expect("head");
+        assert_eq!((head.mac_hands, head.mac_online), (None, false));
     }
 }

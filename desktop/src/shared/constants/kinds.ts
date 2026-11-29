@@ -245,8 +245,6 @@ export const KIND_COFOUNDER_HEAD = 30670;
 export const KIND_COFOUNDER_LEAD_HEAD = 30680;
 export const KIND_AGENT_PLACEMENT_HEAD = 30682;
 export const KIND_AGENT_PLACEMENT_ACTION = 47071;
-/** Owner-signed "Notify me" choice for one waiting task (cloud brain, Mac hands). */
-export const KIND_MAC_WAIT_PREFS = 30683;
 export const KIND_COMPANY_FUNCTION_HEAD = 30671;
 export const KIND_COFOUNDER_ACTION = 47060;
 export const KIND_COMPANY_FUNCTION_ACTION = 47061;

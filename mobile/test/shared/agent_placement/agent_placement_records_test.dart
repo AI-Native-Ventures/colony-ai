@@ -19,35 +19,40 @@ void main() {
   final relaySelf = _head(const {}).pubkey;
 
   group('Agent placement heads', () {
-    test('reads a cloud head that lends a Mac', () {
-      final event = _head({
-        'macHands': {'deviceId': 'dev-1', 'deviceName': "Lerato's MacBook Pro"},
-        'macOnline': false,
-      });
-
-      final parsed = parseAgentPlacementHead(event, relaySelf);
+    test('reads a cloud head', () {
+      final parsed = parseAgentPlacementHead(_head({}), relaySelf);
 
       expect(parsed, isNotNull);
       expect(parsed!.agent, _agent);
       expect(parsed.home, AgentHome.cloud);
       expect(parsed.status, AgentPlacementStatus.asleep);
       expect(parsed.cloudModel, 'deepseek/deepseek-v4.1-flash');
-      expect(
-        parsed.macHands,
-        const MacHands(deviceId: 'dev-1', deviceName: "Lerato's MacBook Pro"),
-      );
-      expect(parsed.macOnline, isFalse);
-      expect(parsed.lendsMac, isTrue);
+      expect(agentHeaderStatus(parsed), 'In the cloud');
     });
 
-    test('an older relay head has no Mac fields and lends nothing', () {
-      final parsed = parseAgentPlacementHead(_head({}), relaySelf);
+    test('an older relay head with the Mac lending fields still parses', () {
+      final plain = parseAgentPlacementHead(_head({}), relaySelf)!;
+      final lending = parseAgentPlacementHead(
+        _head({
+          'macHands': {
+            'deviceId': 'dev-1',
+            'deviceName': "Lerato's MacBook Pro",
+          },
+          'macOnline': true,
+        }),
+        relaySelf,
+      );
+      final broken = parseAgentPlacementHead(
+        _head({'macHands': 'a string', 'macOnline': 'yes'}),
+        relaySelf,
+      );
 
-      expect(parsed, isNotNull);
-      expect(parsed!.macHands, isNull);
-      expect(parsed.macOnline, isFalse);
-      expect(parsed.lendsMac, isFalse);
-      expect(agentHeaderStatus(parsed), 'In the cloud');
+      expect(lending, isNotNull, reason: 'the head is not dropped');
+      expect(lending!.home, plain.home);
+      expect(lending.generation, plain.generation);
+      expect(lending.status, plain.status);
+      expect(lending.cloudModel, plain.cloudModel);
+      expect(broken, isNotNull, reason: 'the fields are ignored, not read');
     });
 
     test('a newer relay field this build does not know is ignored', () {
@@ -86,32 +91,12 @@ void main() {
       expect(parseAgentPlacementHead(event, relaySelf), isNull);
     });
 
-    test('a broken macHands blanks the head instead of guessing', () {
-      for (final bad in <Object?>[
-        {'deviceId': 'has space', 'deviceName': 'Mac'},
-        {'deviceId': 'dev-1', 'deviceName': ''},
-        {'deviceId': 'dev-1'},
-        'a string',
-      ]) {
-        expect(
-          parseAgentPlacementHead(_head({'macHands': bad}), relaySelf),
-          isNull,
-          reason: '$bad',
-        );
-      }
-      expect(
-        parseAgentPlacementHead(_head({'macOnline': 'yes'}), relaySelf),
-        isNull,
-      );
-    });
-
     test('the highest generation wins, then the later write', () {
       final older = _head({'generation': 2}, createdAt: 3000);
       final newer = _head({'generation': 3, 'status': 'working'});
       final sameGenerationLater = _head({
         'generation': 3,
-        'status': 'working',
-        'macHands': {'deviceId': 'dev-1', 'deviceName': 'Mac'},
+        'status': 'failed',
       }, createdAt: 2000);
 
       final byGeneration = newestAgentPlacements([
@@ -124,57 +109,24 @@ void main() {
       ], relaySelf)[_agent]!;
 
       expect(byGeneration.generation, 3);
-      expect(byWrite.macHands, isNotNull);
+      expect(byWrite.status, AgentPlacementStatus.failed);
     });
   });
 
   group('Chat header status', () {
-    AgentPlacement placement({
-      AgentHome home = AgentHome.cloud,
-      MacHands? macHands,
-      bool macOnline = false,
-    }) => AgentPlacement(
-      agent: _agent,
-      owner: _owner,
-      home: home,
-      generation: 1,
-      macHands: macHands,
-      macOnline: macOnline,
-    );
-    const mac = MacHands(deviceId: 'd', deviceName: 'Mac');
+    AgentPlacement placement({AgentHome home = AgentHome.cloud}) =>
+        AgentPlacement(agent: _agent, owner: _owner, home: home, generation: 1);
 
-    test('says where the agent works and whether the Mac is on', () {
+    test('says where the agent works', () {
       expect(agentHeaderStatus(null), isNull);
       expect(agentHeaderStatus(placement(home: AgentHome.mac)), isNull);
       expect(agentHeaderStatus(placement()), 'In the cloud');
-      expect(
-        agentHeaderStatus(placement(macHands: mac)),
-        'In the cloud · Mac is off',
-      );
-      expect(
-        agentHeaderStatus(placement(macHands: mac, macOnline: true)),
-        'In the cloud · Mac connected',
-      );
     });
   });
 
   group('Copy', () {
     test('uses the exact words from the plan', () {
-      expect(useThisMacTitle, "Use this Mac when it's on");
-      expect(
-        useThisMacDescription('Scout', "Lerato's MacBook Pro"),
-        "Scout can open your files and programs on Lerato's MacBook Pro "
-        'while Colony is open on it. Only your messages can make it.',
-      );
-      expect(
-        cloudUntilMacBack('Scout'),
-        'Scout works on its cloud computer until your Mac is back',
-      );
       expect(whereAgentWorksTitle('Scout'), 'Where Scout works');
-      expect(needsYourMacTitle, 'Needs your Mac');
-      expect(needsMacFinishLine, "I'll finish this when your Mac is back.");
-      expect(cancelMacWaitMessage, 'Cancel this, please.');
-      expect(macTaskCancelledTitle, 'Cancelled');
     });
 
     test('writes a model the way the desktop does', () {
@@ -186,27 +138,29 @@ void main() {
       expect(cloudSetupLabel(null), isNull);
     });
 
+    test('names a free OpenCode model the way the desktop does', () {
+      expect(cloudModelLabel('colony-free'), 'Free (OpenCode first)');
+      expect(cloudModelLabel('opencode/big-pickle'), 'OpenCode · Big Pickle');
+      expect(
+        cloudModelLabel('opencode/deepseek-v4.1-flash-free'),
+        'OpenCode · DeepSeek V4.1 Flash',
+      );
+      expect(
+        cloudSetupLabel('opencode/big-pickle'),
+        'Free AI · OpenCode · Big Pickle',
+      );
+      expect(
+        cloudSetupLabel('opencode/mimo-v2.6-flash-free'),
+        'Free AI · OpenCode · MiMo V2.6 Flash',
+      );
+    });
+
     test('has no em dashes', () {
       final words = [
-        useThisMacTitle,
-        useThisMacDescription('Scout', 'Mac'),
-        cloudUntilMacBack('Scout'),
-        needsYourMacTitle,
-        needsMacFinishLine,
-        macConnectedLabel,
-        macIsOffLabel,
+        whereAgentWorksTitle('Scout'),
         inTheCloudLabel,
-        notifyMeAction,
-        notifyFailedMessage,
-        onMacStep('Mac'),
         inTheCloudStep,
         moreSteps(2),
-        macTaskCancelledTitle,
-        cancellingLabel,
-        cancelFailedMessage,
-        cancelMacWaitMessage,
-        cancelAction,
-        macTaskDoneTitle,
       ];
       for (final word in words) {
         expect(word.contains('—'), isFalse, reason: word);

@@ -13,12 +13,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use buzz_core::agent_placement::{is_secret_env_name, CloudConfigSnapshot, CLOUD_MODEL_FREE};
+use buzz_core::agent_placement::{
+    is_secret_env_name, is_valid_cloud_model, CloudConfigSnapshot, CLOUD_MODEL_FREE,
+};
 use buzz_core::tenant::{CommunityId, TenantContext};
 use buzz_db::cloud_agents::CloudAgentRow;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use super::opencode_models::is_opencode_model;
 use crate::state::AppState;
 
 /// Seconds a boot token stays valid.
@@ -34,7 +37,8 @@ pub const DATA_DIR: &str = "/data";
 /// The MCP server `buzz-agent` runs for its shell, file and git tools. A name,
 /// resolved on the image's `PATH`.
 const AGENT_MCP_COMMAND: &str = "buzz-dev-mcp";
-/// OpenCode's free model, the first stop of the free route.
+/// OpenCode's free model the image pins: the first stop of the `colony-free`
+/// route, and always on the model menu.
 pub const OPENCODE_FREE_MODEL: &str = "opencode/deepseek-v4.1-flash-free";
 /// Hours the OpenRouter free route stays in force after OpenCode refuses.
 pub const FREE_ROUTE_SWITCH_HOURS: i32 = 6;
@@ -45,10 +49,10 @@ pub const FREE_ROUTE_START_DELAY_SECS: i32 = 10;
 /// `COLONY_CLOUD_ROUTE` (see `buzz-acp`'s `free_route`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
-    /// `colony-free`, first stop: OpenCode's free model, inside the machine,
-    /// with no gateway session.
+    /// `colony-free` or a named OpenCode model (`opencode/<id>`), first stop:
+    /// OpenCode's free model, inside the machine, with no gateway session.
     OpenCodeFree,
-    /// `colony-free` after OpenCode refused: the free models behind the Colony
+    /// The same models after OpenCode refused: the free models behind the Colony
     /// gateway, on a session that can never choose a paid model.
     OpenrouterFree,
     /// An allowlisted paid model through the credits gateway.
@@ -66,15 +70,16 @@ impl Route {
     }
 }
 
-/// Picks the route for a boot. `colony-free` starts on OpenCode and moves to the
-/// OpenRouter free route only while a switch recorded by a refusal is in force
-/// (`free_until` in the future). Any other model is the paid gateway route.
+/// Picks the route for a boot. `colony-free` and a named OpenCode model
+/// (`opencode/<id>`) start on OpenCode and move to the OpenRouter free route only
+/// while a switch recorded by a refusal is in force (`free_until` in the future).
+/// Any other model is the paid gateway route.
 pub fn pick_route(
     model: &str,
     free_until: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Route {
-    if model != CLOUD_MODEL_FREE {
+    if model != CLOUD_MODEL_FREE && !is_opencode_model(model) {
         return Route::Gateway;
     }
     match free_until {
@@ -157,6 +162,8 @@ pub async fn redeem(
         .clone()
         .or_else(|| state.config.cloud_agents.default_model.clone())
         .ok_or_else(|| unavailable("no cloud model is configured"))?;
+    // An OpenCode model OpenCode has since dropped boots the pinned model.
+    let model = state.opencode_models.resolve(&model);
 
     let host = state
         .db
@@ -233,6 +240,16 @@ pub async fn redeem(
     }))
 }
 
+/// The model OpenCode runs for a cloud model value: the named OpenCode model, or
+/// the pinned one for `colony-free` (and for any value that is not one).
+fn opencode_model_for(model: &str) -> &str {
+    if is_opencode_model(model) && is_valid_cloud_model(model) {
+        model
+    } else {
+        OPENCODE_FREE_MODEL
+    }
+}
+
 /// Everything [`build_env`] maps into the machine environment.
 pub struct EnvInputs<'a> {
     /// The agent's secret key, `nsec1...`.
@@ -257,7 +274,9 @@ pub struct EnvInputs<'a> {
     pub owner_hex: &'a str,
 }
 
-/// Environment names the relay alone sets for Mac lending.
+/// Environment names that belonged to Mac lending, which was removed. The relay
+/// sets none of them and a snapshot cannot either, so no harness, old or new,
+/// is ever told to borrow a Mac.
 const MAC_HANDS_ENV_PREFIX: &str = "COLONY_MAC_HANDS_";
 
 fn put(env: &mut BTreeMap<String, Zeroizing<String>>, key: &str, value: impl Into<String>) {
@@ -273,9 +292,7 @@ pub fn build_env(inputs: &EnvInputs<'_>) -> BTreeMap<String, Zeroizing<String>> 
     let snapshot = inputs.snapshot;
     let mut env = BTreeMap::new();
     for (name, value) in &snapshot.env_vars {
-        // The Mac-lending variables are the relay's to set, from the stored
-        // placement: a snapshot can neither turn the Mac tools on nor name
-        // another Mac.
+        // Mac lending was removed: a snapshot cannot turn the Mac tools on.
         if !is_secret_env_name(name) && !name.starts_with(MAC_HANDS_ENV_PREFIX) {
             put(&mut env, name, value.clone());
         }
@@ -288,16 +305,6 @@ pub fn build_env(inputs: &EnvInputs<'_>) -> BTreeMap<String, Zeroizing<String>> 
         put(&mut env, "BUZZ_AUTH_TAG", tag.clone());
     } else {
         // Without a delegation tag the harness learns its owner from here.
-        put(&mut env, "BUZZ_ACP_AGENT_OWNER", inputs.owner_hex);
-    }
-
-    // Mac hands: only while the owner lends a Mac. The harness adds the `mac` MCP
-    // server for turns the owner started and only when these exist; the proxy
-    // checks every call's author against the owner named here, even when an
-    // auth tag already tells the harness who the owner is.
-    if let Some(mac) = &inputs.row.mac_hands {
-        put(&mut env, "COLONY_MAC_HANDS_DEVICE", mac.device_id.clone());
-        put(&mut env, "COLONY_MAC_HANDS_NAME", mac.device_name.clone());
         put(&mut env, "BUZZ_ACP_AGENT_OWNER", inputs.owner_hex);
     }
 
@@ -324,14 +331,17 @@ pub fn build_env(inputs: &EnvInputs<'_>) -> BTreeMap<String, Zeroizing<String>> 
             // (`discovery/catalog.rs`, `opencode`, `mcp_command: None`). Set
             // explicitly empty so a snapshot env var cannot inject one.
             put(&mut env, "BUZZ_ACP_MCP_COMMAND", "");
-            put(&mut env, "BUZZ_ACP_MODEL", OPENCODE_FREE_MODEL);
+            // `colony-free` runs the pinned model; a named `opencode/<id>` model
+            // runs that one. Anything else would not be an OpenCode model.
+            let model = opencode_model_for(inputs.model);
+            put(&mut env, "BUZZ_ACP_MODEL", model);
             put(
                 &mut env,
                 "OPENCODE_CONFIG_CONTENT",
                 serde_json::json!({
                     "autoupdate": false,
                     "share": "disabled",
-                    "model": OPENCODE_FREE_MODEL,
+                    "model": model,
                 })
                 .to_string(),
             );
@@ -531,27 +541,17 @@ mod tests {
         chrono::Utc::now()
     }
 
+    /// "Use this Mac" was removed: a row that still lends a Mac, and a snapshot
+    /// that tries to name one, both boot a harness that is told nothing about it.
     #[test]
-    fn boot_env_carries_mac_hands_when_set() {
+    fn boot_env_never_lends_the_mac() {
         use buzz_core::agent_placement::MacHands;
         let mut lending = row(Some("[\"auth\"]"));
         lending.mac_hands = Some(MacHands {
             device_id: "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37".to_string(),
             device_name: "Basheer's MacBook".to_string(),
         });
-        let env = env_for(&lending, &snapshot());
-        assert_eq!(
-            env["COLONY_MAC_HANDS_DEVICE"].as_str(),
-            "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37"
-        );
-        assert_eq!(env["COLONY_MAC_HANDS_NAME"].as_str(), "Basheer's MacBook");
-        assert_eq!(
-            env["BUZZ_ACP_AGENT_OWNER"].as_str(),
-            "bb".repeat(32),
-            "the proxy always knows the owner, even with an auth tag"
-        );
-
-        // Not lending: neither variable exists, and a snapshot cannot add them.
+        lending.mac_online = true;
         let mut sneaky = snapshot();
         sneaky
             .env_vars
@@ -559,17 +559,21 @@ mod tests {
         sneaky
             .env_vars
             .insert("COLONY_MAC_HANDS_NAME".to_string(), "Other".to_string());
-        let env = env_for(&row(None), &sneaky);
-        assert!(!env.contains_key("COLONY_MAC_HANDS_DEVICE"));
-        assert!(!env.contains_key("COLONY_MAC_HANDS_NAME"));
-
-        // Lending: a snapshot cannot name another Mac either.
-        let env = env_for(&lending, &sneaky);
-        assert_eq!(
-            env["COLONY_MAC_HANDS_DEVICE"].as_str(),
-            "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37"
-        );
-        assert_eq!(env["COLONY_MAC_HANDS_NAME"].as_str(), "Basheer's MacBook");
+        for (name, row, snapshot) in [
+            ("row still lends", &lending, snapshot()),
+            ("snapshot names a Mac", &row(None), sneaky.clone()),
+            ("both", &lending, sneaky),
+        ] {
+            let env = env_for(row, &snapshot);
+            assert!(
+                !env.keys().any(|key| key.starts_with("COLONY_MAC_HANDS_")),
+                "{name}: no Mac variable may be set"
+            );
+        }
+        // With an auth tag the harness learns its owner from the tag, not from
+        // a lending row.
+        let env = env_for(&lending, &snapshot());
+        assert!(!env.contains_key("BUZZ_ACP_AGENT_OWNER"));
     }
 
     #[test]
@@ -591,6 +595,67 @@ mod tests {
             pick_route("deepseek/deepseek-v4.1-flash", Some(later), now()),
             Route::Gateway
         );
+    }
+
+    /// A named OpenCode model boots on the OpenCode route with that model, and
+    /// stops on the OpenRouter free route while a refusal switch is in force,
+    /// exactly like `colony-free`.
+    /// [red-proof] make `pick_route` send `opencode/<id>` to the gateway, or make
+    /// `build_env` ignore the named model, and this fails.
+    #[test]
+    fn opencode_model_boots_on_the_opencode_route_with_that_model() {
+        let named = "opencode/big-pickle";
+        let later = now() + chrono::Duration::hours(5);
+        let earlier = now() - chrono::Duration::minutes(1);
+        assert_eq!(pick_route(named, None, now()), Route::OpenCodeFree);
+        assert_eq!(
+            pick_route(named, Some(later), now()),
+            Route::OpenrouterFree,
+            "the refusal hand-over applies to a named model too"
+        );
+        assert_eq!(
+            pick_route(named, Some(earlier), now()),
+            Route::OpenCodeFree,
+            "an expired switch means OpenCode again"
+        );
+
+        let env = env_on(&row(None), &snapshot(), Route::OpenCodeFree, None, named);
+        assert_eq!(env["BUZZ_ACP_AGENT_COMMAND"].as_str(), "opencode");
+        assert_eq!(env["BUZZ_ACP_AGENT_ARGS"].as_str(), "acp");
+        assert_eq!(env["BUZZ_ACP_MODEL"].as_str(), named);
+        assert_eq!(env["COLONY_CLOUD_ROUTE"].as_str(), "openCodeFree");
+        let config: serde_json::Value =
+            serde_json::from_str(env["OPENCODE_CONFIG_CONTENT"].as_str()).expect("json");
+        assert_eq!(config["model"], named);
+        for gateway_name in [
+            "COLONY_CREDITS_GATEWAY",
+            "COLONY_CREDITS_SESSION_ID",
+            "COLONY_CREDITS_MODEL",
+            "BUZZ_AGENT_PROVIDER",
+            "LLM_PROVIDER",
+        ] {
+            assert!(!env.contains_key(gateway_name), "{gateway_name}");
+        }
+
+        // After the hand-over the model is not named: the gateway picks from its
+        // free chain, and the named model never reaches a paid route.
+        let switched = env_on(
+            &row(None),
+            &snapshot(),
+            Route::OpenrouterFree,
+            Some(Uuid::from_u128(7)),
+            named,
+        );
+        assert_eq!(switched["BUZZ_ACP_AGENT_COMMAND"].as_str(), "buzz-agent");
+        for model_name in ["COLONY_CREDITS_MODEL", "BUZZ_AGENT_MODEL", "BUZZ_ACP_MODEL"] {
+            assert!(!switched.contains_key(model_name), "{model_name}");
+        }
+
+        // `colony-free` and a value that is not an OpenCode model run the pinned one.
+        for other in ["colony-free", "deepseek/deepseek-v4.1-flash"] {
+            let env = env_on(&row(None), &snapshot(), Route::OpenCodeFree, None, other);
+            assert_eq!(env["BUZZ_ACP_MODEL"].as_str(), OPENCODE_FREE_MODEL);
+        }
     }
 
     /// The OpenCode route: `opencode acp`, the free model forced, state on the
@@ -715,6 +780,39 @@ mod tests {
             .insert("BUZZ_ACP_MCP_COMMAND".to_owned(), "/bin/sh".to_owned());
         let env = env_on(&row(None), &snap, Route::OpenCodeFree, None, "colony-free");
         assert_eq!(env["BUZZ_ACP_MCP_COMMAND"].as_str(), "");
+    }
+
+    /// "Use this Mac" was removed: the OpenCode routes, which configure no MCP
+    /// server of their own, never lend the Mac either, whatever the row says.
+    #[test]
+    fn the_opencode_routes_never_lend_the_mac() {
+        use buzz_core::agent_placement::MacHands;
+        let mut lending = row(Some("[\"auth\"]"));
+        lending.mac_hands = Some(MacHands {
+            device_id: "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37".to_string(),
+            device_name: "Basheer's MacBook".to_string(),
+        });
+        lending.mac_online = true;
+        let mut sneaky = snapshot();
+        sneaky
+            .env_vars
+            .insert("COLONY_MAC_HANDS_DEVICE".to_string(), "other".to_string());
+        for route in [Route::OpenCodeFree, Route::OpenrouterFree] {
+            for model in ["colony-free", "opencode/big-pickle"] {
+                let env = env_on(&lending, &sneaky, route, None, model);
+                if route == Route::OpenCodeFree {
+                    assert_eq!(env["BUZZ_ACP_MCP_COMMAND"].as_str(), "", "{model}");
+                }
+                assert!(
+                    !env.keys().any(|key| key.starts_with("COLONY_MAC_HANDS_")),
+                    "{route:?} {model}: no Mac variable may be set"
+                );
+                assert!(
+                    !env.contains_key("BUZZ_ACP_AGENT_OWNER"),
+                    "{route:?} {model}: lending no longer names an owner"
+                );
+            }
+        }
     }
 
     /// A snapshot env var cannot swap the MCP server `buzz-agent` runs.

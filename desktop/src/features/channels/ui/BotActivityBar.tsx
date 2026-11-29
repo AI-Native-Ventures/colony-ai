@@ -60,15 +60,11 @@ export function BotActivityComposerAction({
     Boolean(singleWorkingAgent),
     singleWorkingAgent?.pubkey,
   );
-  // For an agent in the cloud, each step says where it ran: "on {mac}" or "in
-  // the cloud" (plan Task 4).
+  // For an agent in the cloud, each step says where it ran: "in the cloud".
   const placement = usePlacement(singleWorkingAgent?.pubkey);
   const stepWhere = React.useMemo(
-    () => ({
-      cloud: placement.home === "cloud",
-      macName: placement.macHands?.deviceName ?? null,
-    }),
-    [placement.home, placement.macHands?.deviceName],
+    () => ({ cloud: placement.home === "cloud" }),
+    [placement.home],
   );
   const activityHeadlines = React.useMemo(() => {
     if (!singleWorkingAgent) {

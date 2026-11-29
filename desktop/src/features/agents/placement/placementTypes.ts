@@ -26,6 +26,12 @@ export type Home = "mac" | "cloud";
  */
 export const CLOUD_MODEL_FREE = "colony-free";
 
+/**
+ * A cloud model value that names one of OpenCode's free models, as
+ * `opencode/<id>`. The relay lists them from OpenCode's own model list.
+ */
+export const CLOUD_MODEL_OPENCODE_PREFIX = "opencode/";
+
 /** The relay's word for what a cloud agent is doing. `null` on the Mac. */
 export type PlacementStatus =
   | "asleep"
@@ -36,43 +42,7 @@ export type PlacementStatus =
   | "notCloudReady";
 
 /** The commands an owner can send for an agent. */
-export type PlacementOp =
-  | "setHome"
-  | "retryWake"
-  | "setCloudModel"
-  | "setMacHands";
-
-/**
- * The Mac an agent in the cloud may borrow (plan, Shared interfaces).
- * `deviceId` is 1 to 64 of letters, digits and "-"; `deviceName` is the Mac's
- * computer name, 1 to 80 characters.
- */
-export type MacHands = {
-  deviceId: string;
-  deviceName: string;
-};
-
-const MAC_DEVICE_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
-const MAC_DEVICE_NAME_MAX = 80;
-
-/** A `MacHands` value, or null when `value` is not exactly one. */
-export function readMacHands(value: unknown): MacHands | null {
-  if (!isObject(value) || !hasOnlyKeys(value, ["deviceId", "deviceName"])) {
-    return null;
-  }
-  const deviceId = pick(value, "deviceId");
-  const deviceName = pick(value, "deviceName");
-  if (
-    typeof deviceId !== "string" ||
-    !MAC_DEVICE_ID_PATTERN.test(deviceId) ||
-    typeof deviceName !== "string" ||
-    deviceName.length === 0 ||
-    deviceName.length > MAC_DEVICE_NAME_MAX
-  ) {
-    return null;
-  }
-  return { deviceId, deviceName };
-}
+export type PlacementOp = "setHome" | "retryWake" | "setCloudModel";
 
 export type AgentPlacement = {
   home: Home;
@@ -84,10 +54,6 @@ export type AgentPlacement = {
   cloudModel: string | null;
   /** Config snapshot version the relay holds. 0 when none. */
   configVersion: number;
-  /** The Mac this cloud agent may borrow, or null when lending is off. */
-  macHands: MacHands | null;
-  /** The lending Mac's heartbeat is current (relay `macOnline`). */
-  macOnline: boolean;
 };
 
 /** An agent no placement head exists for: it works on the Mac. */
@@ -98,8 +64,6 @@ export const MAC_PLACEMENT: AgentPlacement = Object.freeze({
   cloudReady: false,
   cloudModel: null,
   configVersion: 0,
-  macHands: null,
-  macOnline: false,
 });
 
 export type ParsedPlacementHead = {
@@ -128,6 +92,9 @@ const HEAD_KEYS = [
   "cloudModel",
   "status",
   "updatedAt",
+  // Heads from older relays still carry the scrapped Mac lending fields
+  // (`macHands`, `macOnline`). They are accepted and ignored, so such a head
+  // still moves its agent.
   "macHands",
   "macOnline",
 ] as const;
@@ -161,16 +128,6 @@ export function parsePlacementHead(
   const cloudReady = pick(content, "cloudReady");
   const cloudModel = pick(content, "cloudModel") ?? null;
   const status = pick(content, "status") ?? null;
-  // Both are absent on an old relay's head: lending off, Mac not online.
-  const rawMacHands = pick(content, "macHands") ?? null;
-  const macHands = rawMacHands === null ? null : readMacHands(rawMacHands);
-  const rawMacOnline = pick(content, "macOnline") ?? false;
-  if (
-    (rawMacHands !== null && macHands === null) ||
-    typeof rawMacOnline !== "boolean"
-  ) {
-    return null;
-  }
   if (
     pick(content, "schema") !== 1 ||
     typeof agent !== "string" ||
@@ -199,38 +156,27 @@ export function parsePlacementHead(
       cloudReady,
       cloudModel,
       configVersion,
-      macHands,
-      macOnline: rawMacOnline,
     },
   };
 }
 
 /**
  * The newest placement per agent among `events`. Newest means the highest
- * generation: the relay orders placements by generation, not by the clock.
- * `setMacHands` does not bump the generation, so among heads of one generation
- * the later `created_at` wins (the head is rewritten in place, and the Mac
- * heartbeat state rides on it).
+ * generation, never the latest `created_at`: the relay orders placements by
+ * generation, and two heads written in one second must not be told apart by
+ * the clock.
  */
 export function pickNewestPlacements(
   events: readonly RelayEvent[],
   relaySelfPubkey: string,
 ): Map<string, AgentPlacement> {
   const newest = new Map<string, AgentPlacement>();
-  const newestAt = new Map<string, number>();
   for (const event of events) {
     const parsed = parsePlacementHead(event, relaySelfPubkey);
     if (!parsed) continue;
     const known = newest.get(parsed.agent);
-    const generation = parsed.placement.generation;
-    const newer =
-      !known ||
-      generation > known.generation ||
-      (generation === known.generation &&
-        event.created_at >= (newestAt.get(parsed.agent) ?? 0));
-    if (newer) {
+    if (!known || parsed.placement.generation >= known.generation) {
       newest.set(parsed.agent, parsed.placement);
-      newestAt.set(parsed.agent, event.created_at);
     }
   }
   return newest;

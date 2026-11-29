@@ -242,39 +242,12 @@ class _DmAppBarTitle extends ConsumerWidget {
             ],
           ],
         ),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (placement != null && placement.lendsMac) ...[
-              ExcludeSemantics(
-                child: Container(
-                  key: ValueKey(
-                    placement.macOnline
-                        ? 'dm-header-mac-dot-on'
-                        : 'dm-header-mac-dot-off',
-                  ),
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: placement.macOnline
-                        ? context.appColors.identityPresence
-                        : context.appColors.warning,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              ),
-              const SizedBox(width: Grid.half),
-            ],
-            Flexible(
-              child: Text(
-                subtitle,
-                key: const ValueKey('dm-header-subtitle'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: typography.identityDetails.copyWith(color: tokens.muted),
-              ),
-            ),
-          ],
+        Text(
+          subtitle,
+          key: const ValueKey('dm-header-subtitle'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: typography.identityDetails.copyWith(color: tokens.muted),
         ),
       ],
     );

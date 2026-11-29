@@ -21,7 +21,6 @@ import {
 } from "@/features/cofounder/cofounderRecords";
 import {
   KIND_AGENT_PLACEMENT_ACTION,
-  KIND_MAC_WAIT_PREFS,
   KIND_AGENT_PLACEMENT_HEAD,
   KIND_COFOUNDER_LEAD_HEAD,
 } from "@/shared/constants/kinds";
@@ -459,15 +458,6 @@ export type MockAgentPlacement = {
     | "outOfCredit"
     | "notCloudReady"
     | null;
-  /** The Mac this cloud agent may borrow (head `macHands`); null is off. */
-  macHands?: { deviceId: string; deviceName: string } | null;
-  /** The lending Mac's heartbeat is current (head `macOnline`). */
-  macOnline?: boolean;
-  /**
-   * False plays an old relay: its head has neither Mac field and it refuses
-   * `setMacHands` as an unknown command. Default true.
-   */
-  relayKnowsMacHands?: boolean;
 };
 
 export type MockCompanyFunctionHead = {
@@ -1398,11 +1388,6 @@ type E2eConfig = {
     colonyCreditsGatewayEnabled?: boolean;
     /** Relay-signed agent placement heads (kind 30682); flips mutate them. */
     agentPlacements?: MockAgentPlacement[];
-    /**
-     * This Mac's identity, as the desktop host's `mac_hands_device` command
-     * returns it. Absent plays a host that has none.
-     */
-    macHandsDevice?: { deviceId: string; deviceName: string };
     /** What the relay says about cloud agents; absent means switched off. */
     cloudCapabilities?: {
       enabled: boolean;
@@ -2258,8 +2243,6 @@ declare global {
       event: string,
       payload: unknown,
     ) => Promise<void>;
-    /** Agents the Mac hands banner's Stop button was pressed for. */
-    __BUZZ_E2E_MAC_HANDS_STOPS__?: string[];
     __BUZZ_E2E_SET_MOCK_HUDDLE_SNAPSHOT__?: (input: {
       members: MockHuddleMemberSeed[];
       transcriptionEnabled: boolean;
@@ -7346,47 +7329,9 @@ function mockPlacementHead(placement: MockAgentPlacement): RelayEvent {
             ? "notCloudReady"
             : null,
       updatedAt: Math.floor(Date.now() / 1000),
-      ...(placement.relayKnowsMacHands === false
-        ? {}
-        : {
-            macHands: placement.macHands ?? null,
-            macOnline: placement.macOnline ?? false,
-          }),
     },
     placement.agent,
   );
-}
-
-/** Owner-signed "Notify me" prefs (kind 30683): the newest per author and wait. */
-const mockMacWaitPrefs: RelayEvent[] = [];
-
-function acceptMockMacWaitPrefs(socket: MockSocket, event: RelayEvent) {
-  if (!verifyEvent(event)) {
-    sendWsText(socket.handler, ["OK", event.id, false, "invalid: signature"]);
-    return;
-  }
-  const dTag = event.tags.find((tag) => tag[0] === "d")?.[1];
-  const index = mockMacWaitPrefs.findIndex(
-    (known) =>
-      known.pubkey === event.pubkey &&
-      known.tags.some((tag) => tag[0] === "d" && tag[1] === dTag),
-  );
-  if (index >= 0) mockMacWaitPrefs.splice(index, 1);
-  mockMacWaitPrefs.push(event);
-  sendWsText(socket.handler, ["OK", event.id, true, ""]);
-}
-
-function filterMockMacWaitPrefs(filter: MockFilter): RelayEvent[] {
-  const authors = filter.authors?.map((author) => author.toLowerCase());
-  const dTags = filter["#d"];
-  return mockMacWaitPrefs
-    .filter((event) => !authors || authors.includes(event.pubkey.toLowerCase()))
-    .filter(
-      (event) =>
-        !dTags ||
-        event.tags.some((tag) => tag[0] === "d" && dTags.includes(tag[1])),
-    )
-    .slice(0, filter.limit ?? 20);
 }
 
 function filterMockAgentPlacements(filter: MockFilter): RelayEvent[] {
@@ -7428,7 +7373,6 @@ function acceptMockAgentPlacementAction(
     home?: string;
     expectedGeneration?: number;
     cloudModel?: string | null;
-    macHands?: { deviceId: string; deviceName: string } | null;
   };
   try {
     action = JSON.parse(event.content) as typeof action;
@@ -7453,21 +7397,7 @@ function acceptMockAgentPlacementAction(
     reject("rejected: generation_conflict");
     return;
   }
-  if (action.op === "setMacHands") {
-    if (current.relayKnowsMacHands === false) {
-      // What an old relay says: its action type has no such variant.
-      reject(
-        "invalid: placement command: unknown variant `setMacHands`, expected one of `setHome`, `retryWake`, `setCloudModel` at line 1 column 40",
-      );
-      return;
-    }
-    if (current.home !== "cloud") {
-      reject("invalid: the agent is not placed in the cloud");
-      return;
-    }
-    // A compare-and-swap on the generation that never bumps it.
-    current.macHands = action.macHands ?? null;
-  } else if (action.op === "retryWake") {
+  if (action.op === "retryWake") {
     current.status = "waking";
     current.generation += 1;
   } else if (action.op === "setCloudModel") {
@@ -20904,14 +20834,6 @@ function sendToMockSocket(args: {
       return;
     }
 
-    if (filter.kinds?.includes(KIND_MAC_WAIT_PREFS)) {
-      for (const event of filterMockMacWaitPrefs(filter)) {
-        sendWsText(socket.handler, ["EVENT", subId, event]);
-      }
-      sendWsText(socket.handler, ["EOSE", subId]);
-      return;
-    }
-
     if (filter.kinds?.includes(KIND_AGENT_PLACEMENT_HEAD)) {
       for (const event of filterMockAgentPlacements(filter)) {
         sendWsText(socket.handler, ["EVENT", subId, event]);
@@ -21277,10 +21199,6 @@ function sendToMockSocket(args: {
     }
     if (event.kind === KIND_AGENT_PLACEMENT_ACTION) {
       acceptMockAgentPlacementAction(socket, event, getConfig());
-      return;
-    }
-    if (event.kind === KIND_MAC_WAIT_PREFS) {
-      acceptMockMacWaitPrefs(socket, event);
       return;
     }
     if (event.kind === KIND_COFOUNDER_ACTION) {
@@ -25621,21 +25539,6 @@ export function maybeInstallE2eTauriMocks() {
         return config?.mock?.colonyCreditsGatewayEnabled ?? false;
       case "set_placement_cache":
         return null;
-      case "set_mac_hands_lending":
-        return null;
-      case "mac_hands_stop": {
-        const stopArgs = payload as { agent?: string } | undefined;
-        window.__BUZZ_E2E_MAC_HANDS_STOPS__ = [
-          ...(window.__BUZZ_E2E_MAC_HANDS_STOPS__ ?? []),
-          String(stopArgs?.agent ?? ""),
-        ];
-        return null;
-      }
-      case "mac_hands_device": {
-        const device = config?.mock?.macHandsDevice;
-        if (!device) throw new Error("no Mac identity on this host");
-        return device;
-      }
       case "get_cloud_capabilities":
         return (
           config?.mock?.cloudCapabilities ?? {

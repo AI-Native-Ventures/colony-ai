@@ -151,7 +151,7 @@ async fn capabilities(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         "enabled": config.mode != crate::cloud_agents::config::CloudMode::Off,
         "allowed": config.allows_account(email.as_deref()),
         "maxPerAccount": config.max_per_account,
-        "models": config.selectable_models(),
+        "models": config.selectable_models(&state.opencode_models.models()),
         "defaultModel": config.default_model,
     })))
 }
@@ -822,7 +822,10 @@ mod postgres_tests {
         assert_eq!(body["enabled"], true);
         assert_eq!(body["allowed"], false, "the account is not on the list yet");
         assert_eq!(body["maxPerAccount"], 2);
-        assert_eq!(body["models"], json!(["colony-free", "free/a"]));
+        assert_eq!(
+            body["models"],
+            json!(["colony-free", "opencode/deepseek-v4.1-flash-free", "free/a"])
+        );
         assert_eq!(body["defaultModel"], "free/a");
 
         sqlx::query("UPDATE accounts SET email = $2 WHERE pubkey = $1")
@@ -1232,6 +1235,75 @@ mod postgres_tests {
         assert_eq!(starts, 1, "a second report queues no second start");
     }
 
+    /// A cloud agent set to a named OpenCode model boots on OpenCode with that
+    /// model. Once OpenCode no longer lists it the machine boots the pinned model
+    /// instead, so a retired model never leaves the agent unable to start.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_named_opencode_model_boots_on_opencode_and_a_dropped_one_boots_the_pinned_model() {
+        let fixture = fixture(config(CloudMode::On)).await;
+        let nsec = agent_nsec(&fixture.agent);
+        let (status, response) = call(
+            &fixture,
+            &fixture.owner,
+            "PUT",
+            &bundle_path(&fixture),
+            Some(bundle(&nsec, 1, &[])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{response}");
+        let agent_key = fixture.agent.public_key().to_bytes();
+        fixture
+            .state
+            .db
+            .set_cloud_home_cas(fixture.community, &agent_key, 0, Home::Cloud)
+            .await
+            .expect("flip to cloud");
+        sqlx::query("UPDATE cloud_agents SET cloud_model = $1 WHERE agent_pubkey = $2")
+            .bind("opencode/big-pickle")
+            .bind(&agent_key[..])
+            .execute(&fixture.pool)
+            .await
+            .expect("choose the model");
+        fixture
+            .state
+            .opencode_models
+            .refresh_with(async { Ok(vec!["opencode/big-pickle".to_owned()]) })
+            .await;
+
+        let boot_env = || async {
+            let token = boot::issue(&fixture.state, fixture.community, &agent_key, 1)
+                .await
+                .expect("issue boot token");
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/cloud-agents/boot")
+                .header(header::HOST, &fixture.host)
+                .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()))
+                .body(Body::empty())
+                .expect("build request");
+            let (status, body) = send(request, &fixture.state).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["env"].clone()
+        };
+
+        let env = boot_env().await;
+        assert_eq!(env["COLONY_CLOUD_ROUTE"], "openCodeFree");
+        assert_eq!(env["BUZZ_ACP_AGENT_COMMAND"], "opencode");
+        assert_eq!(env["BUZZ_ACP_MODEL"], "opencode/big-pickle");
+        assert!(env.get("COLONY_CREDITS_SESSION_ID").is_none());
+
+        // OpenCode drops the model and the next list shows only another one.
+        fixture
+            .state
+            .opencode_models
+            .refresh_with(async { Ok(vec!["opencode/mimo-v2.6-flash-free".to_owned()]) })
+            .await;
+        let env = boot_env().await;
+        assert_eq!(env["COLONY_CLOUD_ROUTE"], "openCodeFree");
+        assert_eq!(env["BUZZ_ACP_MODEL"], "opencode/deepseek-v4.1-flash-free");
+    }
+
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn boot_refuses_unknown_missing_and_stale_tokens() {
@@ -1355,7 +1427,8 @@ mod postgres_tests {
         .expect("lend a Mac");
         drop(conn);
 
-        // The machine boots and learns which Mac it may borrow.
+        // The machine boots and is told nothing about a Mac, even with a lending
+        // row left from before the feature was removed.
         let token = boot::issue(&fixture.state, fixture.community, &agent_key, 1)
             .await
             .expect("issue boot token");
@@ -1371,8 +1444,8 @@ mod postgres_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["env"]["COLONY_MAC_HANDS_DEVICE"], "dev-1");
-        assert_eq!(body["env"]["COLONY_MAC_HANDS_NAME"], "Basheer's MacBook");
+        assert!(body["env"].get("COLONY_MAC_HANDS_DEVICE").is_none());
+        assert!(body["env"].get("COLONY_MAC_HANDS_NAME").is_none());
         let home_token = body["env"]["COLONY_CLOUD_HOME_TOKEN"]
             .as_str()
             .expect("home token")

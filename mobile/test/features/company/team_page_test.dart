@@ -76,10 +76,6 @@ void main() {
                 home: AgentHome.cloud,
                 generation: 2,
                 status: AgentPlacementStatus.asleep,
-                macHands: MacHands(
-                  deviceId: 'dev-1',
-                  deviceName: "Lerato's MacBook Pro",
-                ),
               ),
             ),
           ),
@@ -92,14 +88,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('WHERE AGENT TEST WORKS'), findsOneWidget);
-    expect(find.text("Use this Mac when it's on"), findsOneWidget);
-    expect(find.text('Mac is off'), findsOneWidget);
-    expect(
-      find.text(
-        'Agent Test works on its cloud computer until your Mac is back',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Asleep'), findsOneWidget);
+    expect(find.text("Use this Mac when it's on"), findsNothing);
   });
 
   testWidgets('a human member never shows where it works', (tester) async {

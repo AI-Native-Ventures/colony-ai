@@ -8,16 +8,16 @@ describe("step chips on a reply (contract U7b)", () => {
     const parsed = parseStepChips([
       ["h", "c"],
       ["colony_step", "Ran pdflatex proposal.tex", "cloud"],
-      ["colony_step", "Read Acme proposal v3.docx", "mac"],
-      ["colony_step", "Edited notes.md", "mac"],
-      ["colony_step", "Looked at chart.png", "mac"],
+      ["colony_step", "Read Acme proposal v3.docx", "cloud"],
+      ["colony_step", "Edited notes.md", "cloud"],
+      ["colony_step", "Looked at chart.png", "cloud"],
       ["colony_steps_more", "4"],
     ]);
     assert.deepEqual(parsed, {
       chips: [
         { label: "Ran pdflatex proposal.tex", where: "cloud" },
-        { label: "Read Acme proposal v3.docx", where: "mac" },
-        { label: "Edited notes.md", where: "mac" },
+        { label: "Read Acme proposal v3.docx", where: "cloud" },
+        { label: "Edited notes.md", where: "cloud" },
       ],
       more: 4,
     });
@@ -31,8 +31,8 @@ describe("step chips on a reply (contract U7b)", () => {
   it("refuses a bad where, an empty or oversize label, and a bad more count", () => {
     const parsed = parseStepChips([
       ["colony_step", "Ran ls", "moon"],
-      ["colony_step", "", "mac"],
-      ["colony_step", "x".repeat(61), "mac"],
+      ["colony_step", "", "cloud"],
+      ["colony_step", "x".repeat(61), "cloud"],
       ["colony_step", "Ran ls", "cloud"],
       ["colony_steps_more", "-2"],
     ]);
@@ -82,27 +82,10 @@ describe("step labels (same rule as the harness)", () => {
     );
   });
 
-  it("the transcript's folded name mac_read_file is the Mac's read_file", () => {
+  it("a chip from the scrapped Mac lending is ignored", () => {
     assert.equal(
-      stepChipLabel("mac_read_file", { path: "Acme.docx" }),
-      "Read Acme.docx",
-    );
-    assert.deepEqual(
-      liveStepChip(
-        [
-          {
-            type: "tool",
-            toolName: "mac_shell",
-            title: "mac_shell",
-            status: "executing",
-            args: { command: "ls" },
-            channelId: "c1",
-            startedAt: "2026-11-28T18:00:00Z",
-          },
-        ],
-        "c1",
-      ),
-      { label: "Ran ls", where: "mac" },
+      parseStepChips([["colony_step", "Read Acme.docx", "mac"]]),
+      null,
     );
   });
 
@@ -136,7 +119,7 @@ describe("live chip from observer frames (board 10.5)", () => {
         tool("a", "shell", "completed", "2026-11-28T18:00:00Z", {
           command: "ls",
         }),
-        tool("b", "mac__read_file", "executing", "2026-11-28T18:00:05Z", {
+        tool("b", "read_file", "executing", "2026-11-28T18:00:05Z", {
           path: "Acme.docx",
         }),
         tool(
@@ -152,7 +135,7 @@ describe("live chip from observer frames (board 10.5)", () => {
       ],
       "c1",
     );
-    assert.deepEqual(chip, { label: "Read Acme.docx", where: "mac" });
+    assert.deepEqual(chip, { label: "Read Acme.docx", where: "cloud" });
   });
 
   it("none when nothing is running in this channel", () => {

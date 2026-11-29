@@ -2243,12 +2243,14 @@ async fn author_type_label(
     }
 }
 
-/// Removes a member who asked to leave the relay (NIP-43) and clears every
-/// function slot they led, so a slot never keeps a lead who left.
+/// Removes a member who asked to leave the relay (NIP-43), archives the agents
+/// they own and clears every function slot they or those agents led, so
+/// nothing keeps a lead who left. `request_event_id` is the leave request.
 pub(crate) async fn remove_leaving_member(
     tenant: &TenantContext,
     state: &Arc<AppState>,
     sender_hex: &str,
+    request_event_id: &str,
 ) -> Result<(), IngestError> {
     // remove_relay_member handles both the NotFound and IsOwner cases atomically.
     let remove_result = state
@@ -2278,9 +2280,30 @@ pub(crate) async fn remove_leaving_member(
         }
     }
 
+    // The member's agents leave with them: they sign in through the member's
+    // membership. This runs before the slot pass so a slot led by one of those
+    // agents is cleared too. A failure is returned below, not swallowed; an
+    // admin sending a removal for this member retries it.
+    let agents_archived = super::member_agents::archive_agents_of_departed_member(
+        tenant,
+        state,
+        super::member_agents::Departure::Left,
+        sender_hex,
+        sender_hex,
+        request_event_id,
+        super::member_agents::Snapshot::WhenChanged,
+    )
+    .await;
+
     // A member who left cannot keep leading a function slot. A failure is
     // returned, not swallowed; the next slot write or removal retries it.
     crate::handlers::company_functions::reconcile_function_slots(tenant, state, sender_hex).await?;
+
+    agents_archived.map_err(|error| {
+        IngestError::Internal(format!(
+            "you left, but your agents could not be archived: {error}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -2813,7 +2836,7 @@ async fn ingest_event_inner(
 
         let sender_hex = event.pubkey.to_hex();
 
-        remove_leaving_member(tenant, state, &sender_hex).await?;
+        remove_leaving_member(tenant, state, &sender_hex, &event_id_hex).await?;
 
         // Publish NIP-43 announcements — fire-and-forget.
         if let Err(e) =

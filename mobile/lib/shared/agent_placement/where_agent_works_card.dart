@@ -7,7 +7,7 @@ import 'agent_placement_provider.dart';
 import 'agent_placement_records.dart';
 
 /// "Where Scout works" on an agent's profile: a read-only view of the
-/// placement. It shows nothing for an agent with no placement head (that agent
+/// placement (This Mac or Cloud, and what a cloud agent is doing). It shows nothing for an agent with no placement head (that agent
 /// works on a Mac and has no cloud settings to show), and the phone never
 /// changes the placement: that stays on the Mac.
 class WhereAgentWorksCard extends ConsumerWidget {
@@ -100,12 +100,6 @@ class WhereAgentWorksView extends StatelessWidget {
               ],
             ),
           ],
-          if (inCloud) ...[
-            const SizedBox(height: Grid.twelve),
-            Divider(height: 1, color: tokens.line),
-            const SizedBox(height: Grid.twelve),
-            _MacRow(placement: placement, agentName: agentName),
-          ],
         ],
       ),
     );
@@ -175,117 +169,17 @@ class _Segment extends StatelessWidget {
   }
 }
 
-class _MacRow extends StatelessWidget {
-  const _MacRow({required this.placement, required this.agentName});
-
-  final AgentPlacement placement;
-  final String agentName;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.mobileTokens;
-    final typography = context.mobileTypography;
-    final lending = placement.macHands;
-    final online = placement.macOnline;
-
-    return Column(
-      key: const ValueKey('where-agent-works-mac'),
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Semantics(
-          label: useThisMacTitle,
-          value: lending == null ? 'Off' : 'On',
-          child: ExcludeSemantics(
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    useThisMacTitle,
-                    style: typography.companyEntryTitle.copyWith(
-                      color: tokens.ink,
-                    ),
-                  ),
-                ),
-                _ReadOnlyToggle(on: lending != null),
-              ],
-            ),
-          ),
-        ),
-        if (lending != null) ...[
-          const SizedBox(height: Grid.xxs),
-          Text(
-            useThisMacDescription(agentName, lending.deviceName),
-            style: typography.body.copyWith(color: tokens.ink),
-          ),
-          const SizedBox(height: Grid.xxs),
-          _Pill(
-            key: const ValueKey('where-agent-works-mac-state'),
-            label: online ? macConnectedLabel : macIsOffLabel,
-            background: online ? tokens.success : tokens.warning,
-            foreground: online
-                ? context.appColors.identityPresence
-                : context.appColors.warning,
-            dot: true,
-          ),
-          if (!online) ...[
-            const SizedBox(height: Grid.xxs),
-            Text(
-              cloudUntilMacBack(agentName),
-              key: const ValueKey('where-agent-works-mac-off-note'),
-              style: typography.body.copyWith(color: tokens.muted),
-            ),
-          ],
-        ],
-      ],
-    );
-  }
-}
-
-/// A switch that only shows state: the phone does not change lending.
-class _ReadOnlyToggle extends StatelessWidget {
-  const _ReadOnlyToggle({required this.on});
-
-  final bool on;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.mobileTokens;
-    return Container(
-      key: ValueKey('where-agent-works-toggle-${on ? 'on' : 'off'}'),
-      width: 52,
-      height: 32,
-      padding: const EdgeInsets.all(Grid.half),
-      alignment: on ? Alignment.centerRight : Alignment.centerLeft,
-      decoration: BoxDecoration(
-        color: on ? tokens.action : tokens.soft,
-        borderRadius: BorderRadius.circular(Radii.full),
-      ),
-      child: Container(
-        width: 24,
-        height: 24,
-        decoration: BoxDecoration(
-          color: on ? tokens.onAction : tokens.muted,
-          shape: BoxShape.circle,
-        ),
-      ),
-    );
-  }
-}
-
 class _Pill extends StatelessWidget {
   const _Pill({
     required this.label,
     required this.background,
     required this.foreground,
-    this.dot = false,
     super.key,
   });
 
   final String label;
   final Color background;
   final Color foreground;
-  final bool dot;
 
   @override
   Widget build(BuildContext context) {
@@ -298,27 +192,11 @@ class _Pill extends StatelessWidget {
         color: background,
         borderRadius: BorderRadius.circular(Radii.full),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (dot) ...[
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(
-                color: foreground,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: Grid.half),
-          ],
-          Text(
-            label,
-            style: context.mobileTypography.identityName.copyWith(
-              color: foreground,
-            ),
-          ),
-        ],
+      child: Text(
+        label,
+        style: context.mobileTypography.identityName.copyWith(
+          color: foreground,
+        ),
       ),
     );
   }

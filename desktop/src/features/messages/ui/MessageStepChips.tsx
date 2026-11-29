@@ -1,36 +1,22 @@
-import { Cloud, Laptop } from "lucide-react";
+import { Cloud } from "lucide-react";
 
-import { usePlacement } from "@/features/agents/placement/placementQueries";
-import {
-  stepInTheCloud,
-  stepOnMac,
-  STEP_ON_YOUR_MAC,
-} from "@/features/agents/placement/placementCopy";
+import { stepInTheCloud } from "@/features/agents/placement/placementCopy";
 import {
   parseStepChips,
   type StepChip,
 } from "@/features/agents/placement/stepChips";
 
 /**
- * One step chip (board 10.4): the label, then a laptop and "on {mac}" or a cloud
- * and "in the cloud". `live` adds the pulsing dot of the running step (10.5).
+ * One step chip (board 10.4): the label, then a cloud and "in the cloud".
+ * `live` adds the pulsing dot of the running step (10.5).
  */
 export function StepChipView({
   chip,
   live = false,
-  macName,
 }: {
   chip: StepChip;
   live?: boolean;
-  macName: string | null;
 }) {
-  const place =
-    chip.where === "mac"
-      ? macName
-        ? stepOnMac(macName)
-        : STEP_ON_YOUR_MAC
-      : stepInTheCloud();
-  const Icon = chip.where === "mac" ? Laptop : Cloud;
   return (
     <span
       className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-colony-control bg-colony-idle px-3 py-1 text-xs font-semibold text-colony-fg-secondary"
@@ -45,8 +31,8 @@ export function StepChipView({
       ) : null}
       <span className="min-w-0 break-words">{chip.label}</span>
       <span className="inline-flex shrink-0 items-center gap-1 text-colony-accent-ink">
-        <Icon aria-hidden="true" className="size-3.5" />
-        {place}
+        <Cloud aria-hidden="true" className="size-3.5" />
+        {stepInTheCloud()}
       </span>
     </span>
   );
@@ -64,22 +50,19 @@ function keyedChips(chips: StepChip[]) {
 }
 
 function StepChipsForAgent({
-  agentPubkey,
   chips,
   more,
 }: {
-  agentPubkey: string;
   chips: StepChip[];
   more: number;
 }) {
-  const macName = usePlacement(agentPubkey).macHands?.deviceName ?? null;
   return (
     <div
       className="mb-1 mt-1 flex flex-wrap items-center gap-2"
       data-testid="step-chips"
     >
       {keyedChips(chips).map(({ chip, key }) => (
-        <StepChipView chip={chip} key={key} macName={macName} />
+        <StepChipView chip={chip} key={key} />
       ))}
       {more > 0 ? (
         <span className="text-xs font-semibold text-muted-foreground">
@@ -100,11 +83,5 @@ export function MessageStepChips({
 }) {
   const parsed = parseStepChips(tags);
   if (!parsed || !agentPubkey) return null;
-  return (
-    <StepChipsForAgent
-      agentPubkey={agentPubkey}
-      chips={parsed.chips}
-      more={parsed.more}
-    />
-  );
+  return <StepChipsForAgent chips={parsed.chips} more={parsed.more} />;
 }
