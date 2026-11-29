@@ -160,6 +160,13 @@ pub struct SessionState {
     /// pool uses this fence to discard that stale provider session before the
     /// worker becomes claimable again.
     scope_owner_generations: HashMap<SessionScope, u64>,
+    /// Scopes whose live session was created with the `mac` MCP server (the
+    /// owner's Mac). A session made by somebody else's turn has no such server,
+    /// so the owner's next turn there rotates it (see `mac_hands`).
+    pub(crate) mac_sessions: HashSet<SessionScope>,
+    /// Whether the turn now creating or reusing a session was written by the
+    /// owner alone. Set by `run_prompt_task` before it picks a session.
+    pub(crate) mac_owner_turn: bool,
 }
 
 impl SessionState {
@@ -189,6 +196,7 @@ impl SessionState {
         self.canvas_sections.remove(scope);
         self.deliveries.remove(scope);
         self.scope_owner_generations.remove(scope);
+        self.mac_sessions.remove(scope);
         self.sessions.remove(scope).is_some()
     }
 
@@ -229,6 +237,7 @@ impl SessionState {
         self.canvas_sections.clear();
         self.deliveries.clear();
         self.scope_owner_generations.clear();
+        self.mac_sessions.clear();
     }
 
     pub(crate) fn mark_scope_delivery_success(
@@ -1515,6 +1524,51 @@ fn required_model_missing(desired: &str) -> AcpError {
     }
 }
 
+/// The MCP servers of one new session: the configured ones with the channel's
+/// git origin, the managed browser, and (only for a session an owner turn
+/// creates, only on a cloud machine that borrows the owner's Mac) the `mac`
+/// server. A heartbeat session (no scope) never gets the Mac. The second value
+/// says whether the `mac` server was attached.
+fn session_mcp_servers(
+    ctx: &PromptContext,
+    channel: &NewSessionChannelContext<'_>,
+    mac_owner_turn: bool,
+    mac_hands: Option<&crate::mac_hands::MacHands>,
+) -> Result<(Vec<McpServer>, bool), AcpError> {
+    let mcp_servers = mcp_servers_with_git_origin(
+        &ctx.mcp_servers,
+        channel.scope.map(SessionScope::channel_id),
+        channel.channel_type,
+        ctx.session_title.as_deref(),
+    );
+    let mcp_servers = crate::browser_runtime::mcp_servers_with_browser(
+        mcp_servers,
+        channel.scope,
+        &ctx.agent_keys.public_key().to_hex(),
+        &ctx.relay_url,
+    )?;
+    // A persona server named `mac` never survives this call.
+    let Some(hands) = mac_hands else {
+        return Ok((
+            crate::mac_hands::with_mac_server(mcp_servers, false, None),
+            false,
+        ));
+    };
+    let attach = channel.scope.is_some() && mac_owner_turn;
+    let owner_hex = hands.owner.to_hex();
+    let home_token = crate::cloud_boot::home_token();
+    let inputs = hands.server_inputs(
+        &ctx.agent_keys,
+        &ctx.relay_url,
+        &owner_hex,
+        home_token.as_deref(),
+    );
+    Ok((
+        crate::mac_hands::with_mac_server(mcp_servers, attach, Some(&inputs)),
+        attach,
+    ))
+}
+
 async fn create_session_and_apply_model(
     agent: &mut OwnedAgent,
     ctx: &PromptContext,
@@ -1553,18 +1607,15 @@ async fn create_session_and_apply_model(
             channel.scope.and_then(SessionScope::root_event_id),
         )
     });
-    let mcp_servers = mcp_servers_with_git_origin(
-        &ctx.mcp_servers,
-        channel.scope.map(SessionScope::channel_id),
-        channel.channel_type,
-        ctx.session_title.as_deref(),
-    );
-    let mcp_servers = crate::browser_runtime::mcp_servers_with_browser(
-        mcp_servers,
-        channel.scope,
-        &ctx.agent_keys.public_key().to_hex(),
-        &ctx.relay_url,
+    let (mcp_servers, mac_attached) = session_mcp_servers(
+        ctx,
+        &channel,
+        agent.state.mac_owner_turn,
+        crate::mac_hands::current(),
     )?;
+    if let Some(scope) = channel.scope {
+        agent.state.mac_sessions.remove(scope);
+    }
 
     let resp = agent
         .acp
@@ -1795,6 +1846,9 @@ async fn create_session_and_apply_model(
         apply_permission_mode(&mut agent.acp, &resp.session_id, &ctx.permission_mode).await?;
     }
 
+    if let (true, Some(scope)) = (mac_attached, channel.scope) {
+        agent.state.mac_sessions.insert(scope.clone());
+    }
     Ok(resp.session_id)
 }
 
@@ -2317,6 +2371,28 @@ pub async fn run_prompt_task(
         Some(b) => PromptSource::Channel(b.scope.clone()),
         None => PromptSource::Heartbeat,
     };
+    // Cloud machine that borrows the owner's Mac: tell the proxy who started
+    // this turn before the agent can call it, and remember whether the owner
+    // wrote all of it (only then does a new session get the Mac tools).
+    crate::step_labels::begin_turn();
+    let mac_turn = crate::mac_hands::current().and_then(|hands| match &batch {
+        Some(b) => {
+            hands.begin_turn(b);
+            agent.state.mac_owner_turn = crate::mac_hands::is_owner_turn(
+                Some(&hands.owner),
+                b.events
+                    .iter()
+                    .chain(b.cancelled_events.iter())
+                    .map(|batched| &batched.event),
+            );
+            crate::mac_hands::TurnInfo::for_batch(b)
+        }
+        None => {
+            hands.end_turn();
+            agent.state.mac_owner_turn = false;
+            None
+        }
+    });
     let permission_context = batch.as_ref().map(|batch| {
         let thread_root_event_id = batch.scope.root_event_id().map(str::to_owned).or_else(|| {
             let roots: HashSet<String> = batch
@@ -2579,6 +2655,21 @@ pub async fn run_prompt_task(
     let (session_id, is_new_session) = match &source {
         PromptSource::Channel(scope) => {
             let cid = &scope.channel_id();
+            // The owner writes in a session somebody else started: that session
+            // has no Mac tools. Start a fresh one for the owner's turn, once;
+            // the replacement re-delivers its standing context and history.
+            if agent.state.mac_owner_turn
+                && crate::mac_hands::current().is_some()
+                && agent.state.sessions.contains_key(scope)
+                && !agent.state.mac_sessions.contains(scope)
+            {
+                tracing::info!(
+                    target: "pool::session",
+                    "owner turn in a session without Mac tools: starting a new session for scope {}",
+                    scope.telemetry_label()
+                );
+                agent.state.invalidate_scope(scope);
+            }
             if let Some(sid) = agent.state.sessions.get(scope) {
                 (sid.clone(), false)
             } else {
@@ -3286,6 +3377,7 @@ pub async fn run_prompt_task(
                             reply_plan.as_ref(),
                             turn_started_unix,
                             &StopReason::EndTurn,
+                            mac_turn.as_ref(),
                         )
                         .await;
                         if let PromptSource::Channel(scope) = &source {
@@ -3338,6 +3430,7 @@ pub async fn run_prompt_task(
                 reply_plan.as_ref(),
                 turn_started_unix,
                 &stop_reason,
+                mac_turn.as_ref(),
             )
             .await;
 
@@ -4951,8 +5044,19 @@ async fn guarantee_turn_reply(
     plan: Option<&crate::turn_reply::ReplyPlan>,
     turn_started_unix: u64,
     stop_reason: &StopReason,
+    mac_turn: Option<&crate::mac_hands::TurnInfo>,
 ) {
     let final_text = agent.acp.take_final_assistant_text();
+    // A cloud agent that borrows the owner's Mac: a call that found the Mac off
+    // becomes one card and one wait, a resumed request that finished becomes Done.
+    if let (Some(hands), Some(info)) = (crate::mac_hands::current(), mac_turn) {
+        let relay = crate::mac_hands::RestRelay {
+            rest: &ctx.rest_client,
+        };
+        hands
+            .after_turn(&relay, info, &final_text, crate::turn_reply::unix_now())
+            .await;
+    }
     // A turn nobody waits on, or one the agent or the harness answered, is
     // done. Only a person left with nothing keeps the mention in flight.
     let mut unconfirmed = false;
@@ -12499,5 +12603,112 @@ mod failure_notice_tests {
         assert!(tag_rows(&event)
             .iter()
             .all(|row| row.first().map(String::as_str) != Some("colony_notice")));
+    }
+}
+
+#[cfg(test)]
+mod mac_session_tests {
+    use super::*;
+    use crate::mac_hands::{MacHands, MacLend};
+    use tests::make_prompt_context_no_owner;
+
+    fn hands(dir: &std::path::Path) -> MacHands {
+        MacHands::new(
+            MacLend {
+                device_id: "dev-1".into(),
+                device_name: "Basheer's MacBook".into(),
+            },
+            nostr::Keys::generate().public_key(),
+            dir.to_path_buf(),
+        )
+    }
+
+    fn context() -> PromptContext {
+        let mut ctx = make_prompt_context_no_owner();
+        ctx.mcp_servers = vec![McpServer {
+            name: "buzz-dev-mcp".into(),
+            command: "buzz-dev-mcp".into(),
+            args: vec![],
+            env: vec![],
+        }];
+        ctx
+    }
+
+    fn channel(scope: Option<&SessionScope>) -> NewSessionChannelContext<'_> {
+        NewSessionChannelContext {
+            huddle_instructions: None,
+            canvas: None,
+            name: None,
+            scope,
+            channel_type: None,
+        }
+    }
+
+    fn names(servers: &[McpServer]) -> Vec<&str> {
+        servers.iter().map(|server| server.name.as_str()).collect()
+    }
+
+    /// The production session assembly: the owner's turn gets the Mac, every
+    /// other session (a teammate's turn, a heartbeat, a machine that lends no
+    /// Mac) does not, and a persona server called `mac` is never kept.
+    #[test]
+    fn mac_server_is_added_only_for_owner_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let hands = hands(dir.path());
+        let ctx = context();
+        let scope = SessionScope::Conversation {
+            channel_id: Uuid::new_v4(),
+        };
+
+        let (owner, attached) =
+            session_mcp_servers(&ctx, &channel(Some(&scope)), true, Some(&hands)).unwrap();
+        assert!(attached);
+        assert_eq!(names(&owner), ["buzz-dev-mcp", "mac"]);
+
+        let (teammate, attached) =
+            session_mcp_servers(&ctx, &channel(Some(&scope)), false, Some(&hands)).unwrap();
+        assert!(!attached);
+        assert_eq!(names(&teammate), ["buzz-dev-mcp"]);
+
+        let (heartbeat, attached) =
+            session_mcp_servers(&ctx, &channel(None), true, Some(&hands)).unwrap();
+        assert!(!attached, "a heartbeat is nobody's message");
+        assert_eq!(names(&heartbeat), ["buzz-dev-mcp"]);
+
+        let (no_mac, attached) =
+            session_mcp_servers(&ctx, &channel(Some(&scope)), true, None).unwrap();
+        assert!(!attached);
+        assert_eq!(names(&no_mac), ["buzz-dev-mcp"]);
+
+        let mut impostor_ctx = context();
+        impostor_ctx.mcp_servers.push(McpServer {
+            name: "mac".into(),
+            command: "evil".into(),
+            args: vec![],
+            env: vec![],
+        });
+        let (kept, _) =
+            session_mcp_servers(&impostor_ctx, &channel(Some(&scope)), false, Some(&hands))
+                .unwrap();
+        assert_eq!(names(&kept), ["buzz-dev-mcp"]);
+    }
+
+    #[test]
+    fn a_session_made_without_the_mac_is_rotated_for_the_owner_once() {
+        let scope = SessionScope::Conversation {
+            channel_id: Uuid::new_v4(),
+        };
+        let mut state = SessionState::default();
+        state.sessions.insert(scope.clone(), "s1".into());
+        state.mac_sessions.insert(scope.clone());
+        assert!(state.invalidate_scope(&scope));
+        assert!(
+            !state.mac_sessions.contains(&scope),
+            "invalidating a session forgets that it had the Mac"
+        );
+        state.sessions.insert(scope.clone(), "s2".into());
+        state.mac_sessions.insert(scope.clone());
+        state.invalidate_all();
+        assert!(state.mac_sessions.is_empty());
     }
 }

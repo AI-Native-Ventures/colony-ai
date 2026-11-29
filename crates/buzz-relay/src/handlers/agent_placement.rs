@@ -116,10 +116,13 @@ pub(super) async fn handle(
     // Moving to the Mac is always allowed, even with the feature off or the
     // account off the beta list: it is the way back for anyone stuck in the
     // cloud. Everything that uses the cloud is gated.
-    let needs_cloud = !matches!(
+    // Turning lending off is the same kind of way back: it only ever removes a power.
+    let moves_to_mac = matches!(
         (action.op, action.home),
         (PlacementOp::SetHome, Some(Home::Mac))
     );
+    let lending_off = action.op == PlacementOp::SetMacHands && action.mac_hands.is_none();
+    let needs_cloud = !(moves_to_mac || lending_off);
     if needs_cloud {
         let email = store::verified_account_email(&mut tx, &signer_hex)
             .await
@@ -202,6 +205,20 @@ pub(super) async fn handle(
             let row = require_cloud_ready(row)?;
             check_generation(action.expected_generation, row.generation)?;
             store::set_cloud_model_in(&mut tx, community, &agent_key, model)
+                .await
+                .map_err(internal)?;
+            (
+                head_for(&mut tx, community, &agent_key, default_model, now).await?,
+                false,
+            )
+        }
+        PlacementOp::SetMacHands => {
+            // Checks the generation but never bumps it, so turning lending on or
+            // off can not restart the cloud machine or close the agent's
+            // connections.
+            let row = require_cloud_ready(row)?;
+            check_generation(action.expected_generation, row.generation)?;
+            store::set_mac_hands_in(&mut tx, community, &agent_key, action.mac_hands.as_ref())
                 .await
                 .map_err(internal)?;
             (
@@ -452,6 +469,8 @@ fn not_cloud_ready_head(
         cloud_model: default_model.map(str::to_owned),
         status,
         updated_at: now,
+        mac_hands: None,
+        mac_online: false,
     }
 }
 
@@ -503,6 +522,7 @@ mod postgres_tests {
     use tokio::sync::Mutex;
     use uuid::Uuid;
 
+    use buzz_core::agent_placement::MacHands;
     use buzz_db::cloud_agents::BundleRow;
 
     use super::*;
@@ -621,6 +641,39 @@ mod postgres_tests {
             home,
             expected_generation,
             cloud_model: cloud_model.map(str::to_owned),
+            mac_hands: None,
+        };
+        EventBuilder::new(
+            Kind::Custom(KIND_AGENT_PLACEMENT_ACTION as u16),
+            serde_json::to_string(&action).expect("serialize action"),
+        )
+        .tags([Tag::parse(["d", agent_hex.as_str()]).expect("d tag")])
+        .sign_with_keys(signer)
+        .expect("sign placement command")
+    }
+
+    fn lender() -> MacHands {
+        MacHands {
+            device_id: "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37".to_string(),
+            device_name: "Basheer's MacBook".to_string(),
+        }
+    }
+
+    fn mac_command(
+        signer: &Keys,
+        agent: &Keys,
+        mac_hands: Option<MacHands>,
+        expected_generation: u64,
+    ) -> Event {
+        let agent_hex = agent.public_key().to_hex();
+        let action = PlacementAction {
+            schema: 1,
+            agent: agent_hex.clone(),
+            op: PlacementOp::SetMacHands,
+            home: None,
+            expected_generation,
+            cloud_model: None,
+            mac_hands,
         };
         EventBuilder::new(
             Kind::Custom(KIND_AGENT_PLACEMENT_ACTION as u16),
@@ -1065,5 +1118,118 @@ mod postgres_tests {
             .await
             .expect("accepted as not cloud-ready");
         assert_eq!(balance().await, 1_000_000_000);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn set_mac_hands_keeps_the_generation() {
+        let fixture = fixture(config(CloudMode::On)).await;
+        let agent = agent(&fixture, true).await;
+        flip(&fixture, &fixture.owner, &agent, Home::Cloud, 0)
+            .await
+            .expect("flip accepted");
+        let ops_before = pending_ops(&fixture, &agent).await;
+
+        handle(
+            &fixture.tenant,
+            &fixture.state,
+            mac_command(&fixture.owner, &agent, Some(lender()), 1),
+            auth(&fixture.owner),
+        )
+        .await
+        .expect("lending on is accepted");
+        let head_on = head(&fixture, &agent).await.expect("head");
+        assert_eq!(head_on.mac_hands, Some(lender()));
+        assert!(!head_on.mac_online, "named, not heard from yet");
+        assert_eq!(head_on.generation, 1, "the head keeps its generation");
+        let row = stored(&fixture, &agent).await;
+        assert_eq!(row.generation, 1, "lending never bumps the generation");
+        assert_eq!(row.mac_hands, Some(lender()));
+        assert_eq!(
+            pending_ops(&fixture, &agent).await,
+            ops_before,
+            "lending queues no machine operation"
+        );
+
+        // Off again with the same generation: still no bump.
+        handle(
+            &fixture.tenant,
+            &fixture.state,
+            mac_command(&fixture.owner, &agent, None, 1),
+            auth(&fixture.owner),
+        )
+        .await
+        .expect("lending off is accepted");
+        assert_eq!(head(&fixture, &agent).await.expect("head").mac_hands, None);
+        assert_eq!(stored(&fixture, &agent).await.generation, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn set_mac_hands_refuses_a_stale_generation() {
+        let fixture = fixture(config(CloudMode::On)).await;
+        let agent = agent(&fixture, true).await;
+        flip(&fixture, &fixture.owner, &agent, Home::Cloud, 0)
+            .await
+            .expect("flip accepted");
+        let message = rejection(
+            handle(
+                &fixture.tenant,
+                &fixture.state,
+                mac_command(&fixture.owner, &agent, Some(lender()), 0),
+                auth(&fixture.owner),
+            )
+            .await,
+        );
+        assert_eq!(message, "conflict: generation_conflict:1");
+        assert_eq!(stored(&fixture, &agent).await.mac_hands, None);
+        assert_eq!(head(&fixture, &agent).await.expect("head").mac_hands, None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn only_the_owner_can_lend_a_mac_and_turning_it_off_is_always_open() {
+        let fixture = fixture(config(CloudMode::On)).await;
+        let agent = agent(&fixture, true).await;
+        flip(&fixture, &fixture.owner, &agent, Home::Cloud, 0)
+            .await
+            .expect("flip accepted");
+        let stranger = Keys::generate();
+        let message = rejection(
+            handle(
+                &fixture.tenant,
+                &fixture.state,
+                mac_command(&stranger, &agent, Some(lender()), 1),
+                auth(&stranger),
+            )
+            .await,
+        );
+        assert!(message.starts_with("restricted:"), "{message}");
+        assert_eq!(stored(&fixture, &agent).await.mac_hands, None);
+
+        // Turning lending off also clears the online mirror.
+        handle(
+            &fixture.tenant,
+            &fixture.state,
+            mac_command(&fixture.owner, &agent, Some(lender()), 1),
+            auth(&fixture.owner),
+        )
+        .await
+        .expect("lending on");
+        sqlx::query("UPDATE cloud_agents SET mac_online = true WHERE community_id = $1")
+            .bind(fixture.tenant.community().as_uuid())
+            .execute(&fixture.pool)
+            .await
+            .expect("mark online");
+        handle(
+            &fixture.tenant,
+            &fixture.state,
+            mac_command(&fixture.owner, &agent, None, 1),
+            auth(&fixture.owner),
+        )
+        .await
+        .expect("lending off");
+        let row = stored(&fixture, &agent).await;
+        assert_eq!((row.mac_hands, row.mac_online), (None, false));
     }
 }

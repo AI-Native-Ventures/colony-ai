@@ -37,6 +37,8 @@ class _MessageBubble extends HookConsumerWidget {
     final presentation = ref.watch(
       channelMessagePresentationProvider.select((items) => items[message.id]),
     );
+    final macNotice = macNoticeFromTags(message.tags);
+    final stepChips = stepChipsFromTags(message.tags);
     final workItemReference = workItemReferenceFromTags(
       message.tags,
       clientId: currentChannelId,
@@ -251,61 +253,80 @@ class _MessageBubble extends HookConsumerWidget {
                                     ],
                                   ),
                                 ),
-                              MessageContent(
-                                content: message.content,
-                                mentionNames: resolvedMentionNames,
-                                agentMentionPubkeys: agentMentionPubkeys,
-                                channelNames: channelNames,
-                                tags: message.tags,
-                                baseStyle: conversationBodyTextStyle.copyWith(
-                                  color: conversationInkColor(context),
+                              if (stepChips != null)
+                                StepChipRow(
+                                  chips: stepChips,
+                                  agentPubkey: message.pubkey,
                                 ),
-                                scaleEmojiOnly: true,
-                                mediaCarouselTrailingOverflow: Grid.xs,
-                                onMediaReply: allMessages == null
-                                    ? null
-                                    : () {
-                                        if (!context.mounted) return;
-                                        Navigator.of(context).push(
-                                          MaterialPageRoute<void>(
-                                            builder: (_) => ThreadDetailPage(
-                                              threadHead: message,
-                                              allMessages: allMessages!,
-                                              channelId: currentChannelId,
-                                              currentPubkey: currentPubkey,
-                                              isMember: isMember,
-                                              isArchived: isArchived,
+                              if (macNotice != null)
+                                MacNoticeMessageCard(
+                                  notice: macNotice,
+                                  noticeEventId: message.id,
+                                  agentPubkey: message.pubkey,
+                                  channelId: currentChannelId,
+                                  body: message.content,
+                                  ownerPubkey: profile?.ownerPubkey,
+                                  canCancel:
+                                      profile?.ownerPubkey != null &&
+                                      profile?.ownerPubkey?.toLowerCase() ==
+                                          currentPubkey?.toLowerCase(),
+                                )
+                              else
+                                MessageContent(
+                                  content: message.content,
+                                  mentionNames: resolvedMentionNames,
+                                  agentMentionPubkeys: agentMentionPubkeys,
+                                  channelNames: channelNames,
+                                  tags: message.tags,
+                                  baseStyle: conversationBodyTextStyle.copyWith(
+                                    color: conversationInkColor(context),
+                                  ),
+                                  scaleEmojiOnly: true,
+                                  mediaCarouselTrailingOverflow: Grid.xs,
+                                  onMediaReply: allMessages == null
+                                      ? null
+                                      : () {
+                                          if (!context.mounted) return;
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) => ThreadDetailPage(
+                                                threadHead: message,
+                                                allMessages: allMessages!,
+                                                channelId: currentChannelId,
+                                                currentPubkey: currentPubkey,
+                                                isMember: isMember,
+                                                isArchived: isArchived,
+                                              ),
                                             ),
-                                          ),
-                                        );
-                                      },
-                                onMediaMore: (viewerContext, imageUrl) =>
-                                    showImageActions(
-                                      context: viewerContext,
+                                          );
+                                        },
+                                  onMediaMore: (viewerContext, imageUrl) =>
+                                      showImageActions(
+                                        context: viewerContext,
+                                        ref: ref,
+                                        message: message,
+                                        channelId: currentChannelId,
+                                        imageUrl: imageUrl,
+                                        canManageMessage: canManageMessage,
+                                        onDeleted: () {
+                                          if (viewerContext.mounted) {
+                                            Navigator.of(
+                                              viewerContext,
+                                            ).maybePop();
+                                          }
+                                        },
+                                      ),
+                                  onChannelTap: (channelId) {
+                                    openChannelLink(
+                                      context: context,
                                       ref: ref,
-                                      message: message,
-                                      channelId: currentChannelId,
-                                      imageUrl: imageUrl,
-                                      canManageMessage: canManageMessage,
-                                      onDeleted: () {
-                                        if (viewerContext.mounted) {
-                                          Navigator.of(
-                                            viewerContext,
-                                          ).maybePop();
-                                        }
-                                      },
-                                    ),
-                                onChannelTap: (channelId) {
-                                  openChannelLink(
-                                    context: context,
-                                    ref: ref,
-                                    channelId: channelId,
-                                    currentChannelId: currentChannelId,
-                                  );
-                                },
-                                onMentionTap: (pubkey) =>
-                                    showUserProfileSheet(context, pubkey),
-                              ),
+                                      channelId: channelId,
+                                      currentChannelId: currentChannelId,
+                                    );
+                                  },
+                                  onMentionTap: (pubkey) =>
+                                      showUserProfileSheet(context, pubkey),
+                                ),
                               if (workItemReference != null)
                                 DeliverableReferenceCard(
                                   reference: workItemReference,

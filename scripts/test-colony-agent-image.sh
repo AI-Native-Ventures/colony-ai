@@ -47,9 +47,17 @@ assert_run '
   buzz-acp --help >/dev/null
   colony --help >/dev/null
   command -v buzz-agent buzz-dev-mcp rg git jq curl su-exec >/dev/null
-  for name in buzz-acp buzz-agent buzz-dev-mcp rg tree buzz colony git-credential-nostr git-sign-nostr; do
+  for name in buzz-acp buzz-agent buzz-dev-mcp colony-mac-mcp rg tree buzz colony git-credential-nostr git-sign-nostr; do
     test "$(readlink "/usr/local/bin/$name")" = sprig
   done
+  # The Mac proxy is in the image and refuses to start without its settings.
+  if out="$(env -i PATH="$PATH" colony-mac-mcp </dev/null 2>&1)"; then
+    echo "colony-mac-mcp started without its settings" >&2
+    exit 1
+  fi
+  grep -q "missing BUZZ_RELAY_URL" <<<"$out"
+  # The run directory (turn context, Mac-offline marker) exists and the agent user owns it.
+  test "$(stat -c %U /data/run)" = agent
 '
 
 # 4. OpenCode is in the image for the free route (pinned release), and no

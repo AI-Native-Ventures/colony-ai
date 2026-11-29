@@ -258,6 +258,8 @@ mod tests {
                 Home::Mac => None,
             },
             updated_at: 1_764_072_000,
+            mac_hands: None,
+            mac_online: false,
         }
     }
 

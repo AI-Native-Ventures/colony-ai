@@ -274,6 +274,13 @@ pub async fn handle_req(
             ));
             return;
         }
+        if !mac_wait_prefs_filters_authorized(&filters, &authed_pubkey_hex) {
+            conn.send(RelayMessage::closed(
+                &sub_id,
+                "restricted: Notify me reads require authors=[self] or #p=[self]",
+            ));
+            return;
+        }
         if !author_only_filters_authorized(&filters, &authed_pubkey_hex) {
             conn.send(RelayMessage::closed(
                 &sub_id,
@@ -1565,6 +1572,44 @@ pub(crate) fn engram_filters_authorized(filters: &[Filter], authed_pubkey_hex: &
     })
 }
 
+/// Authorize read access for filters that can match `KIND_MAC_WAIT_PREFS`.
+///
+/// The owner signs a "Notify me" choice and the agent is in `#p`, so only those
+/// two may enumerate them: `authors=[self]` (the owner's devices) or `#p=[self]`
+/// (the agent). A filter that names the kind gets no `ids` exemption; a kindless
+/// id lookup is exempt, as it is for the p-gate.
+pub(crate) fn mac_wait_prefs_filters_authorized(
+    filters: &[Filter],
+    authed_pubkey_hex: &str,
+) -> bool {
+    let p_tag = nostr::SingleLetterTag::lowercase(nostr::Alphabet::P);
+    filters.iter().all(|filter| {
+        let names_kind = filter.kinds.as_ref().is_some_and(|ks| {
+            ks.iter()
+                .any(|k| k.as_u16() as u32 == buzz_core::kind::KIND_MAC_WAIT_PREFS)
+        });
+        let can_match = names_kind || filter.kinds.is_none();
+        if !can_match {
+            return true;
+        }
+        // A kindless id lookup is exempt, like the p-gate's (a result is only
+        // reachable by knowing its id); a filter that names this kind is not.
+        if !names_kind && filter.ids.as_ref().is_some_and(|ids| !ids.is_empty()) {
+            return true;
+        }
+        let authors_ok = filter.authors.as_ref().is_some_and(|authors| {
+            !authors.is_empty()
+                && authors
+                    .iter()
+                    .all(|a| a.to_hex().eq_ignore_ascii_case(authed_pubkey_hex))
+        });
+        authors_ok
+            || filter.generic_tags.get(&p_tag).is_some_and(|values| {
+                !values.is_empty() && values.iter().all(|v| v == authed_pubkey_hex)
+            })
+    })
+}
+
 /// Returns `true` if the filter CAN match author-only kinds — meaning it either
 /// has no `kinds` constraint (wildcard) or includes at least one author-only kind.
 ///
@@ -2405,6 +2450,59 @@ mod tests {
             ))
             .custom_tags(p_tag, [authed]);
         assert!(p_gated_filters_authorized(&[matching_p], authed));
+    }
+
+    #[test]
+    fn mac_wait_prefs_reads_need_author_self_or_p_self() {
+        let p_tag = SingleLetterTag::lowercase(Alphabet::P);
+        let owner = nostr::Keys::generate().public_key();
+        let agent = nostr::Keys::generate().public_key();
+        let kind = nostr::Kind::Custom(buzz_core::kind::KIND_MAC_WAIT_PREFS as u16);
+        let owner_hex = owner.to_hex();
+        let agent_hex = agent.to_hex();
+
+        // The owner reads their own choices; the agent reads those addressed to it.
+        let by_owner = Filter::new().kind(kind).author(owner);
+        assert!(mac_wait_prefs_filters_authorized(
+            std::slice::from_ref(&by_owner),
+            &owner_hex
+        ));
+        let to_agent = Filter::new()
+            .kind(kind)
+            .custom_tags(p_tag, [agent_hex.clone()]);
+        assert!(mac_wait_prefs_filters_authorized(
+            std::slice::from_ref(&to_agent),
+            &agent_hex
+        ));
+        // A stranger gets neither, a bare kind filter and an id lookup do not slip through.
+        assert!(!mac_wait_prefs_filters_authorized(
+            std::slice::from_ref(&by_owner),
+            &agent_hex
+        ));
+        assert!(!mac_wait_prefs_filters_authorized(
+            std::slice::from_ref(&to_agent),
+            &owner_hex
+        ));
+        assert!(!mac_wait_prefs_filters_authorized(
+            &[Filter::new().kind(kind)],
+            &owner_hex
+        ));
+        assert!(!mac_wait_prefs_filters_authorized(
+            &[Filter::new()
+                .kind(kind)
+                .id(nostr::EventId::from_hex(&"00".repeat(32)).unwrap())],
+            &owner_hex
+        ));
+        // A kindless id lookup stays exempt (the NIP-DV bypass tests rely on it).
+        assert!(mac_wait_prefs_filters_authorized(
+            &[Filter::new().id(nostr::EventId::from_hex(&"00".repeat(32)).unwrap())],
+            &owner_hex
+        ));
+        // Other kinds are not affected.
+        assert!(mac_wait_prefs_filters_authorized(
+            &[Filter::new().kind(nostr::Kind::Custom(9))],
+            &owner_hex
+        ));
     }
 
     #[test]

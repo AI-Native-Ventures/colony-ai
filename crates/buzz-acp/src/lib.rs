@@ -14,6 +14,7 @@ mod connection_test;
 mod engram_fetch;
 mod filter;
 mod free_route;
+mod mac_hands;
 mod observer;
 mod placement;
 mod pool;
@@ -28,6 +29,7 @@ mod role_context;
 mod scope;
 mod setup_mode;
 mod startup_watch;
+mod step_labels;
 mod tool_permissions;
 mod turn_reply;
 mod usage;
@@ -2945,6 +2947,26 @@ async fn tokio_main() -> Result<()> {
         );
     }
 
+    // A cloud machine whose boot environment names a lending Mac borrows the
+    // owner's Mac through the `mac` MCP server (see `mac_hands`). Needs the
+    // owner: without one nothing can be lent, and nothing is.
+    if cloud_boot::home_token().is_some() {
+        step_labels::enable();
+        if let (Some(lend), Some(owner)) = (
+            mac_hands::MacLend::from_lookup(|name| std::env::var(name).ok()),
+            startup_owner
+                .as_deref()
+                .and_then(|hex| nostr::PublicKey::from_hex(hex).ok()),
+        ) {
+            tracing::info!(device = %lend.device_name, "this agent borrows its owner's Mac when it is on");
+            mac_hands::install(mac_hands::MacHands::new(
+                lend,
+                owner,
+                colony_mac_mcp::files::run_dir_from_env(),
+            ));
+        }
+    }
+
     let base_prompt_content = config.base_prompt_content.take();
     let cwd = current_working_directory()?;
     let ctx = Arc::new(PromptContext {
@@ -2987,6 +3009,35 @@ async fn tokio_main() -> Result<()> {
         relay_url: config.relay_url.clone(),
         business_profile: business_profile::BusinessProfileCache::new(),
     });
+
+    // Tasks that waited for the owner's Mac run again now: each original
+    // request goes back to the agent as a new turn. The wait row stays until
+    // the turn is done, so a machine that dies mid-task resumes it next boot.
+    if let Some(hands) = mac_hands::current() {
+        let relay = mac_hands::RestRelay {
+            rest: &ctx.rest_client,
+        };
+        let resumed = tokio::time::timeout(Duration::from_secs(25), hands.resume_on_boot(&relay))
+            .await
+            .unwrap_or_default();
+        for item in resumed {
+            let is_dm = is_dm_channel(item.channel_id, &ctx.channel_info).await;
+            let scope = scope::SessionScope::derive(
+                config.session_policy,
+                item.channel_id,
+                is_dm,
+                &item.event,
+            );
+            let accepted = queue.push(QueuedEvent {
+                channel_id: item.channel_id,
+                scope,
+                event: item.event,
+                received_at: std::time::Instant::now(),
+                prompt_tag: mac_hands::MAC_BACK_TAG.into(),
+            });
+            tracing::info!(wait = %item.wait_id, accepted, "a task that waited for the Mac runs again");
+        }
+    }
 
     if !config.memory_enabled {
         tracing::info!(
@@ -3671,6 +3722,30 @@ async fn tokio_main() -> Result<()> {
                                     );
                                 }
                                 continue;
+                            }
+
+                            // The owner pressed Cancel on a "Needs your Mac" card: it is
+                            // an ordinary message with an action tag. Close the wait,
+                            // turn the card to Cancelled, never show it to the agent.
+                            if let Some(hands) = mac_hands::current() {
+                                if let Some(request) =
+                                    mac_hands::parse_cancel(&buzz_event.event, &hands.owner)
+                                {
+                                    let relay = mac_hands::RestRelay {
+                                        rest: &ctx.rest_client,
+                                    };
+                                    hands
+                                        .cancel_wait(&relay, buzz_event.channel_id, &request)
+                                        .await;
+                                    if let Some(ledger) = handled_wakes.as_mut() {
+                                        ledger.settle_answered(
+                                            &event_id_hex,
+                                            queue.pending_events(),
+                                            wake_ledger::unix_now(),
+                                        );
+                                    }
+                                    continue;
+                                }
                             }
 
                             // Check: kind:9, content "!shutdown", from owner, mentions THIS agent.
@@ -6321,6 +6396,10 @@ fn handle_prompt_result(
     observer: Option<observer::ObserverHandle>,
     rest_client: Option<&relay::RestClient>,
 ) -> LoopAction {
+    // No turn is running now: a Mac call from a stray process is refused.
+    if let Some(hands) = mac_hands::current() {
+        hands.end_turn();
+    }
     let turn_id = result.turn_id.clone();
     let channel_turn = matches!(result.source, PromptSource::Channel(_));
     let finished_ok = matches!(result.outcome, PromptOutcome::Ok(_));
@@ -7801,6 +7880,17 @@ fn build_mcp_servers(config: &Config) -> Vec<McpServer> {
                         });
                     }
                 }
+            }
+            // A cloud machine: tell the Colony CLI where the turn's step log is,
+            // so the agent's chat replies carry the same chips as the harness's.
+            if cloud_boot::home_token().is_some() {
+                env.push(EnvVar {
+                    name: step_labels::STEPS_FILE_VAR.into(),
+                    value: colony_mac_mcp::files::run_dir_from_env()
+                        .join(step_labels::STEPS_FILE)
+                        .to_string_lossy()
+                        .into_owned(),
+                });
             }
             env
         },

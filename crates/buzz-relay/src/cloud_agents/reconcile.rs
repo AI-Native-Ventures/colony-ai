@@ -360,11 +360,15 @@ pub fn spawn_reconciler(state: Arc<AppState>) -> JoinHandle<()> {
     tokio::spawn(async move {
         tracing::info!("cloud agent reconciler started");
         let presence = PubsubPresence::new(Arc::clone(&state.pubsub));
+        let heartbeats = super::mac_hands::RedisHeartbeats::new(state.redis_pool.clone());
         let mut reconciler = Reconciler::default();
         let mut interval = tokio::time::interval(Duration::from_secs(RECONCILE_SECS));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
+            // A Mac whose heartbeat ran out is marked gone and the head says so.
+            // It needs no host, so it runs even where machines are not managed.
+            super::mac_hands::sweep(&state, &heartbeats).await;
             let Some(host) = state.cloud_host.clone() else {
                 continue;
             };

@@ -25,14 +25,16 @@ fi
 data_dir="/data"
 home_dir="${HOME:-/data/home}"
 workspace_dir="${data_dir}/workspace"
+# Turn context and Mac-offline marker shared by the harness and colony-mac-mcp.
+run_dir="${data_dir}/run"
 
 if [[ "$(id -u)" == 0 ]]; then
     # A fresh Fly volume is mounted root-owned. Fix the top level only; never
     # recurse, so a large volume does not slow every wake.
-    install -d -o agent -g agent "$data_dir" "$home_dir" "$workspace_dir"
+    install -d -o agent -g agent "$data_dir" "$home_dir" "$workspace_dir" "$run_dir"
     as_agent=(su-exec agent)
 else
-    mkdir -p "$home_dir" "$workspace_dir"
+    mkdir -p "$home_dir" "$workspace_dir" "$run_dir"
     as_agent=()
 fi
 

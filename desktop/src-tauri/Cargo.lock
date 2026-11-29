@@ -1059,6 +1059,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "colony-mac-mcp",
  "evalexpr",
  "futures-util",
  "hex",
@@ -1186,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "buzz-desktop"
-version = "3.0.80"
+version = "3.0.81"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1788,6 +1789,23 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "colony-mac-mcp"
+version = "0.1.0"
+dependencies = [
+ "buzz-ws-client",
+ "nostr 0.44.7",
+ "rmcp",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

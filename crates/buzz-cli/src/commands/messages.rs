@@ -952,6 +952,7 @@ pub async fn cmd_send_message(
         }
     };
 
+    let builder = builder.tags(step_tags_from_env());
     let event = client.sign_event(builder)?;
     let emitted_mentions = event_mention_pubkeys(&event);
     let resp = client.submit_event(event).await?;
@@ -965,6 +966,46 @@ pub async fn cmd_send_message(
     }
     println!("{output}");
     Ok(())
+}
+
+/// Step chips for a reply sent from a cloud machine: the harness keeps the
+/// running turn's tool calls in the file named by `COLONY_STEPS_FILE`
+/// (`{"steps":[{"label","place"}],"more":n}`), and every reply of that turn
+/// carries them as `["colony_step", label, place]` tags, plus
+/// `["colony_steps_more", n]`. No variable, or an unreadable file, means no tags.
+fn step_tags_from_env() -> Vec<nostr::Tag> {
+    match std::env::var_os("COLONY_STEPS_FILE") {
+        Some(path) => step_tags_from_file(std::path::Path::new(&path)),
+        None => vec![],
+    }
+}
+
+fn step_tags_from_file(path: &std::path::Path) -> Vec<nostr::Tag> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return vec![];
+    };
+    let Ok(log) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return vec![];
+    };
+    let mut tags: Vec<nostr::Tag> = log["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(3)
+        .filter_map(|step| {
+            let label = step["label"].as_str()?;
+            let place = step["place"]
+                .as_str()
+                .filter(|p| matches!(*p, "mac" | "cloud"))?;
+            nostr::Tag::parse(["colony_step", label, place]).ok()
+        })
+        .collect();
+    if let Some(more) = log["more"].as_u64().filter(|more| *more > 0) {
+        if let Ok(tag) = nostr::Tag::parse(["colony_steps_more", more.to_string().as_str()]) {
+            tags.push(tag);
+        }
+    }
+    tags
 }
 
 pub struct SendDiffParams {
@@ -1319,8 +1360,8 @@ mod tests {
         channel_id_from_event, cmd_get_thread, cmd_send_message, event_mention_pubkeys,
         find_root_from_tags, format_events, match_profiles_by_name, merge_message_mentions,
         missing_members, normalize_explicit_mentions, parse_member_pubkeys,
-        resolve_names_to_pubkeys, resolve_thread_target, thread_ref_from_event,
-        thread_ref_from_parent_tags, BuzzClient, CliError, Uuid,
+        resolve_names_to_pubkeys, resolve_thread_target, step_tags_from_file,
+        thread_ref_from_event, thread_ref_from_parent_tags, BuzzClient, CliError, Uuid,
     };
     use buzz_sdk::mentions::{
         extract_at_mentions_with_known, extract_at_names, match_names_to_profiles, MentionProfile,
@@ -2811,5 +2852,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(relay.submitted().len(), 1);
+    }
+
+    #[test]
+    fn step_chips_come_from_the_step_file_and_only_from_a_valid_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("steps.json");
+        std::fs::write(
+            &path,
+            r#"{"steps":[{"label":"Ran ls","place":"mac"},{"label":"Read a.txt","place":"cloud"},{"label":"bad","place":"moon"}],"more":2}"#,
+        )
+        .unwrap();
+        let rows: Vec<Vec<String>> = step_tags_from_file(&path)
+            .iter()
+            .map(|tag| tag.as_slice().to_vec())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                vec!["colony_step", "Ran ls", "mac"],
+                vec!["colony_step", "Read a.txt", "cloud"],
+                vec!["colony_steps_more", "2"],
+            ]
+        );
+        std::fs::write(&path, "not json").unwrap();
+        assert!(step_tags_from_file(&path).is_empty());
+        assert!(step_tags_from_file(&dir.path().join("missing.json")).is_empty());
     }
 }
