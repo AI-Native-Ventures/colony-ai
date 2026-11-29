@@ -44,6 +44,7 @@ import {
   parseWhatsAppSafetyLedger,
   type WhatsAppSafetyLedger,
 } from "./whatsappOutreachSafety";
+import { WhatsAppRelayError } from "./whatsappRelayError";
 
 const NIP98_KIND = 27235;
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -155,6 +156,12 @@ export async function buildWhatsAppNip98Header(
     ],
   });
   return `Nostr ${btoa(JSON.stringify(event))}`;
+}
+
+function errorCode(body: unknown): string | null {
+  if (typeof body !== "object" || body === null) return null;
+  const code = (body as Record<string, unknown>).code;
+  return typeof code === "string" && code.trim() ? code.trim() : null;
 }
 
 function safeErrorText(body: unknown, status: number): string {
@@ -278,7 +285,11 @@ export async function postWhatsAppJson<T>(
       if (response.status === 429) {
         throw relayHttpRateLimitError(response, message);
       }
-      throw new Error(message);
+      throw new WhatsAppRelayError(
+        message,
+        response.status,
+        errorCode(responseBody),
+      );
     }
     if (responseBody === null || typeof responseBody !== "object") {
       throw new Error("The WhatsApp relay returned an unreadable response.");

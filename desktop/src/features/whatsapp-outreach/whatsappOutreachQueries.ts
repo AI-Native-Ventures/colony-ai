@@ -3,6 +3,7 @@ import { useCallback } from "react";
 
 import { useCommunities } from "@/features/communities/useCommunities";
 import { isRelayHttpRateLimitError } from "@/shared/api/relayHttpRequestGate";
+import { KIND_WHATSAPP_SETTINGS } from "@/shared/constants/kinds";
 import {
   loadWhatsAppBatch,
   loadWhatsAppBatches,
@@ -303,6 +304,22 @@ export function useWhatsAppCommand() {
       });
     },
     [queryClient, relayUrl],
+  );
+}
+
+/**
+ * Pauses or resumes ONE number (event 47051 `numberPause`). The company-wide "Pause all"
+ * stays `sendingPaused`. The status is read again so the row shows what the relay decided.
+ */
+export function useWhatsAppNumberPause() {
+  const command = useWhatsAppCommand();
+  return useCallback(
+    (connectionId: string, paused: boolean) =>
+      command(KIND_WHATSAPP_SETTINGS, {
+        v: 1,
+        numberPause: { connectionId, paused },
+      }),
+    [command],
   );
 }
 

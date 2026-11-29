@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { UpdateIndicator } from "@/features/settings/UpdateIndicator";
 import { useMapShellEnabled } from "@/features/map-shell/useMapShellEnabled";
 import { useMediaBreakpoint } from "@/shared/hooks/use-mobile";
+import { WhatsAppNumbersPill } from "./WhatsAppNumbersPill";
 import { WhatsAppRateLimitNotice } from "./WhatsAppRateLimitNotice";
 import {
   useWhatsAppContactsQuery,
@@ -157,6 +158,7 @@ export function MapOutreachDeskHeader({
   const [moreOpen, setMoreOpen] = React.useState(false);
   const { href } = useLocation();
   const previousHref = React.useRef(href);
+  const navigate = useNavigate();
   const myPubkey = useMyPubkey();
   const statusQuery = useWhatsAppStatusQuery(true, true);
   const connected = statusQuery.data?.connected === true;
@@ -197,6 +199,17 @@ export function MapOutreachDeskHeader({
           <h1 className="map-outreach-desk-title">Outreach</h1>
           <div className="map-outreach-desk-actions">
             <UpdateIndicator />
+            {statusQuery.data ? (
+              <WhatsAppNumbersPill
+                onOpenSettings={() =>
+                  void navigate({
+                    to: "/settings",
+                    search: { section: "whatsapp" },
+                  })
+                }
+                status={statusQuery.data}
+              />
+            ) : null}
             {actions}
             <MapOutreachDeskActionOutlet />
           </div>

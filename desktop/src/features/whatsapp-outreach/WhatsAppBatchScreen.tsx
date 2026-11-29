@@ -41,6 +41,7 @@ import { WhatsAppRateLimitNotice } from "./WhatsAppRateLimitNotice";
 import { isRelayHttpRateLimitError } from "@/shared/api/relayHttpRequestGate";
 import { findWhatsAppBatchCreatorChannel } from "./whatsappBatchNavigation";
 import { BATCH_MANAGE_NOTE } from "./whatsappContactAccess";
+import { whatsappSendsFromLabel } from "./whatsappNumbers";
 import "./whatsappOutreach.css";
 
 function formatTime(value: string | null): string | null {
@@ -656,9 +657,10 @@ export function WhatsAppBatchScreen({
                     </span>
                     {pending ? (
                       <span className="c3wa-batch-sender">
-                        Sends from{" "}
-                        {statusQuery.data?.displayPhoneNumber ??
-                          "business number"}
+                        {whatsappSendsFromLabel(
+                          statusQuery.data?.numbers ?? [],
+                          statusQuery.data?.displayPhoneNumber ?? null,
+                        ) ?? "Sends from business number"}
                       </span>
                     ) : approved ? (
                       <span className="c3wa-batch-sender">
