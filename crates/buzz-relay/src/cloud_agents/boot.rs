@@ -79,7 +79,7 @@ pub fn pick_route(
     free_until: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Route {
-    if model != CLOUD_MODEL_FREE && !is_opencode_model(model) {
+    if model != CLOUD_MODEL_FREE {
         return Route::Gateway;
     }
     match free_until {
