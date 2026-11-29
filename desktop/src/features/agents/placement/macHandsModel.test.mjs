@@ -85,15 +85,16 @@ describe("flip from this Mac", () => {
     assert.equal(result.lending, "skipped");
   });
 
-  it("row_hidden_for_plan_harnesses: a Claude Code or Codex agent never gets lending", async () => {
+  it("plan_agents_in_the_cloud_get_lending: a Claude Code or Codex agent moved from this Mac lends it too", async () => {
     for (const runtimeId of ["claude", "codex"]) {
       const { calls, input } = harness({ input: { runtimeId } });
-      await flipHome(input);
+      const result = await flipHome(input);
       assert.deepEqual(
         calls.map((call) => call.op),
-        ["setHome"],
+        ["setHome", "setMacHands"],
         runtimeId,
       );
+      assert.equal(result.lending, "on", runtimeId);
     }
   });
 
@@ -159,14 +160,14 @@ describe("the Where Scout works row", () => {
     thisDevice: DEVICE,
   };
 
-  it("row_hidden_for_plan_harnesses: not for Claude Code or Codex, not on the Mac", () => {
+  it("plan_agents_in_the_cloud_show_the_row: shown for Claude Code and Codex agents in the cloud, not on the Mac", () => {
     assert.equal(
       macHandsRowState({ ...base, runtimeId: "claude" }).visible,
-      false,
+      true,
     );
     assert.equal(
       macHandsRowState({ ...base, runtimeId: "codex" }).visible,
-      false,
+      true,
     );
     assert.equal(macHandsRowState({ ...base, home: "mac" }).visible, false);
     assert.equal(macHandsRowState(base).visible, true);

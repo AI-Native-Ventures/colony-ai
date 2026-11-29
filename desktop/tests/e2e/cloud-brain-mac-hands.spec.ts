@@ -151,10 +151,12 @@ test.describe("Use this Mac when it's on", () => {
     );
   });
 
-  test("row_hidden_for_plan_harnesses and on the Mac", async ({ page }) => {
+  test("a Claude Code agent in the cloud shows the lending row", async ({
+    page,
+  }) => {
     await openProfile(page, { runtime: "claude" });
     await expect(page.getByTestId("agent-home-settings")).toBeVisible();
-    await expect(page.getByTestId("mac-hands-row")).toHaveCount(0);
+    await expect(page.getByTestId("mac-hands-row")).toBeVisible();
   });
 
   test("an agent that works on the Mac has no lending row", async ({
