@@ -436,7 +436,12 @@ export function MapCanvasRouteSurface({
         )
       : null);
   const job = trail?.root ?? directJob;
-  const active = enabled && (isMapHome(location.pathname) || trail !== null);
+  // A profile panel opened on the map home takes the page (see MapProfileHost).
+  const profileOpen =
+    typeof search.profile === "string" && search.profile !== "";
+  const active =
+    enabled &&
+    ((isMapHome(location.pathname) && !profileOpen) || trail !== null);
   const contentRef = React.useRef<HTMLDivElement>(null);
   const locationRef = React.useRef(location);
   const trailRef = React.useRef(trail);

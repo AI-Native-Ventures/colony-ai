@@ -247,7 +247,7 @@ test.describe("co-founder mode desktop", () => {
     );
   });
 
-  test("Team and Agents start a new hire on the map even when map mode is off", async ({
+  test("Team starts a new hire on the map even when map mode is off", async ({
     page,
   }) => {
     await installMockBridge(page, fixture({ enabled: false }));
@@ -259,10 +259,6 @@ test.describe("co-founder mode desktop", () => {
     ).toBeVisible();
     await selectMapPart(page, "finance", "Finance");
     await expect(page.getByTestId("cofounder-hire-head-finance")).toBeVisible();
-
-    await page.goto("/#/agents");
-    await page.getByTestId("agent-hire-button").click();
-    await expect(page).toHaveURL(/#\/company\/map$/);
   });
 
   test("the map card does not cover the company hub at desktop board sizes", async ({
@@ -507,10 +503,13 @@ test.describe("co-founder mode desktop", () => {
     await expect(
       page.getByTestId("cofounder-map-part-needs-customer_success"),
     ).toHaveText("1");
-    // Calls is gone from the board, so nothing is left to carry its count.
+    // Calls is gone from the board: its waiting item counts under Outreach.
     await expect(
       page.getByTestId("cofounder-map-job-needs-sales-calls"),
     ).toHaveCount(0);
+    await expect(
+      page.getByTestId("cofounder-map-job-needs-sales-outreach"),
+    ).toHaveText("1");
   });
 
   test("current connectors follow the board runner states, not needs badges", async ({
@@ -536,7 +535,7 @@ test.describe("co-founder mode desktop", () => {
     );
 
     await selectMapPart(page, "sales", "Sales");
-    const quotes = await measuredConnector(page, "sales:Quotes");
+    const quotes = await measuredConnector(page, "sales:Lead finding");
     expectConnectorKind(quotes, "on");
     expect(quotes.stroke).not.toBe(quotes.tokens.need);
     await expect(page.locator('[data-map-target="sales:Calls"]')).toHaveCount(
@@ -584,7 +583,10 @@ test.describe("co-founder mode desktop", () => {
 
     await selectMapPart(page, "sales", "Sales");
     // A running part keeps its jobs wired as the head's, never as seats.
-    expectConnectorKind(await measuredConnector(page, "sales:Quotes"), "on");
+    expectConnectorKind(
+      await measuredConnector(page, "sales:Lead finding"),
+      "on",
+    );
   });
 
   test("map-home bar follows the open part and closes its arm", async ({
@@ -703,7 +705,7 @@ test.describe("co-founder mode desktop", () => {
     await page.goto("/#/company/map");
 
     const cases = [
-      ["sales", "Sales", 5],
+      ["sales", "Sales", 2],
       ["operations", "Operations", 0],
       ["customer_success", "Customer Success", 0],
       ["finance", "Finance", 0],
@@ -813,7 +815,7 @@ test.describe("co-founder mode desktop", () => {
     });
     expect(measured.firstJob).toMatchObject({
       x: 1156,
-      y: 107,
+      y: 188,
       width: 232,
       height: 48,
     });

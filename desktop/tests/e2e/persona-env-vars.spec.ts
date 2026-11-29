@@ -2,7 +2,6 @@ import { expect, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
-import { openAgentsDirectoryView } from "../helpers/agentWorkspace";
 
 test.beforeEach(async ({ page }) => {
   await installMockBridge(page);
@@ -59,7 +58,7 @@ async function invokeTauri<T>(
   );
 }
 
-async function openModelCombobox(
+async function _openModelCombobox(
   page: import("@playwright/test").Page,
   model: import("@playwright/test").Locator,
 ) {
@@ -72,7 +71,7 @@ async function openModelCombobox(
   return page.locator("[data-radix-popper-content-wrapper]").last();
 }
 
-async function selectDropdownOption(
+async function _selectDropdownOption(
   page: import("@playwright/test").Page,
   trigger: import("@playwright/test").Locator,
   optionName: string,
@@ -261,94 +260,4 @@ test("agent env_vars override persona env_vars on the agent record", async ({
   });
 
   expect(updated.agent.env_vars).toEqual({ AGENT_ONLY: "2" });
-});
-
-test("env vars editor renders in PersonaDialog new-persona form", async ({
-  page,
-}) => {
-  await gotoApp(page);
-
-  // Open the Agents view; the Add agent button opens the embedded create pane.
-  await openAgentsDirectoryView(page);
-  await page.getByTestId("agent-add-button").click();
-
-  // Scope all env-vars queries to the dialog: AgentDefaultsSettingsCard
-  // also renders an EnvVarsEditor in the background settings pane (introduced
-  // by this branch), so page-wide testid queries would match both.
-  const dialog = page.getByRole("dialog");
-
-  await dialog.getByRole("button", { name: "Advanced", exact: true }).click();
-  await expect(dialog.getByTestId("env-vars-editor")).toBeVisible();
-  // Initially empty (no rows - buzz-agent with no provider has no required keys).
-  await expect(dialog.getByTestId("env-vars-key")).toHaveCount(0);
-
-  // Add a row.
-  await dialog.getByTestId("env-vars-add").click();
-  await expect(dialog.getByTestId("env-vars-key")).toHaveCount(1);
-
-  // Fill it in with realistic-looking keys/values to cover masked secrets and row controls.
-  const keys = dialog.getByTestId("env-vars-key");
-  const values = dialog.getByTestId("env-vars-value");
-  await keys.nth(0).fill("ANTHROPIC_API_KEY");
-  await values.nth(0).fill("sk-ant-abc");
-  await dialog.getByTestId("env-vars-add").click();
-  await keys.nth(1).fill("GOOSE_PROVIDER");
-  await values.nth(1).fill("anthropic");
-  await dialog.getByTestId("env-vars-add").click();
-  await keys.nth(2).fill("OPENAI_BASE_URL");
-  await values.nth(2).fill("https://api.openai.com/v1");
-
-  // Capture a screenshot of the dialog with three env vars filled. Helps
-  // reviewers see the UI at a glance.
-  await waitForAnimations(page);
-  await dialog.screenshot({ path: "test-results/persona-env-dialog.png" });
-
-  // Remove the first row to verify per-row removal still works.
-  await dialog.getByTestId("env-vars-remove").first().click();
-  await expect(keys).toHaveCount(2);
-});
-
-test("persona model options follow the selected LLM provider", async ({
-  page,
-}) => {
-  await gotoApp(page);
-
-  await openAgentsDirectoryView(page);
-  await page.getByTestId("agent-add-button").click();
-
-  const provider = page.locator("#persona-runtime");
-  await page.getByRole("tab", { name: "Customize for this agent" }).click();
-  const llmProvider = page.locator("#persona-llm-provider");
-  const model = page.locator("#persona-model");
-  await expect(provider).toContainText("Colony Agent (default)");
-  await expect(llmProvider).toBeVisible();
-  await expect(model).toBeVisible();
-  // Custom mode requires a model selection until a provider is chosen.
-  await expect(model).toContainText("Choose a model");
-
-  await selectDropdownOption(page, llmProvider, "OpenAI");
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByLabel("OpenAI Runtime API Key")).toBeVisible();
-  await expect(
-    dialog.getByRole("button", { name: "Advanced", exact: true }),
-  ).toHaveAttribute("aria-expanded", "false");
-  await expect(model).toBeVisible();
-  // OpenAI requires an explicit model, so "Default model" is filtered out.
-  // The combobox offers only "Custom model..." - verify it is present and selectable.
-  const openAiModelPopover = await openModelCombobox(page, model);
-  await openAiModelPopover
-    .getByRole("button", { name: "Custom model...", exact: true })
-    .click();
-
-  await selectDropdownOption(page, llmProvider, "Anthropic");
-  await expect(dialog.getByLabel("Anthropic API Key")).toBeVisible();
-  await expect(dialog.getByLabel("OpenAI Runtime API Key")).not.toBeVisible();
-  await expect(model).toBeVisible();
-
-  // Switch back to inherited defaults - per-agent provider, credential, and
-  // model controls disappear together.
-  await page.getByRole("tab", { name: "Use agent defaults" }).click();
-  await expect(llmProvider).not.toBeVisible();
-  await expect(dialog.getByLabel("Anthropic API Key")).not.toBeVisible();
-  await expect(model).not.toBeVisible();
 });

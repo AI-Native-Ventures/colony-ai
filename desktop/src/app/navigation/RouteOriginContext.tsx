@@ -123,14 +123,8 @@ function fallbackOriginDetails(
   if (location.pathname.startsWith("/team/detail/")) {
     return { backLabel: "Team", breadcrumbs: ["Company", "Team"] };
   }
-  if (location.pathname.startsWith("/agents") && location.search.agent) {
-    return { backLabel: "Agents", breadcrumbs: ["Company", "Agents"] };
-  }
   if (location.pathname === "/team") {
     return { backLabel: "Team", breadcrumbs: ["Company", "Team"] };
-  }
-  if (location.pathname === "/agents") {
-    return { backLabel: "Agents", breadcrumbs: ["Company", "Agents"] };
   }
   if (location.pathname === "/settings") {
     return { backLabel: "Workspace", breadcrumbs: ["Settings"] };
@@ -179,13 +173,6 @@ export function routeBackFallback(
   }
   if (pathname.startsWith("/team/detail/")) {
     return { to: "/team", label: "Team", breadcrumbs: ["Company", "Team"] };
-  }
-  if (pathname === "/agents" && location.search?.agent) {
-    return {
-      to: "/agents",
-      label: "Agents",
-      breadcrumbs: ["Company", "Agents"],
-    };
   }
   if (pathname === "/campaign") {
     return {

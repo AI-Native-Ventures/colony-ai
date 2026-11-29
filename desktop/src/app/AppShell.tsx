@@ -179,7 +179,6 @@ export function AppShell() {
     goChannel,
     goHome,
     goNewMessage,
-    goAgents,
     goTeam,
     goClients,
     goNeedsYou,
@@ -954,7 +953,6 @@ export function AppShell() {
                           scopeSearchFocusRequest,
                         ]}
                         onSelectHome={() => void goHome()}
-                        onSelectAgents={() => void goAgents()}
                         onSelectTeam={() => void goTeam()}
                         onSelectClients={() => void goClients()}
                         onSelectSettings={handleOpenSettings}

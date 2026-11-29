@@ -147,7 +147,7 @@ function runtimeChip(label: string): { text: string; tone?: "plain" } {
 /**
  * The one page an agent opens to (`AgentProfile.dc.html`): its header and
  * overview, then its model and runtime, then its instructions. No tabs.
- * Both `/agents?agent=<pubkey>` and `/team/detail/<pubkey>` render it.
+ * It is the Team member page of an agent (`/team/detail/<pubkey>`).
  */
 export function AgentPage({
   origin = "agents",
@@ -179,19 +179,12 @@ export function AgentPage({
   const activeTurns = useActiveAgentTurns(key);
   const profileQuery = useUserProfileQuery(key);
   const archive = useIdentityArchive(key);
-  const routeBack = useRouteBack(
-    origin === "team"
-      ? {
-          to: "/team",
-          label: "Team",
-          breadcrumbs: ["Company", "Team"],
-        }
-      : {
-          to: "/agents",
-          label: "Agents",
-          breadcrumbs: ["Company", "Agents"],
-        },
-  );
+  // The agents directory is gone: every agent page goes back to Team.
+  const routeBack = useRouteBack({
+    to: "/team",
+    label: "Team",
+    breadcrumbs: ["Company", "Team"],
+  });
   // A profile that only came from the shared name lookup has no about text or
   // job title yet; load the full profile once.
   const refreshedSummary = React.useRef<string | null>(null);

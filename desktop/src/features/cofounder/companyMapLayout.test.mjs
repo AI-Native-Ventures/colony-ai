@@ -58,9 +58,11 @@ test("only Sales has jobs, so no other part gets a job position", () => {
     COMPANY_MAP_LAYOUT.jobs.map((job) => job.functionId),
   );
   assert.deepEqual([...jobParts], ["sales"]);
-  assert.equal(COMPANY_MAP_LAYOUT.jobs.length, 5);
+  assert.equal(COMPANY_MAP_LAYOUT.jobs.length, 2);
   assert.equal(
-    COMPANY_MAP_LAYOUT.jobs.some((job) => job.name === "Calls"),
+    COMPANY_MAP_LAYOUT.jobs.some((job) =>
+      ["Calls", "Follow-ups", "Quotes", "Closing"].includes(job.name),
+    ),
     false,
   );
 });
@@ -83,15 +85,12 @@ test("every part keeps the position it had on the approved board", () => {
   );
 });
 
-test("Sales jobs are centred on the Sales part, one row apart", () => {
+test("the two Sales jobs are centred on the Sales part, one row apart", () => {
   assert.deepEqual(
     COMPANY_MAP_LAYOUT.jobs.map((job) => [job.name, job.point.y]),
     [
-      ["Lead finding", 131],
-      ["Outreach", 185],
-      ["Follow-ups", 239],
-      ["Quotes", 293],
-      ["Closing", 347],
+      ["Lead finding", 212],
+      ["Outreach", 266],
     ],
   );
 });

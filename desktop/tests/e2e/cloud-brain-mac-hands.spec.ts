@@ -72,7 +72,7 @@ async function openScout(page: Page, options: Options = {}) {
 
 async function openProfile(page: Page, options: Options = {}) {
   await openScout(page, options);
-  await page.goto(`/#/agents?agent=${SCOUT}`);
+  await page.goto(`/#/team/detail/${SCOUT}`);
   await expect(page.getByTestId("agent-profile-content")).toBeVisible();
 }
 

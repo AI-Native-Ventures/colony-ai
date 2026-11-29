@@ -29,6 +29,7 @@ import { prebuiltAgentAvatarDataUrl } from "@/features/cofounder/prebuiltAgentAv
 import { prebuiltHeadForFunction } from "@/features/cofounder/prebuiltAgents";
 import {
   companyMapJobKey,
+  companyMapJobNeedsCount,
   companyMapWhatsAppSearch,
   companyMapWindowSearch,
   getCompanyMapJobRoute,
@@ -257,7 +258,7 @@ function countForJob(
   functionId: FunctionId,
   name: string,
 ) {
-  return summary?.byJob[companyMapJobKey(functionId, name)] ?? 0;
+  return summary ? companyMapJobNeedsCount(summary.byJob, functionId, name) : 0;
 }
 
 function connectorPath(x1: number, y1: number, x2: number, y2: number): string {

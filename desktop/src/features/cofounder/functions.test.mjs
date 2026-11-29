@@ -25,14 +25,12 @@ test("the map keeps all five parts but only Sales has jobs", () => {
     "finance",
     "brand",
   ]);
-  assert.deepEqual(COMPANY_MAP_JOBS.sales, [
-    "Lead finding",
-    "Outreach",
-    "Follow-ups",
-    "Quotes",
-    "Closing",
-  ]);
-  assert.equal(COMPANY_MAP_JOBS.sales.includes("Calls"), false);
+  // Follow-ups, Calls, Quotes and Closing repeat the Outreach desk or point at
+  // cut pages, so Sales keeps two jobs.
+  assert.deepEqual(COMPANY_MAP_JOBS.sales, ["Lead finding", "Outreach"]);
+  for (const gone of ["Follow-ups", "Calls", "Quotes", "Closing"]) {
+    assert.equal(COMPANY_MAP_JOBS.sales.includes(gone), false);
+  }
   for (const functionId of FUNCTION_ORDER.filter((id) => id !== "sales")) {
     assert.deepEqual(COMPANY_MAP_JOBS[functionId], []);
     assert.equal(companyMapPartHasJobs(functionId), false);

@@ -118,7 +118,7 @@ async function openScoutEditor(page: Page) {
 
 async function openScoutEditorWithoutRuntimeChange(page: Page) {
   const scout = REFERENCE_AGENTS.scout.pubkey;
-  await page.goto(`/#/agents?agent=${scout}`);
+  await page.goto(`/#/team/detail/${scout}`);
   await expect(page.getByTestId("agent-profile-content")).toBeVisible();
   await page.getByTestId("agent-edit-configuration").click();
   const dialog = page.getByTestId("edit-agent-dialog");

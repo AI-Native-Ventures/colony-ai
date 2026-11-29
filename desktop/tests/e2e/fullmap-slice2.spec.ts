@@ -45,9 +45,8 @@ const _MAP_WORKSPACES: WorkspaceSeed[] = [
   },
 ];
 
-const SALES_QUOTES = "/clients?mapJob=sales%3AQuotes";
 const SALES_OUTREACH = `/channels/${MAP_CHANNEL_ID}?mapJob=sales%3AOutreach&whatsappDeskTab=needs-you`;
-const SALES_CLOSING = `/channels/${MAP_CHANNEL_ID}?mapJob=sales%3AClosing&whatsappDeskTab=pipeline`;
+const SALES_PIPELINE = `/channels/${MAP_CHANNEL_ID}?mapJob=sales%3AOutreach&whatsappDeskTab=pipeline`;
 const FIX1_OUTREACH_LIST_ID = "3f1a7000-0000-4000-9000-000000000001";
 const primedPages = new WeakSet<Page>();
 const SURFACE_BOOT_TIMEOUT_MS = 40_000;
@@ -65,7 +64,6 @@ async function installFullMap(
   theme: Theme = "light",
   {
     mapHome = true,
-    referenceClientRecords = false,
     referenceOutreachBoard = false,
     seedClient = false,
     whatsappConnected = true,
@@ -73,7 +71,6 @@ async function installFullMap(
     workspaces,
   }: {
     mapHome?: boolean;
-    referenceClientRecords?: boolean;
     referenceOutreachBoard?: boolean;
     seedClient?: boolean;
     whatsappConnected?: boolean;
@@ -99,9 +96,6 @@ async function installFullMap(
     {
       ...fixture(),
       ...(seedClient ? { companyCustomerRecords: [customerRecord()] } : {}),
-      ...(referenceClientRecords
-        ? { referenceWorkspace: true, referenceWorkspaceMoneyRecords: true }
-        : {}),
       ...(referenceOutreachBoard
         ? {
             referenceWorkspace: true,
@@ -178,41 +172,21 @@ async function openRoute(page: Page, route: string, depth = 0) {
   await expectMapWindow(page, depth);
 }
 
-async function openQuotes(page: Page) {
-  await openRoute(page, SALES_QUOTES);
-  await expect(
-    windowContent(page).getByRole("table", { name: "Clients" }),
-  ).toBeVisible({ timeout: 15_000 });
-}
-
-/** Opens the first client from the Quotes table as a deeper map window. */
-async function openClient(
-  page: Page,
-  method: "keyboard" | "pointer" = "pointer",
-) {
-  const client = windowContent(page)
-    .getByRole("table", { name: "Clients" })
-    .getByRole("link")
-    .first();
-  await expect(client).toBeVisible();
-  if (method === "keyboard") {
-    await client.focus();
-    await page.keyboard.press("Enter");
-  } else {
-    await client.click();
-  }
-  await expectMapWindow(page, 1);
-  await expect(page.getByTestId("fullmap-window-peek")).toBeVisible();
-}
-
-async function _openSalesChat(page: Page) {
-  await openRoute(page, SALES_CLOSING);
-  await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
-  await windowContent(page).getByRole("button", { name: "Open chat" }).click();
-  await expectMapWindow(page, 1);
-  await expect(page.getByTestId("whatsapp-outreach")).toBeVisible({
+/** Opens a lead from the Outreach desk as a deeper map window. */
+async function openSalesLead(page: Page) {
+  await openRoute(page, "/leads?mapJob=sales%3AOutreach");
+  await expect(page.getByTestId("w10-leads-page")).toBeVisible({
     timeout: 15_000,
   });
+  await windowContent(page)
+    .getByRole("link", { name: "Review lead" })
+    .first()
+    .click();
+  await expectMapWindow(page, 1);
+  await expect(page.getByTestId("w10-prospect-page")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByTestId("fullmap-window-peek")).toBeVisible();
 }
 
 async function captureFix1Screen(
@@ -259,7 +233,7 @@ async function openClosingDeskView(
   page: Page,
   view: "needs-you" | "pipeline" | "chats" | "discussion",
 ) {
-  await openRoute(page, SALES_CLOSING);
+  await openRoute(page, SALES_PIPELINE);
   if (view !== "pipeline") {
     await page.getByTestId(`map-outreach-tab-${view}`).click();
   }
@@ -496,7 +470,7 @@ test.describe("full map canvas slice 2", () => {
   }) => {
     await installFullMap(page);
     await page.setViewportSize({ width: 1440, height: 900 });
-    await openRoute(page, SALES_CLOSING);
+    await openRoute(page, SALES_PIPELINE);
     await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
 
     await page.getByTestId("map-outreach-tab-chats").click();
@@ -511,7 +485,7 @@ test.describe("full map canvas slice 2", () => {
     await expectMapWindow(page, 0);
     await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
     await expect(page.locator(".map-shell-trail-part")).toHaveText("Sales");
-    await expect(page.locator(".map-shell-trail-job")).toHaveText("Closing");
+    await expect(page.locator(".map-shell-trail-job")).toHaveText("Outreach");
   });
 
   test("swaps Sales tabs and the Leads Find prospects header action in one map window", async ({
@@ -707,23 +681,21 @@ test.describe("full map canvas slice 2", () => {
     await expectOutreachDeskFrame(page, "pipeline");
   });
 
-  test("opens a client from Quotes as a deeper window and closes one level at a time", async ({
+  test("opens a lead from the Outreach desk as a deeper window and closes one level at a time", async ({
     page,
   }) => {
-    await installFullMap(page, "light", { referenceClientRecords: true });
+    await installFullMap(page, "light", { referenceOutreachBoard: true });
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    await openQuotes(page);
-    await openClient(page, "keyboard");
+    await openSalesLead(page);
     await expect(page.locator(".map-shell-trail-part")).toHaveText("Sales");
-    await expect(page.locator(".map-shell-trail-job")).toHaveText("Quotes");
-    await expect.poll(() => currentRoute(page)).toMatch(/^\/clients\/[^/?]+/);
+    await expect(page.locator(".map-shell-trail-job")).toHaveText("Outreach");
 
     await page.getByTestId("fullmap-window-close").click();
     await expectMapWindow(page, 0);
-    await expect.poll(() => currentRoute(page)).toMatch(/^\/clients/);
+    await expect(page.getByTestId("w10-leads-page")).toBeVisible();
 
-    await openClient(page);
+    await openSalesLead(page);
     await page.goBack();
     await expectMapWindow(page, 0);
     await page.goForward();
@@ -735,7 +707,7 @@ test.describe("full map canvas slice 2", () => {
     await page.keyboard.press("Escape");
     await expectMapWindow(page, 0);
 
-    await openClient(page);
+    await openSalesLead(page);
     await page.getByRole("button", { name: "Zoom out" }).click();
     await expectMapWindow(page, 0);
   });
@@ -743,11 +715,10 @@ test.describe("full map canvas slice 2", () => {
   test("Fit closes the complete trail and returns to the whole map", async ({
     page,
   }) => {
-    await installFullMap(page, "light", { referenceClientRecords: true });
+    await installFullMap(page, "light", { referenceOutreachBoard: true });
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    await openQuotes(page);
-    await openClient(page);
+    await openSalesLead(page);
     await page.getByTestId("cofounder-map-fit").click();
     await expect(page.getByTestId("fullmap-window")).toHaveCount(0);
     await expect(page.getByTestId("cofounder-map-stage")).toBeVisible();
@@ -755,14 +726,15 @@ test.describe("full map canvas slice 2", () => {
   });
 
   test("keeps one trail when another map job opens", async ({ page }) => {
-    await installFullMap(page, "light", { referenceClientRecords: true });
+    await installFullMap(page, "light", { referenceOutreachBoard: true });
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    await openQuotes(page);
-    await openClient(page);
-    await page.goto(hashRoute(SALES_OUTREACH));
+    await openSalesLead(page);
+    await page.goto(hashRoute("/discovery?mapJob=sales%3ALead%20finding"));
     await expectMapWindow(page, 0);
-    await expect(page.locator(".map-shell-trail-job")).toHaveText("Outreach");
+    await expect(page.locator(".map-shell-trail-job")).toHaveText(
+      "Lead finding",
+    );
     await expect(page.getByTestId("fullmap-window-peek")).toHaveCount(0);
   });
 

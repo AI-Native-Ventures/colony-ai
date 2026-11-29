@@ -83,7 +83,7 @@ async function open(
     { identity: TEST_IDENTITIES.tyler },
   );
   if (route === "profile") {
-    await page.goto(`/#/agents?agent=${SCOUT}`);
+    await page.goto(`/#/team/detail/${SCOUT}`);
     await expect(page.getByTestId("agent-profile-content")).toBeVisible();
   } else {
     await page.goto(`/#/channels/${REFERENCE_CHANNEL_IDS.scoutDm}`);

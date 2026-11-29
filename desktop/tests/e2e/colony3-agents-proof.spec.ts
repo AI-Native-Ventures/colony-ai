@@ -93,20 +93,8 @@ async function shot(
   captures.push(capture);
 }
 
-test("Agents board", async ({ page }) => {
-  // The board's footer reads "Rows 10".
-  await openAgents(page, "/#/agents?rows=10");
-  await expect(page.getByTestId("agent-directory")).toBeVisible();
-  await expect(page.locator("tbody tr")).toHaveCount(7);
-  await shot(page, {
-    name: "Agents",
-    board: "Agents",
-    title: "Agents: the flat directory",
-  });
-});
-
 test("Agent profile board", async ({ page }) => {
-  await openAgents(page, `/#/agents?agent=${COLONY3_AGENT_PUBKEYS.aya}`, {
+  await openAgents(page, `/#/team/detail/${COLONY3_AGENT_PUBKEYS.aya}`, {
     ayaLastStartedAt: "2026-10-23T13:20:00+02:00",
     ayaNeedsRestart: true,
     ayaWorking: true,
@@ -126,7 +114,7 @@ test("Agent profile board", async ({ page }) => {
 const PART_WIDTH = 1192;
 
 test("Agent profile cards", async ({ page }) => {
-  await openAgents(page, `/#/agents?agent=${COLONY3_AGENT_PUBKEYS.aya}`, {
+  await openAgents(page, `/#/team/detail/${COLONY3_AGENT_PUBKEYS.aya}`, {
     ayaLastStartedAt: "2026-10-23T13:20:00+02:00",
     ayaWorking: true,
     now: PROFILE_NOW,
@@ -156,7 +144,7 @@ test("Agent profile cards", async ({ page }) => {
 });
 
 test("Agent AI summary keeps support details collapsed", async ({ page }) => {
-  await openAgents(page, `/#/agents?agent=${COLONY3_AGENT_PUBKEYS.aya}`, {
+  await openAgents(page, `/#/team/detail/${COLONY3_AGENT_PUBKEYS.aya}`, {
     width: PART_WIDTH,
   });
   const ai = page.getByTestId("agent-model-selection");
@@ -180,7 +168,7 @@ test("Agent AI summary keeps support details collapsed", async ({ page }) => {
 });
 
 test("Agent instructions editor", async ({ page }) => {
-  await openAgents(page, `/#/agents?agent=${COLONY3_AGENT_PUBKEYS.aya}`, {
+  await openAgents(page, `/#/team/detail/${COLONY3_AGENT_PUBKEYS.aya}`, {
     width: PART_WIDTH,
   });
   const editor = page.getByTestId("agent-system-instructions");

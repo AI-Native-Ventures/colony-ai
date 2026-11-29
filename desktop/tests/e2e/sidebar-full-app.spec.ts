@@ -62,11 +62,11 @@ test("full app sidebar follows the approved navigation hierarchy", async ({
   await expect(page.getByTestId("sidebar-company-team")).toBeHidden();
   await company.click();
   await expect(company).toHaveAttribute("aria-expanded", "true");
-  for (const id of ["sidebar-company-team", "sidebar-company-agents"])
-    await expect(page.getByTestId(id)).toBeVisible();
+  await expect(page.getByTestId("sidebar-company-team")).toBeVisible();
   // Work, Access, Money and AI spend are cut: the sidebar has no row for them.
   for (const id of [
     "sidebar-company-work",
+    "sidebar-company-agents",
     "sidebar-company-access",
     "sidebar-business-money",
     "sidebar-ai-spend-power",

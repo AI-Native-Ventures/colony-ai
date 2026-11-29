@@ -80,6 +80,11 @@ async function cutScreensSeen(page: Page): Promise<string[]> {
   ]);
 }
 
+/** The people fixture, for tests that only need Aya and Scout on the team. */
+function peopleFixtureForAgents() {
+  return fixture({ includeScout: true });
+}
+
 function hashPath(page: Page): string {
   return new URL(page.url()).hash.replace(/^#/, "").split("?")[0];
 }
@@ -374,7 +379,7 @@ test.describe("parts that are people", () => {
     await expect(stage).toHaveAttribute("data-active-part", "sales");
     await expect(
       page.locator('[data-map-group="sales"][data-job]'),
-    ).toHaveCount(5);
+    ).toHaveCount(2);
   });
 
   test("the phone map follows the same rule", async ({ page }) => {
@@ -409,7 +414,9 @@ test.describe("parts that are people", () => {
 });
 
 test.describe("Sales jobs", () => {
-  test("Sales keeps its five jobs and has no Calls", async ({ page }) => {
+  test("Sales keeps Lead finding and Outreach and nothing else", async ({
+    page,
+  }) => {
     await installMockBridge(page, fixture(), MAP_HOME_FLAG);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/#/");
@@ -419,29 +426,130 @@ test.describe("Sales jobs", () => {
       .evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute("data-job")),
       );
-    expect(names).toEqual([
-      "sales:Lead finding",
-      "sales:Outreach",
-      "sales:Follow-ups",
-      "sales:Quotes",
-      "sales:Closing",
-    ]);
-    await expect(page.getByTestId("cofounder-map-job-sales-calls")).toHaveCount(
-      0,
-    );
+    expect(names).toEqual(["sales:Lead finding", "sales:Outreach"]);
+    for (const gone of ["calls", "follow-ups", "quotes", "closing"]) {
+      await expect(
+        page.getByTestId(`cofounder-map-job-sales-${gone}`),
+      ).toHaveCount(0);
+    }
   });
 
-  test("the phone map lists the same five", async ({ page }) => {
+  test("the phone map lists the same two", async ({ page }) => {
     await installMockBridge(page, fixture());
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#/company/map");
     await page.getByTestId("cofounder-map-phone-sales").click();
     await expect(
       page.locator('[data-testid^="cofounder-map-phone-job-sales-"]'),
-    ).toHaveCount(5);
+    ).toHaveCount(2);
+    for (const gone of ["calls", "follow-ups", "quotes", "closing"]) {
+      await expect(
+        page.getByTestId(`cofounder-map-phone-job-sales-${gone}`),
+      ).toHaveCount(0);
+    }
+  });
+
+  test("every Outreach desk tab is the one Outreach job in the top bar", async ({
+    page,
+  }) => {
+    await prepareMapShell(page, {
+      theme: "light",
+      width: 1440,
+      height: 900,
+      featureEnabled: true,
+    });
+    for (const route of ["/leads", "/pipeline", "/discovery"]) {
+      await page.goto(`/#${route}`);
+      await expect(page.getByTestId("map-shell-trail")).toHaveText(
+        route === "/discovery" ? "Sales/Lead finding" : "Sales/Outreach",
+      );
+    }
+    for (const tab of ["pipeline", "chats", "needs-you", "discussion"]) {
+      await page.goto("/#/");
+      await page.goto(`/#/leads?outreachDeskTab=${tab}`);
+      await expect(page.getByTestId("map-shell-trail")).toHaveText(
+        "Sales/Outreach",
+      );
+    }
+  });
+});
+
+test.describe("Agents directory", () => {
+  test("the list goes to Team and no menu, link or search names it", async ({
+    page,
+  }) => {
+    await prepareMapShell(page, {
+      theme: "light",
+      width: 1440,
+      height: 900,
+      featureEnabled: true,
+    });
+    await page.goto("/#/agents");
+    await expect.poll(() => hashPath(page)).toBe("/team");
+    await expect(page.getByTestId("agent-directory")).toHaveCount(0);
+    await expect(page.getByTestId("agents-page-content")).toHaveCount(0);
+    await page.goto("/#/agents?rows=10");
+    await expect.poll(() => hashPath(page)).toBe("/team");
+
+    // Nothing in the top bar, the profile menu or search offers "Agents".
+    const bar = page.getByTestId("map-shell-bar");
     await expect(
-      page.getByTestId("cofounder-map-phone-job-sales-calls"),
+      bar.getByRole("button", { name: "Agents", exact: true }),
     ).toHaveCount(0);
+    await expect(bar.locator('a[href*="agents"]')).toHaveCount(0);
+    await page.getByTestId("map-shell-avatar").click();
+    await expect(
+      page.getByTestId("profile-popover").getByText("Agents", { exact: true }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("open-search").click();
+    await expect(page.getByTestId("search-results")).toBeVisible();
+    await expect(
+      page.getByTestId("search-results").locator('a[href*="agents"]'),
+    ).toHaveCount(0);
+  });
+
+  test("a link to one agent still lands on that agent's profile", async ({
+    page,
+  }) => {
+    await installMockBridge(page, peopleFixtureForAgents(), MAP_HOME_FLAG);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/#/agents?agent=${AYA_PUBKEY}`);
+    await expect.poll(() => hashPath(page)).toBe(`/team/detail/${AYA_PUBKEY}`);
+    await expect(page.getByTestId("agent-profile")).toBeVisible();
+    await expect(page.getByTestId("agent-profile")).toContainText("Aya");
+  });
+
+  test("an old profile-panel address opens the profile on the map home", async ({
+    page,
+  }) => {
+    await installMockBridge(page, peopleFixtureForAgents(), MAP_HOME_FLAG);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/#/agents?profile=${AYA_PUBKEY}`);
+    await expect.poll(() => hashPath(page)).toBe("/");
+    await expect(page.getByTestId("map-profile-host")).toBeVisible();
+    await expect(page.getByTestId("user-profile-panel")).toBeVisible();
+  });
+});
+
+test.describe("Profile panel in the map shell", () => {
+  test("opens on the map home, not on a cut screen, and closing brings the map back", async ({
+    page,
+  }) => {
+    await installMockBridge(page, peopleFixtureForAgents(), MAP_HOME_FLAG);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/#/?profile=${AYA_PUBKEY}`);
+    await expect(page.getByTestId("map-profile-host")).toBeVisible();
+    await expect(page.getByTestId("user-profile-panel")).toBeVisible();
+    // No cut screen sits behind it.
+    await expect(page.getByTestId("home-inbox")).toHaveCount(0);
+    await expect(page.getByTestId("agent-directory")).toHaveCount(0);
+    expect(hashPath(page)).toBe("/");
+
+    await page.getByRole("button", { name: /close/i }).first().click();
+    await expect(page.getByTestId("map-profile-host")).toHaveCount(0);
+    await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
+    expect(new URL(page.url()).hash).not.toContain("profile=");
   });
 });
 

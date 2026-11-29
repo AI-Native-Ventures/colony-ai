@@ -9,7 +9,7 @@ import {
   truncateMapCanvasTrail,
 } from "./mapCanvasTrail.ts";
 
-const root = { functionId: "sales", jobName: "Closing" };
+const root = { functionId: "sales", jobName: "Outreach" };
 const communityId = "fullmap-workspace-one";
 
 test("appends a deep route with the captured departing screen", () => {
@@ -57,7 +57,7 @@ test("swaps same-route tabs without growing the trail", () => {
 test("swaps a desk tab while retaining an earlier appended map screen for Back", () => {
   const trail = createMapCanvasTrail(
     root,
-    "/channels/outreach?mapJob=sales%3AClosing&whatsappDeskTab=pipeline",
+    "/channels/outreach?mapJob=sales%3AOutreach&whatsappDeskTab=pipeline",
     2,
     communityId,
   );
@@ -82,7 +82,7 @@ test("swaps a desk tab while retaining an earlier appended map screen for Back",
   assert.deepEqual(result.trail.entries, [
     {
       historyIndex: 2,
-      href: "/channels/outreach?mapJob=sales%3AClosing&whatsappDeskTab=pipeline",
+      href: "/channels/outreach?mapJob=sales%3AOutreach&whatsappDeskTab=pipeline",
       scroll: [],
       snapshot: null,
     },
@@ -95,7 +95,7 @@ test("swaps a desk tab while retaining an earlier appended map screen for Back",
   ]);
   assert.equal(
     truncateMapCanvasTrail(result.trail, 0).entries.at(-1)?.href,
-    "/channels/outreach?mapJob=sales%3AClosing&whatsappDeskTab=pipeline",
+    "/channels/outreach?mapJob=sales%3AOutreach&whatsappDeskTab=pipeline",
   );
 });
 

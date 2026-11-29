@@ -176,11 +176,6 @@ test.describe("Back to origin", () => {
         target: /#\/clients$/,
       },
       {
-        route: `/#/agents?agent=${"deadbeef".repeat(8)}`,
-        back: () => page.getByRole("button", { name: "Back to Agents" }),
-        target: /#\/agents$/,
-      },
-      {
         route: "/#/settings?section=business-profile",
         back: () => page.getByTestId("settings-history-back"),
         target: /#\/$/,

@@ -89,51 +89,11 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  const goAgents = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/agents",
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goAgentProfile = React.useCallback(
-    (agentPubkey: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/agents",
-          search: { agent: agentPubkey },
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
   const goProfile = React.useCallback(
     (pubkey: string, behavior?: NavigationBehavior) =>
       commitNavigation(
         {
           to: "/",
-          search: { profile: pubkey },
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  /**
-   * Open a person's profile panel when the map shell is on. The map home has no
-   * room for the panel, so it opens over the agents directory, which hosts the
-   * same panel for any person (`?profile=`).
-   */
-  const goMapProfilePanel = React.useCallback(
-    (pubkey: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/agents",
           search: { profile: pubkey },
         },
         behavior,
@@ -467,14 +427,11 @@ export function useAppNavigation() {
 
   return {
     closeSettings,
-    goAgents,
-    goAgentProfile,
     goAskDetail,
     goChannel,
     goClient,
     goClients,
     goHome,
-    goMapProfilePanel,
     goNeedsYou,
     goLead,
     goTeam,

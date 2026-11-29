@@ -58,7 +58,7 @@ type ComposerDockGeometry = {
   dockTop: number;
 };
 
-async function composerDockGeometry(
+async function _composerDockGeometry(
   overlay: import("@playwright/test").Locator,
 ): Promise<ComposerDockGeometry> {
   return overlay.evaluate((element) => {

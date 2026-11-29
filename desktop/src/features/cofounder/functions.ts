@@ -87,7 +87,7 @@ export const FUNCTION_DETAILS: Record<
  * that Needs you uses to file an item under a job; the map reads this list.
  */
 export const COMPANY_MAP_JOBS: Record<FunctionId, readonly string[]> = {
-  sales: ["Lead finding", "Outreach", "Follow-ups", "Quotes", "Closing"],
+  sales: ["Lead finding", "Outreach"],
   operations: [],
   customer_success: [],
   finance: [],

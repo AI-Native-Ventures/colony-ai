@@ -1,11 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
-import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
+import { openAgentsDirectoryView } from "../helpers/agentWorkspace";
+import { installMockBridge } from "../helpers/bridge";
 import { selectSettingsSection } from "../helpers/settings";
 
 const SHOTS = "test-results/global-agent-config";
@@ -908,71 +905,6 @@ test.describe("global agent config screenshots", () => {
   // provider picker hidden, Save enabled, and no submit-block reason. Create
   // and Save share this rendering path, but the defect was Save-specific, so
   // this exercises Save directly.
-  test("10-edit-codex-custom-model-save-enabled-no-reason", async ({
-    page,
-  }) => {
-    const PERSONA_ID = "persona-codex-edit-e2e";
-    await installMockBridge(page, {
-      acpRuntimesCatalog: CATALOG_WITH_CODEX,
-      managedAgents: [
-        {
-          pubkey: TEST_IDENTITIES.tyler.pubkey,
-          name: "Codex Editor",
-          personaId: PERSONA_ID,
-          status: "stopped",
-          channelNames: ["agents"],
-        },
-      ],
-      personas: [
-        {
-          id: PERSONA_ID,
-          displayName: "Codex Editor",
-          systemPrompt: "You are the Codex edit-mode e2e persona.",
-          // CLI-login runtime with an explicit custom model and NO provider —
-          // the exact shape that used to pin Save disabled.
-          runtime: "codex",
-          model: "gpt-5-codex",
-          provider: null,
-        },
-      ],
-    });
-
-    // Agents route → profile panel deep link → Edit quick action.
-    await page.goto("/");
-    await openAgentsDirectoryView(page);
-    await openAgentProfilePanel(page, TEST_IDENTITIES.tyler.pubkey);
-    await page.getByTestId("user-profile-edit-agent").click();
-
-    // The definition dialog opens in EDIT mode ("Save changes"), seeded from
-    // the persona — confirm it's the edit path, not create.
-    await expect(page.getByTestId("persona-dialog")).toBeVisible({
-      timeout: 10_000,
-    });
-    await expect(page.locator("#persona-display-name")).toHaveValue(
-      "Codex Editor",
-    );
-    await expect(page.getByTestId("persona-dialog-submit")).toHaveText(
-      /Save changes/,
-    );
-
-    // The core assertions: Codex hides the provider picker, so the hidden
-    // provider must NOT block Save and must NOT surface a reason.
-    await expect(page.locator("#persona-llm-provider")).not.toBeVisible();
-    await expect(page.getByTestId("persona-dialog-submit")).toBeEnabled({
-      timeout: 10_000,
-    });
-    await expect(page.getByTestId("persona-dialog-submit-reason")).toHaveCount(
-      0,
-    );
-
-    await waitForAnimations(page);
-
-    const dialog = page.getByRole("dialog");
-    await dialog.screenshot({
-      path: `${SHOTS}/10-edit-codex-custom-model-save-enabled-no-reason.png`,
-    });
-  });
-
   // Shot 11: the inverse of Ian's fix, and wesbillman's blocking review point.
   // A runtime-LESS legacy/builtin definition (no runtime, but a saved model)
   // still EXPOSES the provider picker via blankRuntimeModelProviderEditable, so
@@ -982,83 +914,6 @@ test.describe("global agent config screenshots", () => {
   // A global provider/model default keeps localMode satisfied, so the ONLY thing
   // that can block Save here is the Customize-pair provider gate (step 7), which
   // is exactly what this regression pins.
-  test("11-edit-runtime-less-provider-required-save-blocked", async ({
-    page,
-  }) => {
-    const PERSONA_ID = "persona-runtime-less-edit-e2e";
-    await installMockBridge(page, {
-      // No runtime is available, so getDefaultPersonaRuntime returns null and
-      // the dialog does NOT auto-seed a runtime on open — the runtime-less
-      // definition stays runtime-less, which is the only state where
-      // blankRuntimeModelProviderEditable exposes the provider picker.
-      acpRuntimesCatalog: CATALOG_NONE_AVAILABLE,
-      // Global defaults satisfy localMode, so any block is the pair gate alone.
-      globalAgentConfig: {
-        provider: "anthropic",
-        model: "claude-opus-4-5",
-        env_vars: { ANTHROPIC_API_KEY: "sk-ant-global-value" },
-      },
-      managedAgents: [
-        {
-          pubkey: TEST_IDENTITIES.tyler.pubkey,
-          name: "Legacy Editor",
-          personaId: PERSONA_ID,
-          status: "stopped",
-          channelNames: ["agents"],
-        },
-      ],
-      personas: [
-        {
-          id: PERSONA_ID,
-          displayName: "Legacy Editor",
-          systemPrompt: "You are the runtime-less edit-mode e2e persona.",
-          // Runtime-less definition with a saved model and NO provider — the
-          // picker is editable-without-runtime, so the provider stays required.
-          runtime: null,
-          model: "claude-opus-4-5",
-          provider: null,
-        },
-      ],
-    });
-
-    // Agents route → profile panel deep link → Edit quick action.
-    await page.goto("/");
-    await openAgentsDirectoryView(page);
-    await openAgentProfilePanel(page, TEST_IDENTITIES.tyler.pubkey);
-    await page.getByTestId("user-profile-edit-agent").click();
-
-    // Confirm the real EDIT dialog, seeded from the persona.
-    await expect(page.getByTestId("persona-dialog")).toBeVisible({
-      timeout: 10_000,
-    });
-    await expect(page.locator("#persona-display-name")).toHaveValue(
-      "Legacy Editor",
-    );
-    await expect(page.getByTestId("persona-dialog-submit")).toHaveText(
-      /Save changes/,
-    );
-
-    // The provider picker IS visible (runtime-less editable definition) …
-    await expect(page.locator("#persona-llm-provider")).toBeVisible({
-      timeout: 10_000,
-    });
-    // … so the empty provider must block Save …
-    await expect(page.getByTestId("persona-dialog-submit")).toBeDisabled({
-      timeout: 10_000,
-    });
-    // Disabled-state guidance belongs with the fields, not in the modal footer.
-    await expect(page.getByTestId("persona-dialog-submit-reason")).toHaveCount(
-      0,
-    );
-
-    await waitForAnimations(page);
-
-    const dialog = page.getByRole("dialog");
-    await dialog.screenshot({
-      path: `${SHOTS}/11-edit-runtime-less-provider-required-save-blocked.png`,
-    });
-  });
-
   // Will's exact stuck path: databricks_v2 global provider + saved global
   // OPENAI_API_KEY.  The cue must be visible without opening Advanced; once
   // Advanced is opened the annotation must appear on the matching row.

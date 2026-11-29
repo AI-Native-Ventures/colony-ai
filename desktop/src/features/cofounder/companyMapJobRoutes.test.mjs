@@ -4,6 +4,7 @@ import test from "node:test";
 import { COMPANY_MAP_JOBS, FUNCTION_ORDER } from "./functions.ts";
 import {
   companyMapJobKey,
+  companyMapJobNeedsCount,
   companyMapWhatsAppSearch,
   companyMapWindowJobForRoute,
   companyMapWindowSearch,
@@ -24,7 +25,8 @@ test("every job the map draws has an explicit destination", () => {
   }
 });
 
-test("the Sales jobs keep their real route targets", () => {
+test("Sales has two jobs and they keep their real route targets", () => {
+  assert.deepEqual(COMPANY_MAP_JOBS.sales, ["Lead finding", "Outreach"]);
   assert.deepEqual(getCompanyMapJobRoute("sales", "Lead finding"), {
     kind: "app",
     to: "/discovery",
@@ -33,33 +35,23 @@ test("the Sales jobs keep their real route targets", () => {
     kind: "whatsapp",
     tab: "needs-you",
   });
-  assert.deepEqual(getCompanyMapJobRoute("sales", "Follow-ups"), {
-    kind: "whatsapp",
-    tab: "chats",
-  });
-  assert.deepEqual(getCompanyMapJobRoute("sales", "Quotes"), {
-    kind: "app",
-    to: "/clients",
-  });
-  assert.deepEqual(getCompanyMapJobRoute("sales", "Closing"), {
-    kind: "whatsapp",
-    tab: "pipeline",
-  });
 });
 
-test("Calls is gone and no cut part has a job route", () => {
-  assert.equal(getCompanyMapJobRoute("sales", "Calls"), null);
-  assert.equal(companyMapWindowSearch("sales", "Calls"), undefined);
+test("removed jobs have no route, no search marker and are not window roots", () => {
   for (const [functionId, jobName] of [
+    ["sales", "Calls"],
+    ["sales", "Follow-ups"],
+    ["sales", "Quotes"],
+    ["sales", "Closing"],
     ["operations", "Delivery"],
     ["operations", "Revisions"],
     ["customer_success", "Client chats"],
-    ["customer_success", "Change requests"],
     ["finance", "Invoices"],
     ["finance", "Costs"],
     ["brand", "Website"],
   ]) {
     assert.equal(getCompanyMapJobRoute(functionId, jobName), null);
+    assert.equal(companyMapWindowSearch(functionId, jobName), undefined);
     assert.equal(
       isCompanyMapWindowJob({ functionId, jobName }),
       false,
@@ -68,55 +60,56 @@ test("Calls is gone and no cut part has a job route", () => {
   }
 });
 
-test("a marked deep link only resolves for a Sales job at its own address", () => {
+test("every tab of the Outreach desk is the one Outreach job", () => {
+  for (const whatsappDeskTab of [
+    "needs-you",
+    "chats",
+    "pipeline",
+    "discussion",
+  ]) {
+    assert.deepEqual(
+      companyMapWindowJobForRoute("/channels/outreach", { whatsappDeskTab }),
+      { functionId: "sales", jobName: "Outreach" },
+      whatsappDeskTab,
+    );
+  }
+  assert.deepEqual(companyMapWindowJobForRoute("/lists/a-list"), {
+    functionId: "sales",
+    jobName: "Outreach",
+  });
+  assert.deepEqual(companyMapWindowJobForRoute("/leads"), {
+    functionId: "sales",
+    jobName: "Outreach",
+  });
+  assert.deepEqual(companyMapWindowJobForRoute("/discovery"), {
+    functionId: "sales",
+    jobName: "Lead finding",
+  });
+});
+
+test("an old bookmark naming a removed job falls back to what the route is", () => {
+  // Closing and Follow-ups were jobs; their desk tabs are Outreach now.
   assert.deepEqual(
     companyMapWindowJobForRoute("/channels/outreach", {
       mapJob: "sales:Closing",
       whatsappDeskTab: "pipeline",
     }),
-    { functionId: "sales", jobName: "Closing" },
-  );
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/channels/outreach", {
-      mapJob: "sales:Outreach",
-      whatsappDeskTab: "needs-you",
-    }),
     { functionId: "sales", jobName: "Outreach" },
   );
-  assert.deepEqual(companyMapWindowJobForRoute("/lists/a-list"), {
-    functionId: "sales",
-    jobName: "Outreach",
-  });
   assert.deepEqual(
-    companyMapWindowJobForRoute("/channels/outreach", {
-      whatsappDeskTab: "discussion",
-    }),
-    { functionId: "sales", jobName: "Outreach" },
-  );
-  assert.deepEqual(companyMapWindowJobForRoute("/clients"), {
-    functionId: "sales",
-    jobName: "Quotes",
-  });
-  // A job on the wrong route, or a job that no longer exists, opens nothing.
-  assert.equal(
-    companyMapWindowJobForRoute("/clients", { mapJob: "sales:Closing" }),
-    null,
-  );
-  assert.equal(
-    companyMapWindowJobForRoute("/clients", {
-      mapJob: "operations:Client intake",
-    }),
-    null,
-  );
-  assert.equal(
     companyMapWindowJobForRoute("/channels/outreach", {
       mapJob: "customer_success:Client chats",
       whatsappDeskTab: "chats",
     }),
+    { functionId: "sales", jobName: "Outreach" },
+  );
+  // Customers is a plain page now, not a Sales job.
+  assert.equal(companyMapWindowJobForRoute("/clients"), null);
+  assert.equal(
+    companyMapWindowJobForRoute("/clients", { mapJob: "sales:Quotes" }),
     null,
   );
   assert.equal(companyMapWindowJobForRoute("/clients/record/123"), null);
-  // The pages these used to open are gone, so no route resolves to a job.
   for (const pathname of [
     "/money",
     "/money/invoices",
@@ -127,15 +120,21 @@ test("a marked deep link only resolves for a Sales job at its own address", () =
   }
 });
 
+test("a marked job on a route that is not its own opens nothing", () => {
+  assert.equal(
+    companyMapWindowJobForRoute("/discovery", { mapJob: "sales:Outreach" }),
+    null,
+  );
+});
+
 test("persisted trails from older builds are rejected, not revived", () => {
   assert.equal(
-    isCompanyMapWindowJob({ functionId: "sales", jobName: "Quotes" }),
+    isCompanyMapWindowJob({ functionId: "sales", jobName: "Outreach" }),
     true,
   );
-  // Roots a previous build could have saved: a no-screen card, a part-page job
-  // and an Operations workflow node. None of them is a map root any more.
   for (const stale of [
     { functionId: "sales", jobName: "Calls", noScreen: true },
+    { functionId: "sales", jobName: "Closing" },
     { functionId: "finance", jobName: "Deposits" },
     {
       functionId: "operations",
@@ -151,9 +150,23 @@ test("persisted trails from older builds are rejected, not revived", () => {
 });
 
 test("a window search is only marked for a job the map still has", () => {
-  assert.deepEqual(companyMapWindowSearch("sales", "Quotes"), {
-    mapJob: companyMapJobKey("sales", "Quotes"),
+  assert.deepEqual(companyMapWindowSearch("sales", "Outreach"), {
+    mapJob: companyMapJobKey("sales", "Outreach"),
   });
+});
+
+test("items filed under removed Sales jobs count under Outreach", () => {
+  const byJob = {
+    "sales:Outreach": 1,
+    "sales:Follow-ups": 2,
+    "sales:Calls": 1,
+    "sales:Closing": 4,
+    "sales:Lead finding": 5,
+    "finance:Deposits": 7,
+  };
+  assert.equal(companyMapJobNeedsCount(byJob, "sales", "Outreach"), 8);
+  assert.equal(companyMapJobNeedsCount(byJob, "sales", "Lead finding"), 5);
+  assert.equal(companyMapJobNeedsCount({}, "sales", "Outreach"), 0);
 });
 
 test("WhatsApp map searches preserve a job trail through setup", () => {

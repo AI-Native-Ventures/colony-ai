@@ -30,7 +30,7 @@ const MAP_SHELL_JOB_ROUTES: Array<{
     part: "Sales",
     job: "Outreach",
   },
-  { match: (path) => path === "/pipeline", part: "Sales", job: "Closing" },
+  { match: (path) => path === "/pipeline", part: "Sales", job: "Outreach" },
   {
     match: (path) => path.startsWith("/whatsapp/batches/"),
     part: "Sales",
@@ -39,7 +39,6 @@ const MAP_SHELL_JOB_ROUTES: Array<{
 ];
 
 const MAP_SHELL_SCREEN_NAMES: Record<string, string> = {
-  "/agents": "Agents",
   "/asks/new": "New ask",
   "/hire/configure": "Configure employee",
   "/hire/review": "Review hire",
@@ -95,7 +94,7 @@ const MAP_SHELL_ROUTE_JOBS: Array<{
     part: "Sales",
     job: "Outreach",
   },
-  { match: (path) => path === "/pipeline", part: "Sales", job: "Closing" },
+  { match: (path) => path === "/pipeline", part: "Sales", job: "Outreach" },
   {
     match: (path) => path.startsWith("/whatsapp/batches/"),
     part: "Sales",
@@ -155,8 +154,6 @@ export function breadcrumbForPath(pathname: string): Crumb[] | null {
     case "company":
       if (second === "map") return trail("Company", "Company map");
       return trail("Company");
-    case "agents":
-      return trail("Company", "Agents");
     case "team":
       return segments.length > 1
         ? trail("Company", "Team", "Member")

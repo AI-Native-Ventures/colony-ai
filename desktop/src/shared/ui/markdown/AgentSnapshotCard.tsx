@@ -31,12 +31,11 @@ export type AgentSnapshotCardProps = {
    */
   thumb?: string;
   /**
-   * Called after bytes are successfully fetched and decoded. The card
-   * navigates to /agents and triggers the existing importer flow via this
-   * callback. The caller (markdown renderer) must supply the app-level
-   * navigation + pending-import wiring.
+   * Called after bytes are successfully fetched and decoded. The importer
+   * lived on the agents directory, which is gone: with no handler the card
+   * offers Download only and never shows an Add button that opens nothing.
    */
-  onImport: (fileBytes: number[], fileName: string) => void;
+  onImport?: (fileBytes: number[], fileName: string) => void;
 };
 
 type ImportState =
@@ -85,7 +84,7 @@ export function AgentSnapshotCard({
         expectedSize: size ?? 0,
       });
       setImportState({ phase: "idle" });
-      onImport(fileBytes, filename);
+      onImport?.(fileBytes, filename);
     } catch (err) {
       setImportState({
         phase: "error",
@@ -192,22 +191,28 @@ export function AgentSnapshotCard({
         >
           <Download />
         </AttachmentAction>
-        <AttachmentAction
-          className="text-primary-foreground shadow-none hover:bg-primary/90 hover:text-primary-foreground hover:shadow-none"
-          data-testid="agent-snapshot-card-import"
-          disabled={isFetching}
-          onClick={handleImport}
-          size="sm"
-          type="button"
-          variant="default"
-        >
-          {isFetching ? <Loader2 className="animate-spin" /> : <SnapshotIcon />}
-          {isFetching
-            ? "Loading…"
-            : snapshotKind === "team"
-              ? "Add team"
-              : "Add agent"}
-        </AttachmentAction>
+        {onImport ? (
+          <AttachmentAction
+            className="text-primary-foreground shadow-none hover:bg-primary/90 hover:text-primary-foreground hover:shadow-none"
+            data-testid="agent-snapshot-card-import"
+            disabled={isFetching}
+            onClick={handleImport}
+            size="sm"
+            type="button"
+            variant="default"
+          >
+            {isFetching ? (
+              <Loader2 className="animate-spin" />
+            ) : (
+              <SnapshotIcon />
+            )}
+            {isFetching
+              ? "Loading…"
+              : snapshotKind === "team"
+                ? "Add team"
+                : "Add agent"}
+          </AttachmentAction>
+        ) : null}
       </AttachmentActions>
     </Attachment>
   );

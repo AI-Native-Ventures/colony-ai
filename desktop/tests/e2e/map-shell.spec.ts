@@ -340,7 +340,7 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   const routeTrails = [
     ["/discovery", "Sales/Lead finding"],
     ["/leads", "Sales/Outreach"],
-    ["/pipeline", "Sales/Closing"],
+    ["/pipeline", "Sales/Outreach"],
     ["/today/needs-you", "Needs you"],
     ["/settings", "Settings"],
   ] as const;

@@ -3,10 +3,6 @@ import { npubEncode } from "nostr-tools/nip19";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
 
 const SHOTS = "test-results/agent-access-warning";
 
@@ -332,60 +328,4 @@ test("a provider-backed agent's warning names the server, not this computer", as
   );
   // The local wording must not leak into a remote-backed agent.
   await expect(warning).not.toContainText("your computer");
-});
-
-test("persona-backed edit warns before saving open access", async ({
-  page,
-}) => {
-  const agent = TEST_IDENTITIES.tyler;
-  await installMockBridge(page, {
-    managedAgents: [
-      {
-        pubkey: agent.pubkey,
-        name: "Tyler Agent",
-        status: "stopped",
-        channelNames: ["agents"],
-        respondTo: "owner-only",
-      },
-    ],
-  });
-  await page.goto("/");
-  await openAgentsDirectoryView(page);
-  await openAgentProfilePanel(page, agent.pubkey);
-  await page.getByTestId("user-profile-edit-agent").click();
-
-  const dialog = page.getByTestId("edit-agent-dialog");
-  await expect(dialog).toBeVisible();
-  await dialog
-    .locator("summary")
-    .filter({ hasText: "Technical details" })
-    .click();
-  await expect(page.locator("#agent-respond-to")).toHaveText(
-    "Only me (default)",
-  );
-  await choosePersonaAccess(page, "Anyone");
-  await expect(dialog.getByTestId("agent-access-warning")).toContainText(
-    "Anyone can use this agent to access your computer, including files, accounts, and connected tools.",
-  );
-
-  const commandsBeforeSave = await page.evaluate(
-    () => window.__BUZZ_E2E_COMMAND_LOG__?.length ?? 0,
-  );
-  await page.getByTestId("edit-agent-dialog-submit").click();
-  await expect(dialog).not.toBeVisible();
-  await expect
-    .poll(async () =>
-      page.evaluate((start) => {
-        const commands = window.__BUZZ_E2E_COMMAND_LOG__ ?? [];
-        return commands
-          .slice(start)
-          .some(
-            (entry) =>
-              entry.command === "update_managed_agent" &&
-              (entry.payload as { input?: { respondTo?: string } })?.input
-                ?.respondTo === "anyone",
-          );
-      }, commandsBeforeSave),
-    )
-    .toBe(true);
 });

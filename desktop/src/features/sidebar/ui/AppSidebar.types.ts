@@ -71,7 +71,6 @@ export type AppSidebarProps = {
   onBrowseChannels?: (onCreated?: (channelId: string) => void) => void;
   onOpenDm: (input: { pubkeys: string[] }) => Promise<void>;
   onCreateAgent: () => void;
-  onSelectAgents: () => void;
   onSelectTeam: () => void;
   onSelectClients?: () => void;
   onSelectHome: () => void;

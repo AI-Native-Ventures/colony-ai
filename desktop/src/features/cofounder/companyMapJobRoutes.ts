@@ -9,7 +9,7 @@ import { COMPANY_MAP_JOBS, FUNCTION_ORDER } from "./functions";
 export type CompanyMapJobRoute =
   | {
       kind: "app";
-      to: "/discovery" | "/leads" | "/clients";
+      to: "/discovery" | "/leads";
     }
   | { kind: "whatsapp"; tab: CompanyMapWhatsAppTab };
 
@@ -27,17 +27,11 @@ export type CompanyMapWindowJob = CompanyMapStaticWindowJob;
 const ROUTES: Record<string, CompanyMapJobRoute> = {
   "sales:Lead finding": { kind: "app", to: "/discovery" },
   "sales:Outreach": { kind: "whatsapp", tab: "needs-you" },
-  "sales:Follow-ups": { kind: "whatsapp", tab: "chats" },
-  "sales:Quotes": { kind: "app", to: "/clients" },
-  "sales:Closing": { kind: "whatsapp", tab: "pipeline" },
 };
 
 const MAP_WINDOW_JOBS: readonly CompanyMapStaticWindowJob[] = [
   { functionId: "sales", jobName: "Lead finding" },
   { functionId: "sales", jobName: "Outreach" },
-  { functionId: "sales", jobName: "Follow-ups" },
-  { functionId: "sales", jobName: "Quotes" },
-  { functionId: "sales", jobName: "Closing" },
 ];
 
 /** Resolve a Sales job to its screen or the Outreach desk, or null if unknown. */
@@ -150,24 +144,16 @@ function defaultWindowJobForRoute(
   ) {
     return { functionId: "sales", jobName: "Outreach" };
   }
-  if (pathname === "/clients") {
-    return { functionId: "sales", jobName: "Quotes" };
-  }
-  if (pathname.startsWith("/channels/") && search.whatsappDeskTab === "chats") {
-    return { functionId: "sales", jobName: "Follow-ups" };
-  }
+  // Every tab of the Outreach desk is the Outreach job: Needs you, Pipeline,
+  // Chats and Discussion. Follow-ups, Quotes and Closing are not map jobs.
   if (
     pathname.startsWith("/channels/") &&
     (search.whatsappDeskTab === "needs-you" ||
+      search.whatsappDeskTab === "chats" ||
+      search.whatsappDeskTab === "pipeline" ||
       search.whatsappDeskTab === "discussion")
   ) {
     return { functionId: "sales", jobName: "Outreach" };
-  }
-  if (
-    pathname.startsWith("/channels/") &&
-    search.whatsappDeskTab === "pipeline"
-  ) {
-    return { functionId: "sales", jobName: "Closing" };
   }
   return null;
 }
@@ -179,9 +165,12 @@ export function companyMapWindowJobForRoute(
 ): CompanyMapWindowJob | null {
   if (typeof search.mapJob === "string") {
     const markedJob = windowJobFromKey(search.mapJob);
-    return markedJob && windowJobMatchesRoute(markedJob, pathname, search)
-      ? markedJob
-      : null;
+    if (markedJob) {
+      return windowJobMatchesRoute(markedJob, pathname, search)
+        ? markedJob
+        : null;
+    }
+    // A job that is no longer on the map (an old bookmark): the route decides.
   }
   return defaultWindowJobForRoute(pathname, search);
 }
@@ -192,5 +181,26 @@ export function hasRouteForEveryCompanyMapJob(): boolean {
     COMPANY_MAP_JOBS[functionId].every((jobName) =>
       Object.hasOwn(ROUTES, companyMapJobKey(functionId, jobName)),
     ),
+  );
+}
+
+/**
+ * What the job's circle counts. Follow-ups, Calls, Quotes and Closing are
+ * filed by Needs you but are not map jobs, so their waiting items count under
+ * Outreach, the one job whose desk shows them.
+ */
+export function companyMapJobNeedsCount(
+  byJob: Record<string, number>,
+  functionId: FunctionId,
+  jobName: string,
+): number {
+  const own = byJob[companyMapJobKey(functionId, jobName)] ?? 0;
+  if (functionId !== "sales" || jobName !== "Outreach") return own;
+  return (
+    own +
+    ["Follow-ups", "Calls", "Quotes", "Closing"].reduce(
+      (total, name) => total + (byJob[companyMapJobKey("sales", name)] ?? 0),
+      0,
+    )
   );
 }

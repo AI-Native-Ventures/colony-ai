@@ -19,7 +19,7 @@ test("map shell maps screens to the company part and job from funcs.js", () => {
   });
   assert.deepEqual(mapShellTrailForPath("/pipeline"), {
     part: "Sales",
-    job: "Closing",
+    job: "Outreach",
   });
   assert.deepEqual(mapShellTrailForPath("/campaign"), {
     part: "Sales",

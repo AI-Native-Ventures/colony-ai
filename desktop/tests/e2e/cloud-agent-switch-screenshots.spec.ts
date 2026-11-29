@@ -120,7 +120,7 @@ for (const size of WIDTHS) {
 
     test("profile section", async ({ page }) => {
       await open(page, { home: "cloud", status: "asleep" });
-      await page.goto(`/#/agents?agent=${SCOUT}`);
+      await page.goto(`/#/team/detail/${SCOUT}`);
       await page.getByTestId("agent-edit-configuration").click();
       const section = page
         .getByTestId("edit-agent-dialog")
@@ -132,7 +132,7 @@ for (const size of WIDTHS) {
 
     test("profile page, agent on this Mac", async ({ page }) => {
       await open(page, {}, { agentStatus: "stopped" });
-      await page.goto(`/#/agents?agent=${SCOUT}`);
+      await page.goto(`/#/team/detail/${SCOUT}`);
       await expect(page.getByTestId("agent-profile-home")).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Start agent" }),
@@ -146,7 +146,7 @@ for (const size of WIDTHS) {
         { home: "cloud", status: "asleep" },
         { agentStatus: "stopped" },
       );
-      await page.goto(`/#/agents?agent=${SCOUT}`);
+      await page.goto(`/#/team/detail/${SCOUT}`);
       await expect(page.getByTestId("agent-cloud-status")).toHaveText("Asleep");
       await expect(
         page.getByRole("button", { name: "Start agent" }),

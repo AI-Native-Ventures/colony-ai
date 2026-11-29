@@ -19,7 +19,7 @@ import { SidebarMenuBadge } from "@/shared/ui/sidebar";
 export type SidebarDestinationContext = {
   handlers: Pick<
     AppSidebarProps,
-    "onSelectAgents" | "onSelectClients" | "onSelectSettings" | "onSelectTeam"
+    "onSelectClients" | "onSelectSettings" | "onSelectTeam"
   >;
   pathname: string;
   selectedChannelId: string | null;
@@ -123,10 +123,7 @@ function isDiscoveryPath(pathname: string): boolean {
   );
 }
 
-const COMPANY_VIEWS: readonly AppSidebarProps["selectedView"][] = [
-  "agents",
-  "team",
-];
+const COMPANY_VIEWS: readonly AppSidebarProps["selectedView"][] = ["team"];
 
 function isCompanyMapPath(pathname: string): boolean {
   return pathname === "/company/map";
@@ -163,13 +160,6 @@ const company: SidebarDestination = {
       isActive: ({ selectedView }) => selectedView === "team",
       onSelect: ({ handlers }) => handlers.onSelectTeam(),
       Badge: TeamCountBadge,
-    },
-    {
-      id: "agents",
-      testId: "sidebar-company-agents",
-      label: "Agents",
-      isActive: ({ selectedView }) => selectedView === "agents",
-      onSelect: ({ handlers }) => handlers.onSelectAgents(),
     },
     {
       id: "company-map",

@@ -172,13 +172,8 @@ const routeScreens = [
     selector: '[data-testid="settings-app-preferences"]',
   },
   {
-    screen: "Agents directory",
-    route: "/#/agents?rows=10",
-    selector: '[data-testid="agent-directory"]',
-  },
-  {
     screen: "Agent profile",
-    route: `/#/agents?agent=${REFERENCE_AGENTS.aya.pubkey}`,
+    route: `/#/team/detail/${REFERENCE_AGENTS.aya.pubkey}`,
     selector: '[data-testid="agent-profile"]',
   },
 ] as const;
@@ -1712,11 +1707,6 @@ test("all screens, widths and important states", async ({ page, browser }) => {
           name: "Discovery",
           route: "/#/discovery",
           selector: '[data-testid="w10-discovery-page"]',
-        },
-        {
-          name: "Agents",
-          route: "/#/agents",
-          selector: '[data-testid="agent-directory"]',
         },
         {
           name: "Sales channel",

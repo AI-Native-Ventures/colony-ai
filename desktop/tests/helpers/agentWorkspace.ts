@@ -1,38 +1,40 @@
 import { expect, type Page } from "@playwright/test";
 
-/** Opens the existing agent directory route without relying on shell placement. */
-export async function openAgentsDirectoryView(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    window.location.hash = "/agents";
-  });
-  await expect(page).toHaveURL(/#\/agents(?:\?|$)/, { timeout: 10_000 });
-  await expect(page.getByTestId("agents-page-content")).toBeVisible({
-    timeout: 10_000,
-  });
+/** The agents directory is cut. Tests that needed it must not call this. */
+export async function openAgentsDirectoryView(_page: Page): Promise<void> {
+  throw new Error("The agents directory is gone; there is no page to open.");
 }
 
-/** Opens an agent's profile side panel on the agents route by deep link. */
+/**
+ * Opens a person's or agent's profile side panel by deep link. The panel is
+ * hosted by the home route (`/?profile=`): the home feed in the classic layout
+ * and the profile host in the map shell.
+ */
 export async function openAgentProfilePanel(
   page: Page,
   pubkey: string,
 ): Promise<void> {
   await page.evaluate((target) => {
-    window.location.hash = `/agents?profile=${target}`;
+    window.location.hash = `/?profile=${target}`;
   }, pubkey);
-  await expect(page.getByTestId("user-profile-panel")).toBeVisible({
-    timeout: 10_000,
-  });
+  await expect(profilePanel(page)).toBeVisible({ timeout: 10_000 });
 }
 
-/** Opens an agent definition's profile side panel on the agents route by deep link. */
+/** The open profile panel, wherever the layout hosts it. */
+export function profilePanel(page: Page) {
+  return page
+    .locator(
+      '[data-testid="user-profile-panel"], [data-testid="home-user-profile-panel"]',
+    )
+    .first();
+}
+
+/** Agent definitions were managed from the agents directory, which is cut. */
 export async function openPersonaProfilePanel(
-  page: Page,
-  personaId: string,
+  _page: Page,
+  _personaId: string,
 ): Promise<void> {
-  await page.evaluate((target) => {
-    window.location.hash = `/agents?profilePersona=${target}`;
-  }, personaId);
-  await expect(page.getByTestId("user-profile-panel")).toBeVisible({
-    timeout: 10_000,
-  });
+  throw new Error(
+    "The agents directory is gone; agent definitions have no panel.",
+  );
 }

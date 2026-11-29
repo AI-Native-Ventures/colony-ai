@@ -122,7 +122,6 @@ export function AppSidebar({
   onBrowseChannels,
   onOpenDm,
   onCreateAgent,
-  onSelectAgents,
   onSelectTeam,
   onSelectClients,
   onSelectHome,
@@ -163,7 +162,6 @@ export function AppSidebar({
   const destinationContext = React.useMemo<SidebarDestinationContext>(
     () => ({
       handlers: {
-        onSelectAgents,
         onSelectClients,
         onSelectSettings,
         onSelectTeam,
@@ -173,7 +171,6 @@ export function AppSidebar({
       selectedView,
     }),
     [
-      onSelectAgents,
       onSelectClients,
       onSelectSettings,
       onSelectTeam,

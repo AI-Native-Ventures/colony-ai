@@ -50,9 +50,6 @@ const MAP_WORKSPACES: WorkspaceSeed[] = [
 const WINDOW_JOBS: readonly WindowJob[] = [
   { functionId: "sales", jobName: "Lead finding" },
   { functionId: "sales", jobName: "Outreach" },
-  { functionId: "sales", jobName: "Follow-ups" },
-  { functionId: "sales", jobName: "Quotes" },
-  { functionId: "sales", jobName: "Closing" },
 ];
 
 const OPEN_ZOOM_CANVAS_GAPS = { bottom: 34, left: 16 } as const;
@@ -998,7 +995,7 @@ test.describe("full map canvas slice 1", () => {
     });
     expect(openContract.ring.shadow).toContain("3px");
     expect(openContract.ring.shadow).toContain("7px");
-    expect(openContract.jobLinks).toHaveLength(5);
+    expect(openContract.jobLinks).toHaveLength(2);
     for (const jobLink of openContract.jobLinks) {
       expect(jobLink).toEqual({ opacity: "0", visibility: "hidden" });
     }
@@ -1090,7 +1087,7 @@ test.describe("full map canvas slice 1", () => {
     }
 
     await page.goto(
-      "/#/channels/e2e-company-map-whatsapp?mapJob=sales%3AClosing&whatsappDeskTab=pipeline",
+      "/#/channels/e2e-company-map-whatsapp?mapJob=sales%3AOutreach&whatsappDeskTab=pipeline",
     );
     await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
     await expect(
@@ -1142,7 +1139,7 @@ test.describe("full map canvas slice 1", () => {
   }) => {
     await installFullMap(page);
     await page.setViewportSize({ width: 2000, height: 1228 });
-    await page.goto(`/#${mapTarget(WINDOW_JOBS[3])}`);
+    await page.goto(`/#${mapTarget(WINDOW_JOBS[1])}`);
     await expect(page.getByTestId("fullmap-window")).toBeVisible();
     await waitForAnimations(page);
     const geometry = await page.evaluate(windowGeometry);
@@ -1220,7 +1217,7 @@ test.describe("full map canvas slice 1", () => {
   }) => {
     await installFullMap(page, "light", { mapHome: false });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto("/#/clients?mapJob=sales%3AQuotes");
+    await page.goto("/#/leads?mapJob=sales%3AOutreach");
     await expect(page.getByTestId("app-sidebar")).toBeVisible();
     await expect(page.getByTestId("fullmap-canvas-route-surface")).toHaveCount(
       0,

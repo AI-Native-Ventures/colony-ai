@@ -18,6 +18,7 @@ import {
 import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
 import {
   companyMapJobKey,
+  companyMapJobNeedsCount,
   companyMapWindowSearch,
   getCompanyMapJobRoute,
 } from "@/features/cofounder/companyMapJobRoutes";
@@ -71,7 +72,9 @@ function countForJob(
   functionId: FunctionId,
   jobName: string,
 ) {
-  return summary?.byJob[companyMapJobKey(functionId, jobName)] ?? 0;
+  return summary
+    ? companyMapJobNeedsCount(summary.byJob, functionId, jobName)
+    : 0;
 }
 
 function countLabel(count: number) {
