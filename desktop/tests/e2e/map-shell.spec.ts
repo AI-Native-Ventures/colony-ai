@@ -410,8 +410,11 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await expect(
     chatsPopover.getByRole("heading", { name: "Your team" }),
   ).toBeVisible();
-  await expect(chatsPopover.getByRole("heading")).toHaveCount(2);
-  // The team comes first, then a rule, then the customers.
+  await expect(
+    chatsPopover.getByRole("heading", { name: "Other chats" }),
+  ).toBeVisible();
+  await expect(chatsPopover.getByRole("heading")).toHaveCount(3);
+  // The team comes first, then a rule, then the customers, then every other chat.
   await expect(chatsPopover.getByRole("heading").first()).toHaveText(
     "Your team",
   );
@@ -428,6 +431,8 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
     "map-shell-team-heading",
     "rule",
     "map-shell-customers-heading",
+    "rule",
+    "map-shell-other-chats-heading",
   ]);
   await expect(
     chatsPopover.getByTestId("map-shell-wa-27821234567"),
@@ -525,6 +530,94 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
   await page.getByTestId("map-shell-company").click();
   await expect(page.getByTestId("workspace-switcher-menu")).toBeVisible();
+});
+
+test("a chat with someone who is not on the team sits under Other chats and can be removed", async ({
+  page,
+}) => {
+  await prepareMapShell(page, {
+    theme: "light",
+    width: 1440,
+    height: 900,
+    featureEnabled: true,
+  });
+  await seedUnreadChat(page);
+  await expect(page.getByTestId("map-shell-bar")).toBeVisible();
+  await page.getByTestId("map-shell-chats-button").click();
+  const popover = page.getByTestId("map-shell-chats-popover");
+  await expect(popover).toBeVisible();
+  const team = popover.locator(
+    'section[aria-labelledby="map-shell-team-heading"]',
+  );
+  const others = popover.locator(
+    'section[aria-labelledby="map-shell-other-chats-heading"]',
+  );
+  await expect(
+    others.getByRole("heading", { name: "Other chats" }),
+  ).toBeVisible();
+  // The team is the team: none of its rows can be removed, and no left-over chat is in it.
+  await expect(team.locator("[data-map-shell-chat-remove]")).toHaveCount(0);
+  await expect(team.getByText("(earlier chat)")).toHaveCount(0);
+  const teamRows = await team.locator(".map-shell-chat-row").count();
+  expect(teamRows).toBeGreaterThan(0);
+
+  const items = others.locator(".map-shell-chat-item");
+  const startCount = await items.count();
+  expect(startCount).toBeGreaterThanOrEqual(2);
+  const first = items.first();
+  const firstRow = first.locator(".map-shell-chat-row");
+  const firstTestId = await firstRow.getAttribute("data-testid");
+  const firstLabel = (
+    await first.locator(".map-shell-row-label").textContent()
+  )?.trim();
+  expect(firstTestId).toMatch(/^map-shell-dm-/u);
+  const firstRemove = first.locator("[data-map-shell-chat-remove]");
+  await expect(firstRemove).toHaveAccessibleName(
+    `Remove chat with ${firstLabel}`,
+  );
+  // The control waits out of sight until the row is pointed at.
+  await expect(firstRemove).toHaveCSS("opacity", "0");
+  await first.hover();
+  await expect(firstRemove).toHaveCSS("opacity", "1");
+  await capture(page, "light-1440-chats-other");
+
+  // A removal the relay refuses says so and leaves the chat where it was.
+  await page.evaluate(() => {
+    window.__BUZZ_E2E_FAIL_HIDE_DM_ONCE__ = true;
+  });
+  await firstRemove.click();
+  await expect(others.getByRole("alert")).toHaveText(
+    `The chat with ${firstLabel} could not be removed. Try again.`,
+  );
+  await expect(items).toHaveCount(startCount);
+  await expect(popover.getByTestId(firstTestId as string)).toBeVisible();
+
+  // By pointer: the chat goes, the menu stays open, the team is untouched.
+  await firstRemove.click();
+  await expect(popover.getByTestId(firstTestId as string)).toHaveCount(0);
+  await expect(popover).toBeVisible();
+  await expect(others.getByRole("alert")).toHaveCount(0);
+  await expect(team.locator(".map-shell-chat-row")).toHaveCount(teamRows);
+
+  // By keyboard: Tab from the row reaches the control, Enter removes, and the keyboard is
+  // handed to what is left instead of falling out of the menu.
+  const remaining = await items.count();
+  expect(remaining).toBe(startCount - 1);
+  const next = items.first();
+  const nextTestId = await next
+    .locator(".map-shell-chat-row")
+    .getAttribute("data-testid");
+  await next.locator(".map-shell-chat-row").focus();
+  await page.keyboard.press("Tab");
+  await expect(next.locator("[data-map-shell-chat-remove]")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(popover.getByTestId(nextTestId as string)).toHaveCount(0);
+  await expect(popover).toBeVisible();
+  await expect
+    .poll(() =>
+      popover.evaluate((element) => element.contains(document.activeElement)),
+    )
+    .toBe(true);
 });
 
 test("dark desktop bar keeps its measured layout", async ({ page }) => {
@@ -627,7 +720,9 @@ test("phone bar and sheet stay in bounds and keep every action reachable", async
   await expect(sheet.getByRole("button", { name: "Search" })).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Channels" })).toHaveCount(1);
   await expect(sheet.getByRole("heading", { name: "Channels" })).toBeVisible();
-  await expect(sheet.getByRole("heading", { name: "Chats" })).toBeVisible();
+  await expect(
+    sheet.getByRole("heading", { name: "Chats", exact: true }),
+  ).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Customers" })).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Your team" })).toBeVisible();
   await expect(

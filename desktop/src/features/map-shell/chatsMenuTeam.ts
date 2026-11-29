@@ -57,6 +57,26 @@ export type ChatsTeamRow = Readonly<
 
 const lower = (value: string) => value.toLowerCase();
 
+/**
+ * The rows of the menu in two groups: the team, and every other chat the person still has.
+ *
+ * A chat with someone who is no longer on the team (a removed person, a stopped employee, an
+ * older copy of one) is not the team. It used to be listed under "Your team" and made the
+ * team look as if nobody had been removed. Such a chat is a chat the person can remove.
+ */
+export function splitChatsTeamRows(rows: readonly ChatsTeamRow[]): {
+  team: ChatsTeamRow[];
+  others: Extract<ChatsTeamRow, { kind: "chat" }>[];
+} {
+  const team: ChatsTeamRow[] = [];
+  const others: Extract<ChatsTeamRow, { kind: "chat" }>[] = [];
+  for (const row of rows) {
+    if (row.kind === "chat" && row.member === null) others.push(row);
+    else team.push(row);
+  }
+  return { team, others };
+}
+
 function memberName(
   member: TeamRosterMember,
   names: Readonly<Record<string, string | null | undefined>>,
