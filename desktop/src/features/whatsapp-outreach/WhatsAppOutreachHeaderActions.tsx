@@ -20,7 +20,9 @@ export function WhatsAppOutreachHeaderActions({
 }) {
   const actions = (
     <>
-      <WhatsAppNumbersPill onOpenSettings={onOpenSettings} status={status} />
+      {mapDesk ? null : (
+        <WhatsAppNumbersPill onOpenSettings={onOpenSettings} status={status} />
+      )}
       {canManage && status.accountRetryCount > 0 && !status.sendHealth ? (
         <WhatsAppResumeAndRetryAction count={status.accountRetryCount} />
       ) : null}

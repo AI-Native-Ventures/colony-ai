@@ -7,6 +7,10 @@ import realTemplateSeed from "../fixtures/whatsapp/wa-templates.json" with {
 
 import { installMockBridge } from "./bridge";
 import {
+  installWhatsAppNumbersMock,
+  type WhatsAppNumbersMockOptions,
+} from "./whatsappNumbersMock";
+import {
   REFERENCE_AGENTS,
   REFERENCE_CHANNEL_IDS,
   REFERENCE_PROSPECT_IDS,
@@ -119,6 +123,11 @@ type WhatsAppMockActor = {
   qualityStop?: number;
   /** Make the relay refuse a manual owner pause command. */
   rejectSendingPause?: boolean;
+  /**
+   * Several WhatsApp numbers (see whatsappNumbersMock.ts). Left out, the company keeps the one
+   * number every older fixture has, exactly as a relay from before several numbers answers.
+   */
+  numbers?: WhatsAppNumbersMockOptions;
   /** Safe normalized plan usage for AI plan reserve UI tests. */
   aiPlanUsage?: AiPlanUsage[];
   /** Initial local preference for AI plan reserve UI tests. */
@@ -1059,15 +1068,6 @@ export async function installWhatsAppMockBridge(
   theme: WhatsAppProofTheme = "light",
   actor: WhatsAppMockActor = {},
 ) {
-  const canManageContacts = canManageWhatsAppContact({
-    role: actor.relayRole ?? "owner",
-    isOutreachMember: actor.outreachChannelMember !== false,
-    isManagedAgent: actor.profileIsAgent ?? false,
-    ownerPubkey: actor.profileOwnerPubkey ?? null,
-  });
-  const canManageSafety =
-    (actor.relayRole ?? "owner") === "owner" ||
-    (actor.relayRole ?? "owner") === "admin";
   await page.emulateMedia({ colorScheme: theme });
   await installMockBridge(page, {
     referenceWorkspace: true,
@@ -1132,6 +1132,27 @@ export async function installWhatsAppMockBridge(
     theme,
     actor.businessName ?? actor.workspaceName,
   );
+  await installWhatsAppRelayMock(page, actor);
+}
+
+/**
+ * Only the WhatsApp relay mock (`window.__BUZZ_E2E_WHATSAPP__`), without the mock bridge around it.
+ * A spec that builds its own shell, such as the map view, installs the bridge itself and then calls
+ * this to answer the WhatsApp queries.
+ */
+export async function installWhatsAppRelayMock(
+  page: Page,
+  actor: WhatsAppMockActor = {},
+) {
+  const canManageContacts = canManageWhatsAppContact({
+    role: actor.relayRole ?? "owner",
+    isOutreachMember: actor.outreachChannelMember !== false,
+    isManagedAgent: actor.profileIsAgent ?? false,
+    ownerPubkey: actor.profileOwnerPubkey ?? null,
+  });
+  const canManageSafety =
+    (actor.relayRole ?? "owner") === "owner" ||
+    (actor.relayRole ?? "owner") === "admin";
   await page.addInitScript(
     (seed) => {
       const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -2432,6 +2453,8 @@ export async function installWhatsAppMockBridge(
       rejectSendingPause: actor.rejectSendingPause === true,
     },
   );
+  // Registered after the relay mock above, so it can wrap what that mock answers.
+  if (actor.numbers) await installWhatsAppNumbersMock(page, actor.numbers);
 }
 
 export async function gotoWhatsAppScreen(

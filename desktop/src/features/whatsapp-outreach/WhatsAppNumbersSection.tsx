@@ -244,7 +244,7 @@ export function WhatsAppNumbersSection({
               canManage={canManage}
               canRemove={canRemove}
               key={number.connectionId}
-              menuAvailable={perNumberControls}
+              menuAvailable={perNumberControls && !endpointMissing}
               number={number}
               onPause={(target, paused) => void pause(target, paused)}
               onRemove={(target) => {

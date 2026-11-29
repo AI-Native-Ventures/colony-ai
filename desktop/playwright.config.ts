@@ -367,6 +367,7 @@ export default defineConfig({
         "**/cofounder-playbooks.spec.ts",
         "**/leads-table-polish.spec.ts",
         "**/whatsapp-outreach.spec.ts",
+        "**/whatsapp-numbers.spec.ts",
         "**/whatsapp-outreach.visual.spec.ts",
         "**/rate-limit-2.spec.ts",
       ],
