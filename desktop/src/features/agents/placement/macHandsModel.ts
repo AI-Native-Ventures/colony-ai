@@ -8,13 +8,12 @@ import { PlacementRefusal } from "./publishPlacement";
  * screen uses (plan Task 4).
  */
 
-/** Claude Code and Codex agents run on a plan login: they never lend a Mac. */
-const PLAN_HARNESSES = new Set(["claude", "codex"]);
-
-/** Whether this agent's harness can borrow a Mac at all. */
-export function harnessCanUseMac(runtimeId: string | null | undefined) {
-  return !PLAN_HARNESSES.has((runtimeId ?? "").trim());
-}
+/**
+ * Every cloud agent can borrow a Mac. The Mac runtime does not matter once the
+ * agent is in the cloud: a Claude Code or Codex agent on the Mac runs Colony's
+ * own cloud harness there (owner's Scout, 29 Nov 2026: the row was hidden
+ * because its Mac runtime is Claude Code).
+ */
 
 export type MacHandsRowState = {
   /** The row is drawn at all. */
@@ -32,7 +31,7 @@ export type MacHandsRowState = {
 };
 
 /**
- * What the row shows. Hidden on the Mac and for plan harnesses. The Mac named
+ * What the row shows. Hidden while the agent works on the Mac. The Mac named
  * is the lending one when lending is on, else this device's.
  */
 export function macHandsRowState(input: {
@@ -45,7 +44,7 @@ export function macHandsRowState(input: {
   /** This device's own Mac identity, when the host provides one. */
   thisDevice: MacHands | null;
 }): MacHandsRowState {
-  const visible = input.home === "cloud" && harnessCanUseMac(input.runtimeId);
+  const visible = input.home === "cloud";
   const on = input.macHands !== null;
   const updateNeeded = input.relayRefusedMacHands;
   // Turning lending on names this device; with none, it cannot be turned on.
@@ -122,11 +121,7 @@ export async function flipHome(input: {
   await publish(agent, "setHome", generation, to);
   if (to === "mac") return { lending: "off" };
 
-  if (
-    !input.fromThisMac ||
-    !input.device ||
-    !harnessCanUseMac(input.runtimeId)
-  ) {
+  if (!input.fromThisMac || !input.device) {
     return { lending: "skipped" };
   }
   const after = input.readPlacement();
