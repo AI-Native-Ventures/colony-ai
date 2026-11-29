@@ -186,6 +186,23 @@ void main() {
       expect(cloudSetupLabel(null), isNull);
     });
 
+    test('names a free OpenCode model the way the desktop does', () {
+      expect(cloudModelLabel('colony-free'), 'Free (OpenCode first)');
+      expect(cloudModelLabel('opencode/big-pickle'), 'OpenCode · Big Pickle');
+      expect(
+        cloudModelLabel('opencode/deepseek-v4.1-flash-free'),
+        'OpenCode · DeepSeek V4.1 Flash',
+      );
+      expect(
+        cloudSetupLabel('opencode/big-pickle'),
+        'Free AI · OpenCode · Big Pickle',
+      );
+      expect(
+        cloudSetupLabel('opencode/mimo-v2.6-flash-free'),
+        'Free AI · OpenCode · MiMo V2.6 Flash',
+      );
+    });
+
     test('has no em dashes', () {
       final words = [
         useThisMacTitle,

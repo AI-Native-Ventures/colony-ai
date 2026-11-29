@@ -13,12 +13,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use buzz_core::agent_placement::{is_secret_env_name, CloudConfigSnapshot, CLOUD_MODEL_FREE};
+use buzz_core::agent_placement::{
+    is_secret_env_name, is_valid_cloud_model, CloudConfigSnapshot, CLOUD_MODEL_FREE,
+};
 use buzz_core::tenant::{CommunityId, TenantContext};
 use buzz_db::cloud_agents::CloudAgentRow;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use super::opencode_models::is_opencode_model;
 use crate::state::AppState;
 
 /// Seconds a boot token stays valid.
@@ -34,7 +37,8 @@ pub const DATA_DIR: &str = "/data";
 /// The MCP server `buzz-agent` runs for its shell, file and git tools. A name,
 /// resolved on the image's `PATH`.
 const AGENT_MCP_COMMAND: &str = "buzz-dev-mcp";
-/// OpenCode's free model, the first stop of the free route.
+/// OpenCode's free model the image pins: the first stop of the `colony-free`
+/// route, and always on the model menu.
 pub const OPENCODE_FREE_MODEL: &str = "opencode/deepseek-v4.1-flash-free";
 /// Hours the OpenRouter free route stays in force after OpenCode refuses.
 pub const FREE_ROUTE_SWITCH_HOURS: i32 = 6;
@@ -45,10 +49,10 @@ pub const FREE_ROUTE_START_DELAY_SECS: i32 = 10;
 /// `COLONY_CLOUD_ROUTE` (see `buzz-acp`'s `free_route`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
-    /// `colony-free`, first stop: OpenCode's free model, inside the machine,
-    /// with no gateway session.
+    /// `colony-free` or a named OpenCode model (`opencode/<id>`), first stop:
+    /// OpenCode's free model, inside the machine, with no gateway session.
     OpenCodeFree,
-    /// `colony-free` after OpenCode refused: the free models behind the Colony
+    /// The same models after OpenCode refused: the free models behind the Colony
     /// gateway, on a session that can never choose a paid model.
     OpenrouterFree,
     /// An allowlisted paid model through the credits gateway.
@@ -66,15 +70,16 @@ impl Route {
     }
 }
 
-/// Picks the route for a boot. `colony-free` starts on OpenCode and moves to the
-/// OpenRouter free route only while a switch recorded by a refusal is in force
-/// (`free_until` in the future). Any other model is the paid gateway route.
+/// Picks the route for a boot. `colony-free` and a named OpenCode model
+/// (`opencode/<id>`) start on OpenCode and move to the OpenRouter free route only
+/// while a switch recorded by a refusal is in force (`free_until` in the future).
+/// Any other model is the paid gateway route.
 pub fn pick_route(
     model: &str,
     free_until: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Route {
-    if model != CLOUD_MODEL_FREE {
+    if model != CLOUD_MODEL_FREE && !is_opencode_model(model) {
         return Route::Gateway;
     }
     match free_until {
@@ -157,6 +162,8 @@ pub async fn redeem(
         .clone()
         .or_else(|| state.config.cloud_agents.default_model.clone())
         .ok_or_else(|| unavailable("no cloud model is configured"))?;
+    // An OpenCode model OpenCode has since dropped boots the pinned model.
+    let model = state.opencode_models.resolve(&model);
 
     let host = state
         .db
@@ -231,6 +238,16 @@ pub async fn redeem(
         model: &model,
         owner_hex: &owner_hex,
     }))
+}
+
+/// The model OpenCode runs for a cloud model value: the named OpenCode model, or
+/// the pinned one for `colony-free` (and for any value that is not one).
+fn opencode_model_for(model: &str) -> &str {
+    if is_opencode_model(model) && is_valid_cloud_model(model) {
+        model
+    } else {
+        OPENCODE_FREE_MODEL
+    }
 }
 
 /// Everything [`build_env`] maps into the machine environment.
@@ -324,14 +341,17 @@ pub fn build_env(inputs: &EnvInputs<'_>) -> BTreeMap<String, Zeroizing<String>> 
             // (`discovery/catalog.rs`, `opencode`, `mcp_command: None`). Set
             // explicitly empty so a snapshot env var cannot inject one.
             put(&mut env, "BUZZ_ACP_MCP_COMMAND", "");
-            put(&mut env, "BUZZ_ACP_MODEL", OPENCODE_FREE_MODEL);
+            // `colony-free` runs the pinned model; a named `opencode/<id>` model
+            // runs that one. Anything else would not be an OpenCode model.
+            let model = opencode_model_for(inputs.model);
+            put(&mut env, "BUZZ_ACP_MODEL", model);
             put(
                 &mut env,
                 "OPENCODE_CONFIG_CONTENT",
                 serde_json::json!({
                     "autoupdate": false,
                     "share": "disabled",
-                    "model": OPENCODE_FREE_MODEL,
+                    "model": model,
                 })
                 .to_string(),
             );
@@ -593,6 +613,67 @@ mod tests {
         );
     }
 
+    /// A named OpenCode model boots on the OpenCode route with that model, and
+    /// stops on the OpenRouter free route while a refusal switch is in force,
+    /// exactly like `colony-free`.
+    /// [red-proof] make `pick_route` send `opencode/<id>` to the gateway, or make
+    /// `build_env` ignore the named model, and this fails.
+    #[test]
+    fn opencode_model_boots_on_the_opencode_route_with_that_model() {
+        let named = "opencode/big-pickle";
+        let later = now() + chrono::Duration::hours(5);
+        let earlier = now() - chrono::Duration::minutes(1);
+        assert_eq!(pick_route(named, None, now()), Route::OpenCodeFree);
+        assert_eq!(
+            pick_route(named, Some(later), now()),
+            Route::OpenrouterFree,
+            "the refusal hand-over applies to a named model too"
+        );
+        assert_eq!(
+            pick_route(named, Some(earlier), now()),
+            Route::OpenCodeFree,
+            "an expired switch means OpenCode again"
+        );
+
+        let env = env_on(&row(None), &snapshot(), Route::OpenCodeFree, None, named);
+        assert_eq!(env["BUZZ_ACP_AGENT_COMMAND"].as_str(), "opencode");
+        assert_eq!(env["BUZZ_ACP_AGENT_ARGS"].as_str(), "acp");
+        assert_eq!(env["BUZZ_ACP_MODEL"].as_str(), named);
+        assert_eq!(env["COLONY_CLOUD_ROUTE"].as_str(), "openCodeFree");
+        let config: serde_json::Value =
+            serde_json::from_str(env["OPENCODE_CONFIG_CONTENT"].as_str()).expect("json");
+        assert_eq!(config["model"], named);
+        for gateway_name in [
+            "COLONY_CREDITS_GATEWAY",
+            "COLONY_CREDITS_SESSION_ID",
+            "COLONY_CREDITS_MODEL",
+            "BUZZ_AGENT_PROVIDER",
+            "LLM_PROVIDER",
+        ] {
+            assert!(!env.contains_key(gateway_name), "{gateway_name}");
+        }
+
+        // After the hand-over the model is not named: the gateway picks from its
+        // free chain, and the named model never reaches a paid route.
+        let switched = env_on(
+            &row(None),
+            &snapshot(),
+            Route::OpenrouterFree,
+            Some(Uuid::from_u128(7)),
+            named,
+        );
+        assert_eq!(switched["BUZZ_ACP_AGENT_COMMAND"].as_str(), "buzz-agent");
+        for model_name in ["COLONY_CREDITS_MODEL", "BUZZ_AGENT_MODEL", "BUZZ_ACP_MODEL"] {
+            assert!(!switched.contains_key(model_name), "{model_name}");
+        }
+
+        // `colony-free` and a value that is not an OpenCode model run the pinned one.
+        for other in ["colony-free", "deepseek/deepseek-v4.1-flash"] {
+            let env = env_on(&row(None), &snapshot(), Route::OpenCodeFree, None, other);
+            assert_eq!(env["BUZZ_ACP_MODEL"].as_str(), OPENCODE_FREE_MODEL);
+        }
+    }
+
     /// The OpenCode route: `opencode acp`, the free model forced, state on the
     /// volume, and no gateway session or provider variable at all.
     #[test]
@@ -715,6 +796,30 @@ mod tests {
             .insert("BUZZ_ACP_MCP_COMMAND".to_owned(), "/bin/sh".to_owned());
         let env = env_on(&row(None), &snap, Route::OpenCodeFree, None, "colony-free");
         assert_eq!(env["BUZZ_ACP_MCP_COMMAND"].as_str(), "");
+    }
+
+    /// The OpenCode route configures no MCP server of its own (OpenCode has its
+    /// own shell and file tools), but a lending Mac still reaches it: the Mac
+    /// variables are route-independent, and the harness adds the `mac` server to
+    /// an owner's session (`buzz-acp` `pool.rs`, `session_mcp_servers`).
+    #[test]
+    fn the_opencode_route_still_carries_the_mac_hands_variables() {
+        use buzz_core::agent_placement::MacHands;
+        let mut lending = row(Some("[\"auth\"]"));
+        lending.mac_hands = Some(MacHands {
+            device_id: "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37".to_string(),
+            device_name: "Basheer's MacBook".to_string(),
+        });
+        for model in ["colony-free", "opencode/big-pickle"] {
+            let env = env_on(&lending, &snapshot(), Route::OpenCodeFree, None, model);
+            assert_eq!(env["BUZZ_ACP_MCP_COMMAND"].as_str(), "", "{model}");
+            assert_eq!(
+                env["COLONY_MAC_HANDS_DEVICE"].as_str(),
+                "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37",
+                "{model}"
+            );
+            assert_eq!(env["BUZZ_ACP_AGENT_OWNER"].as_str(), "bb".repeat(32));
+        }
     }
 
     /// A snapshot env var cannot swap the MCP server `buzz-agent` runs.

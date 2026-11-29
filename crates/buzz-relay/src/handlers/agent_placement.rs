@@ -199,7 +199,9 @@ pub(super) async fn handle(
                 .cloud_model
                 .as_deref()
                 .ok_or_else(|| invalid("setCloudModel requires cloudModel"))?;
-            if !state.config.cloud_agents.model_allowed(model) {
+            if !state.config.cloud_agents.model_allowed(model)
+                && !state.opencode_models.contains(model)
+            {
                 return Err(invalid("that cloud model is not allowed"));
             }
             let row = require_cloud_ready(row)?;

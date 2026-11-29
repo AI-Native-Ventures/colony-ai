@@ -14,6 +14,7 @@ pub mod fence;
 pub mod fly;
 pub mod host;
 pub mod mac_hands;
+pub mod opencode_models;
 pub mod ops;
 pub mod presence;
 pub mod reconcile;
