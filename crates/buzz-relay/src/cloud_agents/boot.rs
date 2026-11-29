@@ -257,7 +257,9 @@ pub struct EnvInputs<'a> {
     pub owner_hex: &'a str,
 }
 
-/// Environment names the relay alone sets for Mac lending.
+/// Environment names that belonged to Mac lending, which was removed. The relay
+/// sets none of them and a snapshot cannot either, so no harness, old or new,
+/// is ever told to borrow a Mac.
 const MAC_HANDS_ENV_PREFIX: &str = "COLONY_MAC_HANDS_";
 
 fn put(env: &mut BTreeMap<String, Zeroizing<String>>, key: &str, value: impl Into<String>) {
@@ -273,9 +275,7 @@ pub fn build_env(inputs: &EnvInputs<'_>) -> BTreeMap<String, Zeroizing<String>> 
     let snapshot = inputs.snapshot;
     let mut env = BTreeMap::new();
     for (name, value) in &snapshot.env_vars {
-        // The Mac-lending variables are the relay's to set, from the stored
-        // placement: a snapshot can neither turn the Mac tools on nor name
-        // another Mac.
+        // Mac lending was removed: a snapshot cannot turn the Mac tools on.
         if !is_secret_env_name(name) && !name.starts_with(MAC_HANDS_ENV_PREFIX) {
             put(&mut env, name, value.clone());
         }
@@ -288,16 +288,6 @@ pub fn build_env(inputs: &EnvInputs<'_>) -> BTreeMap<String, Zeroizing<String>> 
         put(&mut env, "BUZZ_AUTH_TAG", tag.clone());
     } else {
         // Without a delegation tag the harness learns its owner from here.
-        put(&mut env, "BUZZ_ACP_AGENT_OWNER", inputs.owner_hex);
-    }
-
-    // Mac hands: only while the owner lends a Mac. The harness adds the `mac` MCP
-    // server for turns the owner started and only when these exist; the proxy
-    // checks every call's author against the owner named here, even when an
-    // auth tag already tells the harness who the owner is.
-    if let Some(mac) = &inputs.row.mac_hands {
-        put(&mut env, "COLONY_MAC_HANDS_DEVICE", mac.device_id.clone());
-        put(&mut env, "COLONY_MAC_HANDS_NAME", mac.device_name.clone());
         put(&mut env, "BUZZ_ACP_AGENT_OWNER", inputs.owner_hex);
     }
 
@@ -531,27 +521,17 @@ mod tests {
         chrono::Utc::now()
     }
 
+    /// "Use this Mac" was removed: a row that still lends a Mac, and a snapshot
+    /// that tries to name one, both boot a harness that is told nothing about it.
     #[test]
-    fn boot_env_carries_mac_hands_when_set() {
+    fn boot_env_never_lends_the_mac() {
         use buzz_core::agent_placement::MacHands;
         let mut lending = row(Some("[\"auth\"]"));
         lending.mac_hands = Some(MacHands {
             device_id: "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37".to_string(),
             device_name: "Basheer's MacBook".to_string(),
         });
-        let env = env_for(&lending, &snapshot());
-        assert_eq!(
-            env["COLONY_MAC_HANDS_DEVICE"].as_str(),
-            "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37"
-        );
-        assert_eq!(env["COLONY_MAC_HANDS_NAME"].as_str(), "Basheer's MacBook");
-        assert_eq!(
-            env["BUZZ_ACP_AGENT_OWNER"].as_str(),
-            "bb".repeat(32),
-            "the proxy always knows the owner, even with an auth tag"
-        );
-
-        // Not lending: neither variable exists, and a snapshot cannot add them.
+        lending.mac_online = true;
         let mut sneaky = snapshot();
         sneaky
             .env_vars
@@ -559,17 +539,21 @@ mod tests {
         sneaky
             .env_vars
             .insert("COLONY_MAC_HANDS_NAME".to_string(), "Other".to_string());
-        let env = env_for(&row(None), &sneaky);
-        assert!(!env.contains_key("COLONY_MAC_HANDS_DEVICE"));
-        assert!(!env.contains_key("COLONY_MAC_HANDS_NAME"));
-
-        // Lending: a snapshot cannot name another Mac either.
-        let env = env_for(&lending, &sneaky);
-        assert_eq!(
-            env["COLONY_MAC_HANDS_DEVICE"].as_str(),
-            "7f3c9a52-0b1d-4e8a-9c64-2d5e1f0a8b37"
-        );
-        assert_eq!(env["COLONY_MAC_HANDS_NAME"].as_str(), "Basheer's MacBook");
+        for (name, row, snapshot) in [
+            ("row still lends", &lending, snapshot()),
+            ("snapshot names a Mac", &row(None), sneaky.clone()),
+            ("both", &lending, sneaky),
+        ] {
+            let env = env_for(row, &snapshot);
+            assert!(
+                !env.keys().any(|key| key.starts_with("COLONY_MAC_HANDS_")),
+                "{name}: no Mac variable may be set"
+            );
+        }
+        // With an auth tag the harness learns its owner from the tag, not from
+        // a lending row.
+        let env = env_for(&lending, &snapshot());
+        assert!(!env.contains_key("BUZZ_ACP_AGENT_OWNER"));
     }
 
     #[test]
