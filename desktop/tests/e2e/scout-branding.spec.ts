@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
+import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 import { openR17ConnectionSetup, r17Runtime } from "../helpers/onboarding";
 import { waitForAnimations } from "../helpers/animations";
@@ -32,6 +33,12 @@ for (const viewport of [
   }) => {
     await page.setViewportSize(viewport);
     await openR17ConnectionSetup(page, {
+      // The Team page reads the company membership snapshot; the signed-in
+      // person (the mock identity) owns the company.
+      mock: {
+        relaySelf: getPublicKey(generateSecretKey()),
+        relayMembers: [{ pubkey: "deadbeef".repeat(8), role: "owner" }],
+      },
       runtimes: [r17Runtime("codex", "available", { status: "logged_in" })],
     });
     await page.getByTestId("onboarding-test-connection").click();
