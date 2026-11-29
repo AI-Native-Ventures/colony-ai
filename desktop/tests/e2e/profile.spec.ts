@@ -9,6 +9,7 @@ import {
   openSettings,
   selectSettingsSection,
 } from "../helpers/settings";
+import { openAgentProfilePanel } from "../helpers/agentWorkspace";
 
 async function expectHomeView(page: import("@playwright/test").Page) {
   await expect(page.getByTestId("home-inbox-list")).toBeVisible();
@@ -100,7 +101,7 @@ async function readVisibleProfileSurface(page: Page) {
   });
 }
 
-async function _readOwnedAgentProfileContract(page: Page) {
+async function readOwnedAgentProfileContract(page: Page) {
   const tabs = ["info", "channels"] as const;
   const contract: Partial<
     Record<
@@ -302,6 +303,76 @@ test("profile panel shows communication actions as a button row", async ({
   await waveAction.click();
   await expect(page.getByTestId("chat-title")).toHaveText("bob-tyler");
   await expect(page.getByTestId("message-wave-attachment")).toBeVisible();
+});
+
+test("owned agent profile stays in parity between its profile panel and its DM", async ({
+  page,
+}) => {
+  await installMockBridge(page, {
+    oaOwnerIsMe: true,
+  });
+  await page.goto("/");
+  const agentName = "Parity Bot";
+  const agentPubkey = await addGenericAgent(
+    page,
+    "general",
+    agentName,
+    "Keep every profile entry point in sync.",
+  );
+
+  await openAgentProfilePanel(page, agentPubkey);
+  await page.getByTestId("user-profile-message").click();
+  await expect(page.getByTestId("chat-header-dm-avatar")).toBeVisible();
+  const dmChannelId = await page.evaluate(() => {
+    const match = window.location.hash.match(/\/channels\/([^?]+)/);
+    if (!match?.[1]) {
+      throw new Error("Could not resolve the agent DM channel id.");
+    }
+    return decodeURIComponent(match[1]);
+  });
+  await page.evaluate(
+    ({ dmChannelId, pubkey }) => {
+      const seed = (
+        window as Window & {
+          __BUZZ_E2E_SEED_ACTIVE_TURNS__?: (input: {
+            agentPubkey: string;
+            channelId: string;
+            turnId: string;
+          }) => void;
+        }
+      ).__BUZZ_E2E_SEED_ACTIVE_TURNS__;
+      if (!seed) {
+        throw new Error("Active-turn test bridge is unavailable.");
+      }
+      seed({
+        agentPubkey: pubkey,
+        channelId: "00000000-0000-0000-0000-000000000001",
+        turnId: "profile-parity-other-channel",
+      });
+      seed({
+        agentPubkey: pubkey,
+        channelId: dmChannelId,
+        turnId: "profile-parity-dm-channel",
+      });
+    },
+    { dmChannelId, pubkey: agentPubkey },
+  );
+
+  await openAgentProfilePanel(page, agentPubkey);
+  const agentsSurface = await readOwnedAgentProfileContract(page);
+
+  await page.getByTestId("user-profile-message").click();
+  await expect(page.getByTestId("chat-header-dm-avatar")).toBeVisible();
+  await page
+    .getByTestId("chat-header")
+    .getByRole("button", { name: `Open profile for ${agentName}` })
+    .click();
+  await expect(page.getByTestId("user-profile-public-key")).toContainText(
+    npubEncode(agentPubkey).slice(0, 8),
+  );
+  const dmSurface = await readOwnedAgentProfileContract(page);
+
+  expect(dmSurface).toEqual(agentsSurface);
 });
 
 test("keeps the saved display name after a community round trip", async ({
@@ -1028,6 +1099,59 @@ test("renders the agent profile panel from the Playwright mock bridge", async ({
   await page.goForward();
   await expectHashSearchParam(page, "profileTab", null);
   await expect(page.getByTestId("user-profile-info-sections")).toBeVisible();
+});
+
+test("an older agent message stays exact beside a live instance of the same agent", async ({
+  page,
+}, testInfo) => {
+  const personaId = "profile-parity-agent";
+  const historicalPubkey = TEST_IDENTITIES.charlie.pubkey;
+  const currentPubkey = "d".repeat(64);
+  await installMockBridge(page, {
+    managedAgents: [
+      {
+        channelNames: ["agents"],
+        name: "Earlier Parity Agent",
+        personaId,
+        pubkey: historicalPubkey,
+        status: "stopped",
+      },
+      {
+        channelNames: ["agents"],
+        name: "Current Parity Agent",
+        personaId,
+        pubkey: currentPubkey,
+        status: "running",
+      },
+    ],
+    oaOwnerIsMe: true,
+    personas: [
+      {
+        displayName: "Parity Agent",
+        id: personaId,
+        isActive: true,
+        systemPrompt: "Keep every profile entry point in sync.",
+      },
+    ],
+  });
+  await page.goto("/");
+
+  await page.getByTestId("channel-agents").click();
+  const historicalMessage = page
+    .getByTestId("message-row")
+    .filter({ hasText: "Indexing the channel catalog now." });
+  await expect(historicalMessage).toBeVisible();
+  await historicalMessage.locator("button").first().click();
+  await expectHashSearchParam(page, "profile", historicalPubkey);
+  await expect(
+    page.getByTestId("user-profile-agent-primary-action"),
+  ).toHaveAttribute("aria-label", "Start agent");
+  await readOwnedAgentProfileContract(page);
+  await page.getByTestId("user-profile-tab-info").click();
+  await waitForAnimations(page);
+  await page.screenshot({
+    path: testInfo.outputPath("historical-exact-instance.png"),
+  });
 });
 
 test("declared owner sees runtime facts for a remote relay agent", async ({

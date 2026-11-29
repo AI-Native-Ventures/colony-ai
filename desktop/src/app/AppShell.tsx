@@ -65,6 +65,7 @@ import { usePersonaSync } from "@/features/agents/lib/usePersonaSync";
 import { useAgentObserverIngestion } from "@/features/agents/useAgentObserverIngestion";
 import { AgentManagementDialogs } from "@/features/agents/ui/AgentManagementDialogs";
 import { RequestedAgentCreateDialogs } from "@/features/agents/ui/RequestedAgentCreateDialogs";
+import { RequestedSnapshotImportDialog } from "@/features/agents/ui/RequestedSnapshotImportDialog";
 import {
   usePresenceSession,
   usePresenceSubscription,
@@ -1082,6 +1083,7 @@ export function AppShell() {
                   />
                 ) : null}
                 <RequestedAgentCreateDialogs />
+                <RequestedSnapshotImportDialog />
                 <AgentManagementDialogs />
                 <AppShellOverlays
                   activeChannel={managedChannel}

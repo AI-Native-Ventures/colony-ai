@@ -19,10 +19,15 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openAgentProfilePanel } from "../helpers/agentWorkspace";
 import { waitForAnimations } from "../helpers/animations";
 import { selectSettingsSection } from "../helpers/settings";
 
 const SHOTS = "test-results/screenshots-dialogs";
+
+// A managed agent linked to the persona under test. The persona definition is
+// edited from this agent's profile panel.
+const LINKED_AGENT_PUBKEY = "ab".repeat(32);
 
 /**
  * Open Settings → Agents through the app UI and wait for the defaults card to
@@ -145,4 +150,120 @@ test.describe("agent provider dropdown screenshots", () => {
   // Previously the seeding effect bailed in edit mode ("id" in initialValues),
   // leaving runtime = "" → modelFieldVisible = false → discovery never ran →
   // the model dropdown was silently empty.
+  test("03-builtin-edit-runtime-seeded", async ({ page }) => {
+    await installMockBridge(page, {
+      managedAgents: [
+        {
+          pubkey: LINKED_AGENT_PUBKEY,
+          name: "Null Runtime Agent",
+          personaId: "persona-null-runtime-e2e",
+          status: "stopped",
+          channelNames: ["agents"],
+        },
+      ],
+      personas: [
+        {
+          id: "persona-null-runtime-e2e",
+          displayName: "Null Runtime Agent",
+          systemPrompt: "An agent with no runtime configured.",
+          // runtime/provider/model not set → all null in the mock, so the
+          // edit dialog must auto-seed the app default runtime.
+        },
+      ],
+    });
+
+    await page.goto("/");
+
+    // Open the linked agent's profile panel: Edit opens its definition editor.
+    await openAgentProfilePanel(page, LINKED_AGENT_PUBKEY);
+    await page.getByTestId("user-profile-edit-agent").click();
+
+    const dialog = page.getByTestId("persona-dialog");
+    await expect(dialog).toBeVisible({ timeout: 10_000 });
+
+    await dialog.getByRole("tab", { name: "Customize for this agent" }).click();
+
+    // Regression: the runtime trigger must not be empty  -  the auto-seed effect
+    // must have run and selected the app default (buzz-agent in the mock catalog).
+    const runtimeTrigger = dialog.locator("#persona-runtime");
+    await expect(runtimeTrigger).toBeVisible({ timeout: 8_000 });
+    await expect(runtimeTrigger).not.toContainText("No preference", {
+      timeout: 8_000,
+    });
+
+    // Regression: the model combobox must appear (modelFieldVisible = true once
+    // runtime is non-empty) and model discovery must have run, populating it.
+    const modelCombobox = dialog.getByRole("combobox", { name: /model/i });
+    await expect(modelCombobox).toBeVisible({ timeout: 8_000 });
+
+    // Open the picker and assert that a known model from the mock discovery
+    // response is listed. The mock returns "Claude Opus 4.6" for all providers
+    // (see discover_agent_models in e2eBridge.ts). A zero-model discovery
+    // regression would leave the list empty and this assertion would fail.
+    // The picker is a searchable command popover portaled outside the dialog
+    // whose items render as buttons  -  query at page level.
+    await modelCombobox.click();
+    await expect(
+      page.getByRole("button", { name: /Claude Opus 4\.6/i }),
+    ).toBeVisible({ timeout: 5_000 });
+    // Close the popover so the screenshot captures the dialog's resting state.
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("button", { name: /Claude Opus 4\.6/i }),
+    ).toBeHidden();
+
+    await waitForAnimations(page);
+    await dialog.screenshot({
+      path: `${SHOTS}/03-builtin-edit-runtime-seeded.png`,
+    });
+  });
+
+  test("04-codex-definition-exposes-model-without-global-provider-defaults", async ({
+    page,
+  }) => {
+    await installMockBridge(page, {
+      globalAgentConfig: {
+        provider: "databricks_v2",
+        model: "global-databricks-model",
+        env_vars: {},
+      },
+      managedAgents: [
+        {
+          pubkey: LINKED_AGENT_PUBKEY,
+          name: "Codex Definition",
+          personaId: "persona-codex-definition-e2e",
+          status: "stopped",
+          channelNames: ["agents"],
+        },
+      ],
+      personas: [
+        {
+          id: "persona-codex-definition-e2e",
+          displayName: "Codex Definition",
+          systemPrompt: "A Codex-backed definition.",
+          runtime: "codex",
+        },
+      ],
+    });
+
+    await page.goto("/");
+    await openAgentProfilePanel(page, LINKED_AGENT_PUBKEY);
+    await page.getByTestId("user-profile-edit-agent").click();
+
+    const dialog = page.getByTestId("persona-dialog");
+    await expect(dialog).toBeVisible({ timeout: 10_000 });
+    await expect(
+      dialog.getByRole("tab", { name: "Customize for this agent" }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByText("Harness default", { exact: true }),
+    ).toBeVisible();
+    await expect(dialog.getByText(/Databricks/i)).toHaveCount(0);
+
+    await dialog.getByRole("tab", { name: "Customize for this agent" }).click();
+    await expect(
+      dialog.getByRole("combobox", { name: /model/i }),
+    ).toBeVisible();
+    await expect(dialog.getByText("Model changes apply only")).toHaveCount(0);
+  });
 });

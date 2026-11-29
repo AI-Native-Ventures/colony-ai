@@ -13,27 +13,8 @@ import { expect, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
-import {
-  openAgentsDirectoryView,
-  openPersonaProfilePanel,
-} from "../helpers/agentWorkspace";
 
 const SHOTS = "test-results/screenshots-lifecycle";
-
-// Persona ID used across the cascade-delete test. Must be a custom (non-builtin)
-// persona so the profile panel renders the Delete path.
-const CASCADE_PERSONA_ID = "custom:test-cascade";
-
-/**
- * Open the persona's profile panel on the Agents route and trigger its Delete
- * row, which opens the persona delete confirm dialog.
- */
-async function _openPersonaDeleteDialog(page: import("@playwright/test").Page) {
-  await page.goto("/");
-  await openAgentsDirectoryView(page);
-  await openPersonaProfilePanel(page, CASCADE_PERSONA_ID);
-  await page.getByTestId("user-profile-delete-agent-row").click();
-}
 
 async function openAiDefaultsSettings(page: import("@playwright/test").Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });

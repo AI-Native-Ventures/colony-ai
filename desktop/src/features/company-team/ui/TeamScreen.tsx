@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
+import { KeyRescueCard } from "@/features/agents/ui/KeyRescueCard";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import { useUsersBatchQuery } from "@/features/profile/hooks";
 import {
@@ -298,6 +299,7 @@ export function TeamScreen() {
           </button>
         ) : null}
       </div>
+      <KeyRescueCard className="mb-4" />
       <div className="team-card">
         <div className="team-table" data-testid="company-team-list">
           <div aria-hidden="true" className="team-table-head">

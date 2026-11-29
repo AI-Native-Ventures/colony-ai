@@ -8,6 +8,7 @@ import {
   openCreateChannelDialog,
   openNewMessagePage,
 } from "../helpers/bridge";
+import { openAgentPage } from "../helpers/agentWorkspace";
 import { expectUnreadBadgeCount } from "../helpers/unreadBadge";
 
 const GENERAL_CHANNEL_ID = "9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50";
@@ -4002,6 +4003,28 @@ test("open-channel members can add people and managed agents without admin", asy
   );
 });
 
+test("removing a channel-scoped agent preserves the managed agent record", async ({
+  page,
+}) => {
+  const agentName = `cleanup-agent-${Date.now()}`;
+
+  await page.goto("/");
+  const agentPubkey = await addGenericAgent(page, "general", agentName);
+
+  await page.getByTestId("channel-general").click();
+  await openMembersSidebar(page, "general");
+
+  await openMemberMenu(page, agentPubkey);
+  await page.getByTestId(`sidebar-remove-member-${agentPubkey}`).click();
+  await expect(page.getByTestId(`sidebar-member-${agentPubkey}`)).toHaveCount(
+    0,
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("members-sidebar")).not.toBeVisible();
+
+  await openAgentPage(page, agentPubkey);
+});
+
 test("members sidebar can stop and start a managed bot in this community", async ({
   page,
 }) => {
@@ -4137,6 +4160,121 @@ test("stopping a managed bot in one community leaves its other communities runni
   const commands = await readCommandLog(page);
   expect(commandCount(commands, "stop_managed_agent_runtime")).toBe(1);
   expect(commandCount(commands, "stop_managed_agent")).toBe(0);
+});
+
+test("members sidebar omits bulk controls for managed bots", async ({
+  page,
+}) => {
+  const firstAgentName = `sidebar-remove-a-${Date.now()}`;
+  const secondAgentName = `sidebar-remove-b-${Date.now()}`;
+
+  await page.goto("/");
+  const firstAgentPubkey = await addGenericAgent(
+    page,
+    "general",
+    firstAgentName,
+  );
+  const secondAgentPubkey = await addGenericAgent(
+    page,
+    "general",
+    secondAgentName,
+  );
+
+  await openMembersSidebar(page, "general");
+  await expect(
+    page.getByTestId(`sidebar-member-${firstAgentPubkey}`),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId(`sidebar-member-${secondAgentPubkey}`),
+  ).toBeVisible();
+  await expect(page.getByTestId("members-sidebar-agent-controls")).toHaveCount(
+    0,
+  );
+  await expect(page.getByTestId("members-sidebar-remove-all")).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("members-sidebar")).not.toBeVisible();
+
+  await openAgentPage(page, firstAgentPubkey);
+  await openAgentPage(page, secondAgentPubkey);
+
+  const commands = await readCommandLog(page);
+  expect(
+    commands.filter((command) => command === "remove_channel_member"),
+  ).toHaveLength(0);
+});
+
+test("removing a multi-channel managed bot preserves its record after removal from all channels", async ({
+  page,
+}) => {
+  const agentName = `multi-channel-agent-${Date.now()}`;
+  const secondChannelName = `multi-home-${Date.now()}`;
+
+  await page.goto("/");
+  const agentPubkey = await addGenericAgent(page, "general", agentName);
+
+  await openCreateChannelDialog(page);
+  await page.getByTestId("create-channel-name").fill(secondChannelName);
+  await page
+    .getByTestId("create-channel-description")
+    .fill("Second home for managed bot cleanup coverage");
+  await page.getByTestId("create-channel-submit").click();
+  await expect(page.getByTestId("chat-title")).toHaveText(secondChannelName);
+
+  const secondChannelId = await page
+    .getByTestId(`channel-${secondChannelName}`)
+    .getAttribute("data-channel-id");
+  if (!secondChannelId) {
+    throw new Error("Second channel id missing.");
+  }
+
+  await invokeMockCommand(page, "add_channel_members", {
+    channelId: secondChannelId,
+    pubkeys: [agentPubkey],
+    role: "bot",
+  });
+
+  // Snapshot command counts before removals so assertions are relative.
+  const baseline = await readCommandLog(page);
+  const baselineRemoves = baseline.filter(
+    (c) => c === "remove_channel_member",
+  ).length;
+
+  await openMembersSidebar(page, "general");
+  await openMemberMenu(page, agentPubkey);
+  await page.getByTestId(`sidebar-remove-member-${agentPubkey}`).click();
+  await expect(page.getByTestId(`sidebar-member-${agentPubkey}`)).toHaveCount(
+    0,
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("members-sidebar")).not.toBeVisible();
+
+  await openAgentPage(page, agentPubkey);
+
+  let commands = await readCommandLog(page);
+  // First removal: 1 remove_channel_member, agent record preserved.
+  expect(
+    commands.filter((c) => c === "remove_channel_member").length -
+      baselineRemoves,
+  ).toBe(1);
+
+  await openMembersSidebar(page, secondChannelName);
+  await openMemberMenu(page, agentPubkey);
+  await page.getByTestId(`sidebar-remove-member-${agentPubkey}`).click();
+  await expect(page.getByTestId(`sidebar-member-${agentPubkey}`)).toHaveCount(
+    0,
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("members-sidebar")).not.toBeVisible();
+
+  await openAgentPage(page, agentPubkey);
+
+  commands = await readCommandLog(page);
+  // Second removal: agent is preserved even after removal from all channels.
+  expect(
+    commands.filter((c) => c === "remove_channel_member").length -
+      baselineRemoves,
+  ).toBe(2);
 });
 
 test("bulk remove stays hidden when row-level remove is not allowed", async ({

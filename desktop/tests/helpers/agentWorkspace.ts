@@ -1,8 +1,16 @@
 import { expect, type Page } from "@playwright/test";
 
-/** The agents directory is cut. Tests that needed it must not call this. */
-export async function openAgentsDirectoryView(_page: Page): Promise<void> {
-  throw new Error("The agents directory is gone; there is no page to open.");
+/**
+ * Opens an agent's own page (`/team/detail/<pubkey>`). It only renders while
+ * the managed agent record exists, so tests use it to prove a record survived.
+ */
+export async function openAgentPage(page: Page, pubkey: string): Promise<void> {
+  await page.evaluate((target) => {
+    window.location.hash = `/team/detail/${target}`;
+  }, pubkey);
+  await expect(page.getByTestId("agent-profile")).toBeVisible({
+    timeout: 10_000,
+  });
 }
 
 /**
@@ -29,12 +37,14 @@ export function profilePanel(page: Page) {
     .first();
 }
 
-/** Agent definitions were managed from the agents directory, which is cut. */
-export async function openPersonaProfilePanel(
-  _page: Page,
-  _personaId: string,
-): Promise<void> {
-  throw new Error(
-    "The agents directory is gone; agent definitions have no panel.",
-  );
+/**
+ * Opens the create-agent dialog the way a person reaches it now that the
+ * agents directory is gone: the top-bar search action "Create a new agent".
+ */
+export async function openCreateAgentDialog(page: Page): Promise<void> {
+  await page.getByTestId("open-search").click();
+  await page.getByTestId("search-result-action-create-agent").click();
+  await expect(page.getByTestId("persona-dialog")).toBeVisible({
+    timeout: 10_000,
+  });
 }

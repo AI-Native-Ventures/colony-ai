@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Download } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
+import { requestOpenSnapshotImport } from "@/features/agents/openSnapshotImportFromUrlEvent";
 import { parseChannelLink } from "@/features/messages/lib/channelLink";
 import { isAudioAttachment } from "@/features/messages/lib/audioAttachment";
 import {
@@ -1261,17 +1262,13 @@ export function createMarkdownComponents(
           sha256={snapshotCard.sha256}
           snapshotKind={snapshotCard.snapshotKind}
           thumb={snapshotCard.thumb}
-          onImport={
-            onImportSnapshotFromUrl
-              ? (fileBytes, fileName) => {
-                  onImportSnapshotFromUrl(
-                    fileBytes,
-                    fileName,
-                    snapshotCard.snapshotKind,
-                  );
-                }
-              : undefined
-          }
+          onImport={(fileBytes, fileName) => {
+            onImportSnapshotFromUrl?.(
+              fileBytes,
+              fileName,
+              snapshotCard.snapshotKind,
+            );
+          }}
         />
       );
     }
@@ -1708,6 +1705,13 @@ function MarkdownInner({
       relayOrigin,
       resolveChannelReferences: true,
       snapshotSharedBy,
+      onImportSnapshotFromUrl: (
+        fileBytes: number[],
+        fileName: string,
+        snapshotKind: "agent" | "team",
+      ) => {
+        requestOpenSnapshotImport({ fileBytes, fileName, snapshotKind });
+      },
     }),
     [
       workspaceAgentPubkey,

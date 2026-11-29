@@ -242,7 +242,7 @@ test("recipient_download_invokes_download_file_only", async ({ page }) => {
 
 // ── Add agent: fetch → navigate to agents → open preview ─────────────────────
 
-test("recipient_import_navigates_to_agents_and_opens_preview", async ({
+test("recipient_import_opens_preview_in_place", async ({
   page,
 }) => {
   await seedAndSendSnapshot(page);
@@ -265,9 +265,11 @@ test("recipient_import_navigates_to_agents_and_opens_preview", async ({
   const downloadCmds = log.filter((e) => e.command === "download_file");
   expect(downloadCmds.length).toBe(0);
 
-  // Preview dialog must open on the agents view.
+  // Preview dialog opens where the card is. There is no agents directory to
+  // navigate to, so the address must not move there.
   const dialog = page.getByTestId("agent-snapshot-import-dialog");
   await expect(dialog).toBeVisible({ timeout: 8000 });
+  expect(page.url()).not.toContain("/agents");
 
   // Decoded display name must appear.
   await expect(dialog).toContainText("Imported Agent");
