@@ -19,25 +19,6 @@ enum AgentPlacementStatus {
   notCloudReady,
 }
 
-/// The Mac an agent may borrow while it works in the cloud.
-class MacHands {
-  const MacHands({required this.deviceId, required this.deviceName});
-
-  final String deviceId;
-
-  /// The Mac's computer name, as the Mac reported it.
-  final String deviceName;
-
-  @override
-  bool operator ==(Object other) =>
-      other is MacHands &&
-      other.deviceId == deviceId &&
-      other.deviceName == deviceName;
-
-  @override
-  int get hashCode => Object.hash(deviceId, deviceName);
-}
-
 /// The relay-signed placement of one agent (kind 30682), as phones read it.
 class AgentPlacement {
   const AgentPlacement({
@@ -47,8 +28,6 @@ class AgentPlacement {
     required this.generation,
     this.status,
     this.cloudModel,
-    this.macHands,
-    this.macOnline = false,
   });
 
   final String agent;
@@ -58,17 +37,7 @@ class AgentPlacement {
   final AgentPlacementStatus? status;
   final String? cloudModel;
 
-  /// The Mac this agent may use while it works in the cloud, or null when
-  /// lending is off. Older relays never send it.
-  final MacHands? macHands;
-
-  /// The lending Mac has a live heartbeat. Older relays never send it.
-  final bool macOnline;
-
   bool get inCloud => home == AgentHome.cloud;
-
-  /// Lending is on and the cloud agent can borrow a Mac.
-  bool get lendsMac => inCloud && macHands != null;
 }
 
 /// The `d` tag of an agent's placement head: its pubkey, lowercased.
@@ -79,7 +48,8 @@ String agentPlacementDTag(String agentPubkey) => agentPubkey.toLowerCase();
 /// ignored: a phone must never show a placement it cannot vouch for.
 ///
 /// Fields this build does not know are ignored, so a newer relay does not
-/// blank the card on an older phone. `macHands` and `macOnline` are optional.
+/// blank the card on an older phone. That includes `macHands` and `macOnline`,
+/// which older relays still send for the scrapped Mac lending: they are ignored.
 AgentPlacement? parseAgentPlacementHead(NostrEvent event, String relaySelf) {
   final relay = relaySelf.toLowerCase();
   if (!_hex64.hasMatch(relay) ||
@@ -135,11 +105,6 @@ AgentPlacement? parseAgentPlacementHead(NostrEvent event, String relaySelf) {
     return null;
   }
 
-  final macHands = _readMacHands(decoded['macHands']);
-  if (decoded['macHands'] != null && macHands == null) return null;
-  final macOnline = decoded['macOnline'];
-  if (macOnline != null && macOnline is! bool) return null;
-
   return AgentPlacement(
     agent: agent,
     owner: owner,
@@ -147,13 +112,12 @@ AgentPlacement? parseAgentPlacementHead(NostrEvent event, String relaySelf) {
     generation: generation,
     status: status,
     cloudModel: cloudModel as String?,
-    macHands: macHands,
-    macOnline: macOnline == true,
   );
 }
 
 /// The newest placement per agent: the highest generation wins, never the
 /// latest `created_at`, because the relay orders placements by generation.
+/// Heads of one generation (a status refresh) go by the later write.
 Map<String, AgentPlacement> newestAgentPlacements(
   Iterable<NostrEvent> events,
   String relaySelf,
@@ -164,8 +128,8 @@ Map<String, AgentPlacement> newestAgentPlacements(
     final parsed = parseAgentPlacementHead(event, relaySelf);
     if (parsed == null) continue;
     final known = newest[parsed.agent];
-    // `macHands` and `macOnline` do not bump the generation, so a head with
-    // the same generation but a later write is the newer one.
+    // A status refresh does not bump the generation, so a head with the same
+    // generation but a later write is the newer one.
     final isNewer =
         known == null ||
         parsed.generation > known.generation ||
@@ -176,20 +140,6 @@ Map<String, AgentPlacement> newestAgentPlacements(
     newestEvent[parsed.agent] = event;
   }
   return newest;
-}
-
-MacHands? _readMacHands(Object? value) {
-  if (value is! Map) return null;
-  final deviceId = value['deviceId'];
-  final deviceName = value['deviceName'];
-  if (deviceId is! String ||
-      !RegExp(r'^[A-Za-z0-9-]{1,64}$').hasMatch(deviceId) ||
-      deviceName is! String ||
-      deviceName.trim().isEmpty ||
-      deviceName.runes.length > 80) {
-    return null;
-  }
-  return MacHands(deviceId: deviceId, deviceName: deviceName);
 }
 
 /// The event id and author match its signed form.

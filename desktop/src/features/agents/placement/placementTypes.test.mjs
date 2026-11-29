@@ -61,71 +61,8 @@ test("parses the relay-signed head from the contract", () => {
       cloudReady: true,
       cloudModel: "deepseek/deepseek-v4.1-flash",
       configVersion: 7,
-      macHands: null,
-      macOnline: false,
     },
   });
-});
-
-const DEVICE = {
-  deviceId: "11111111-2222-4333-8444-555555555555",
-  deviceName: "Lerato's MacBook Pro",
-};
-
-test("reads macHands and macOnline from the head", () => {
-  const parsed = parsePlacementHead(
-    head({ ...content, macHands: DEVICE, macOnline: true }),
-    relayPubkey,
-  );
-  assert.deepEqual(parsed?.placement.macHands, DEVICE);
-  assert.equal(parsed?.placement.macOnline, true);
-  assert.equal(parsed?.placement.generation, 4);
-});
-
-test("an old relay's head has neither field: lending off, Mac not online", () => {
-  const parsed = parsePlacementHead(head(content), relayPubkey);
-  assert.equal(parsed?.placement.macHands, null);
-  assert.equal(parsed?.placement.macOnline, false);
-});
-
-test("a malformed macHands head is refused, not half-read", () => {
-  for (const bad of [
-    { deviceId: "", deviceName: "Mac" },
-    { deviceId: "has space", deviceName: "Mac" },
-    { deviceId: "a".repeat(65), deviceName: "Mac" },
-    { deviceId: "abc", deviceName: "" },
-    { deviceId: "abc", deviceName: "n".repeat(81) },
-    { deviceId: "abc" },
-    "mac",
-  ]) {
-    assert.equal(
-      parsePlacementHead(head({ ...content, macHands: bad }), relayPubkey),
-      null,
-      JSON.stringify(bad),
-    );
-  }
-  assert.equal(
-    parsePlacementHead(head({ ...content, macOnline: "yes" }), relayPubkey),
-    null,
-  );
-});
-
-test("two heads of one generation: the newer created_at wins, because setMacHands does not bump the generation", () => {
-  const older = head(
-    { ...content, macHands: null },
-    { created_at: 1_764_072_000 },
-  );
-  const newer = head(
-    { ...content, macHands: DEVICE },
-    { created_at: 1_764_072_005 },
-  );
-  for (const order of [
-    [older, newer],
-    [newer, older],
-  ]) {
-    const picked = pickNewestPlacements(order, relayPubkey).get(AGENT);
-    assert.deepEqual(picked?.macHands, DEVICE);
-  }
 });
 
 test("a mac head carries a null status and null model", () => {
@@ -136,6 +73,34 @@ test("a mac head carries a null status and null model", () => {
   assert.equal(parsed?.placement.home, "mac");
   assert.equal(parsed?.placement.status, null);
   assert.equal(parsed?.placement.cloudModel, null);
+});
+
+test("an older relay's head with macHands and macOnline still parses, the fields ignored", () => {
+  const plain = parsePlacementHead(head(content), relayPubkey);
+  const lending = parsePlacementHead(
+    head({
+      ...content,
+      macHands: { deviceId: "mac-1", deviceName: "Lerato's MacBook Pro" },
+      macOnline: true,
+    }),
+    relayPubkey,
+  );
+  assert.ok(lending, "the head is not dropped");
+  assert.deepEqual(lending, plain);
+  assert.equal("macHands" in lending.placement, false);
+  assert.equal("macOnline" in lending.placement, false);
+  const off = parsePlacementHead(
+    head({ ...content, macHands: null, macOnline: false }),
+    relayPubkey,
+  );
+  assert.deepEqual(off, plain);
+});
+
+test("an unknown field is still refused", () => {
+  assert.equal(
+    parsePlacementHead(head({ ...content, somethingElse: 1 }), relayPubkey),
+    null,
+  );
 });
 
 test("rejects a head not signed by the relay", () => {
@@ -194,8 +159,6 @@ test("absence of a head means mac at generation 0", () => {
     cloudReady: false,
     cloudModel: null,
     configVersion: 0,
-    macHands: null,
-    macOnline: false,
   });
 });
 
