@@ -25,7 +25,7 @@ use buzz_core::tenant::TenantContext;
 use buzz_db::relay_members::RemoveResult;
 
 use crate::handlers::member_agents::{
-    archive_agents_of_removed_member, restore_agents_of_returning_member, Snapshot,
+    archive_agents_of_departed_member, restore_agents_of_returning_member, Departure, Snapshot,
 };
 use crate::handlers::side_effects::{
     publish_nip43_member_added, publish_nip43_member_removed, publish_nip43_membership_list,
@@ -422,9 +422,10 @@ async fn execute_relay_admin_command(
                     // member row was deleted is retried: the member is already
                     // gone, so only their agents are left to archive. The
                     // command still answers "member not found".
-                    match archive_agents_of_removed_member(
+                    match archive_agents_of_departed_member(
                         tenant,
                         state,
+                        Departure::Removed,
                         &sender_hex,
                         &target_hex,
                         &event.id.to_hex(),
@@ -469,9 +470,10 @@ async fn execute_relay_admin_command(
             // The result is reported after the membership announcements, so a
             // failed pass does not hide the removal from other clients; sending
             // the removal again retries it.
-            let agents_archived = archive_agents_of_removed_member(
+            let agents_archived = archive_agents_of_departed_member(
                 tenant,
                 state,
+                Departure::Removed,
                 &sender_hex,
                 &target_hex,
                 &event.id.to_hex(),
@@ -1149,7 +1151,7 @@ mod postgres_tests {
         assert_eq!(plain_row.actor, owner_hex);
         assert_eq!(
             plain_row.reason.as_deref(),
-            Some(buzz_db::archived_identities::OWNER_REMOVED_REASON)
+            Some(buzz_db::archived_identities::OWNER_DEPARTED_REASON)
         );
         assert_eq!(plain_row.request_event_id, removal_id);
         let hand_row = rows
@@ -1262,6 +1264,59 @@ mod postgres_tests {
         assert!(
             snapshot_pubkeys(&state, &tenant).await.contains(&agent),
             "the snapshot clients read must list it"
+        );
+    }
+
+    /// A member who leaves by their own request (NIP-43 leave) takes their
+    /// agents with them too, recorded as the owner's own act, and comes back
+    /// with them when an admin adds them again.
+    ///
+    /// Discriminating: fails if the leave path stops archiving, records the
+    /// admin path, or if the add stops restoring an owner-path row.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_member_who_leaves_takes_their_agents_and_gets_them_back_on_return() {
+        let host = format!(
+            "member-agents-leave-{}.example",
+            uuid::Uuid::new_v4().simple()
+        );
+        let (state, tenant) = workspace_profile_test_state(&host, true).await;
+        let owner = Keys::generate();
+        let leaving = Keys::generate();
+        seed_member(&state, &tenant, &owner, "owner").await;
+        seed_member(&state, &tenant, &leaving, "member").await;
+        let leaving_hex = leaving.public_key().to_hex();
+        let agent = seed_agent(&state, &tenant, &leaving).await;
+        let leave_request = "e".repeat(64);
+
+        crate::handlers::ingest::remove_leaving_member(
+            &tenant,
+            &state,
+            &leaving_hex,
+            &leave_request,
+        )
+        .await
+        .expect("the member leaves");
+
+        let rows = state
+            .db
+            .list_archived(tenant.community())
+            .await
+            .expect("list archived");
+        let row = rows
+            .iter()
+            .find(|row| row.pubkey == agent)
+            .expect("the agent of the member who left must be archived");
+        assert_eq!(row.consent_path, "owner");
+        assert_eq!(row.actor, leaving_hex);
+        assert_eq!(row.request_event_id, leave_request);
+        assert!(snapshot_pubkeys(&state, &tenant).await.contains(&agent));
+
+        let (_, added) = submit_member_command(&state, &tenant, &owner, 9030, &leaving_hex).await;
+        assert_eq!(added, Ok(()));
+        assert!(
+            !is_archived(&state, &tenant, &agent).await,
+            "adding the member back must restore the agent"
         );
     }
 }

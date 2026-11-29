@@ -132,10 +132,11 @@ pub async fn list_archived(
         .map_err(crate::error::DbError::from)
 }
 
-/// Reason recorded on an agent that was archived because its owner was removed
-/// from the company. Only rows carrying this reason are restored when the
-/// owner is added back, so an agent someone archived by hand stays archived.
-pub const OWNER_REMOVED_REASON: &str = "owner removed from company";
+/// Reason recorded on an agent that was archived because its owner is no
+/// longer in the company (removed, or left). Only rows carrying this reason are
+/// restored when the owner is added back, so an agent someone archived by hand
+/// stays archived.
+pub const OWNER_DEPARTED_REASON: &str = "owner no longer in company";
 
 /// Most agents handled for one owner in one pass. No real owner comes close;
 /// the bound keeps one removal's work finite. A full page means more may
@@ -145,6 +146,9 @@ pub const OWNER_AGENTS_PASS_LIMIT: i64 = 500;
 /// Archives the agents whose recorded owner is `owner_pubkey` (64-char hex) in
 /// one statement and returns the pubkeys it archived, oldest agent first.
 ///
+/// `consent_path` is `"admin"` when an admin removed the owner and `"owner"`
+/// when the owner left by their own request.
+///
 /// Left alone: an agent that holds its own relay membership (an admin added it
 /// by name, so it does not come and go with its owner) and an agent that is
 /// already archived (its existing row, with its own reason, is kept). The
@@ -153,6 +157,7 @@ pub async fn archive_agents_of_owner(
     pool: &PgPool,
     community_id: CommunityId,
     owner_pubkey: &str,
+    consent_path: &str,
     actor: &str,
     request_event_id: &str,
     limit: i64,
@@ -165,7 +170,7 @@ pub async fn archive_agents_of_owner(
     let rows = sqlx::query(
         "INSERT INTO archived_identities \
          (community_id, pubkey, consent_path, actor, reason, replaced_by, request_event_id) \
-         SELECT u.community_id, encode(u.pubkey, 'hex'), 'admin', $3::text, $4::text, \
+         SELECT u.community_id, encode(u.pubkey, 'hex'), $7::text, $3::text, $4::text, \
                 NULL::text, $5::text \
          FROM users u \
          WHERE u.community_id = $1 \
@@ -186,9 +191,10 @@ pub async fn archive_agents_of_owner(
     .bind(community_id.as_uuid())
     .bind(owner_pubkey)
     .bind(actor)
-    .bind(OWNER_REMOVED_REASON)
+    .bind(OWNER_DEPARTED_REASON)
     .bind(request_event_id)
     .bind(limit)
+    .bind(consent_path)
     .fetch_all(&mut *connection)
     .await?;
 
@@ -199,10 +205,11 @@ pub async fn archive_agents_of_owner(
 }
 
 /// Restores, in one statement, the agents of `owner_pubkey` (64-char hex) that
-/// were archived because the owner was removed, and returns their pubkeys.
+/// were archived because the owner was no longer in the company, and returns
+/// their pubkeys.
 ///
-/// Only rows carrying [`OWNER_REMOVED_REASON`] on the admin path are deleted,
-/// so an agent archived by hand, by its owner or by itself stays archived.
+/// Only rows carrying [`OWNER_DEPARTED_REASON`] are deleted, so an agent
+/// archived for any other reason stays archived.
 pub async fn restore_agents_of_owner(
     pool: &PgPool,
     community_id: CommunityId,
@@ -217,7 +224,6 @@ pub async fn restore_agents_of_owner(
     let rows = sqlx::query(
         "DELETE FROM archived_identities \
          WHERE community_id = $1 \
-           AND consent_path = 'admin' \
            AND reason = $3 \
            AND pubkey IN ( \
                SELECT a.pubkey \
@@ -226,7 +232,6 @@ pub async fn restore_agents_of_owner(
                  ON u.community_id = a.community_id \
                 AND encode(u.pubkey, 'hex') = a.pubkey \
                WHERE a.community_id = $1 \
-                 AND a.consent_path = 'admin' \
                  AND a.reason = $3 \
                  AND u.agent_owner_pubkey = decode($2::text, 'hex') \
                ORDER BY a.archived_at, a.pubkey \
@@ -235,7 +240,7 @@ pub async fn restore_agents_of_owner(
     )
     .bind(community_id.as_uuid())
     .bind(owner_pubkey)
-    .bind(OWNER_REMOVED_REASON)
+    .bind(OWNER_DEPARTED_REASON)
     .bind(limit)
     .fetch_all(&mut *connection)
     .await?;
@@ -315,6 +320,7 @@ impl Db {
         &self,
         community_id: CommunityId,
         owner_pubkey: &str,
+        consent_path: &str,
         actor: &str,
         request_event_id: &str,
         limit: i64,
@@ -323,6 +329,7 @@ impl Db {
             &self.pool,
             community_id,
             owner_pubkey,
+            consent_path,
             actor,
             request_event_id,
             limit,
@@ -474,17 +481,20 @@ mod postgres_tests {
         let others = seed_agent(&pool, community, &other_owner).await;
         let elsewhere = seed_agent(&pool, other_community, &owner).await;
 
-        let first = archive_agents_of_owner(&pool, community, &owner_hex, &actor, &request, 2)
-            .await
-            .expect("first pass");
+        let first =
+            archive_agents_of_owner(&pool, community, &owner_hex, "admin", &actor, &request, 2)
+                .await
+                .expect("first pass");
         assert_eq!(first.len(), 2, "a pass stops at its limit");
-        let second = archive_agents_of_owner(&pool, community, &owner_hex, &actor, &request, 2)
-            .await
-            .expect("second pass");
+        let second =
+            archive_agents_of_owner(&pool, community, &owner_hex, "admin", &actor, &request, 2)
+                .await
+                .expect("second pass");
         assert_eq!(second.len(), 1, "a repeat pass archives the rest");
-        let third = archive_agents_of_owner(&pool, community, &owner_hex, &actor, &request, 2)
-            .await
-            .expect("third pass");
+        let third =
+            archive_agents_of_owner(&pool, community, &owner_hex, "admin", &actor, &request, 2)
+                .await
+                .expect("third pass");
         assert!(third.is_empty(), "nothing is archived twice");
 
         let mut archived: Vec<String> = first.into_iter().chain(second).collect();

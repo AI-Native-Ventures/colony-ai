@@ -1,5 +1,5 @@
-//! What happens to a member's agents when the member leaves the company or
-//! comes back.
+//! What happens to a member's agents when the member is removed from the
+//! company, leaves it, or comes back.
 //!
 //! An agent signs in through its owner's membership (NIP-OA), so once the
 //! owner is removed the agent can no longer connect. It would still be listed
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use buzz_core::tenant::TenantContext;
-use buzz_db::archived_identities::{OWNER_AGENTS_PASS_LIMIT, OWNER_REMOVED_REASON};
+use buzz_db::archived_identities::{OWNER_AGENTS_PASS_LIMIT, OWNER_DEPARTED_REASON};
 
 use crate::handlers::side_effects::{
     publish_nipia_archival_list, publish_nipia_archived, publish_nipia_unarchived,
@@ -38,14 +38,35 @@ pub(super) enum Snapshot {
     Always,
 }
 
+/// How a member stopped being in the company.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Departure {
+    /// An admin or the owner removed them (kind 9031).
+    Removed,
+    /// They left by their own request (NIP-43 leave).
+    Left,
+}
+
+impl Departure {
+    /// The NIP-IA consent path recorded on the archive: an admin acted, or the
+    /// agents' own owner did.
+    fn consent_path(self) -> &'static str {
+        match self {
+            Self::Removed => "admin",
+            Self::Left => "owner",
+        }
+    }
+}
+
 /// Archives the agents of a member who is no longer in the company and
 /// returns how many it archived.
 ///
-/// Does nothing on an open relay: there a removed member can still connect,
-/// and so can their agents.
-pub(super) async fn archive_agents_of_removed_member(
+/// Does nothing on an open relay: there a member who is off the roster can
+/// still connect, and so can their agents.
+pub(super) async fn archive_agents_of_departed_member(
     tenant: &TenantContext,
     state: &Arc<AppState>,
+    departure: Departure,
     actor_hex: &str,
     owner_hex: &str,
     request_event_id: &str,
@@ -60,6 +81,7 @@ pub(super) async fn archive_agents_of_removed_member(
         .archive_agents_of_owner(
             tenant.community(),
             owner_hex,
+            departure.consent_path(),
             actor_hex,
             request_event_id,
             OWNER_AGENTS_PASS_LIMIT,
@@ -72,11 +94,11 @@ pub(super) async fn archive_agents_of_removed_member(
             tenant,
             state,
             agent_hex,
-            "admin",
+            departure.consent_path(),
             actor_hex,
             request_event_id,
             "",
-            Some(OWNER_REMOVED_REASON),
+            Some(OWNER_DEPARTED_REASON),
             None,
         )
         .await
@@ -95,19 +117,19 @@ pub(super) async fn archive_agents_of_removed_member(
         actor = %actor_hex,
         owner = %owner_hex,
         archived = archived.len(),
-        "agents of a removed member archived"
+        "agents of a departed member archived"
     );
 
     if page_is_full(archived.len()) {
         return Err(format!(
-            "{OWNER_AGENTS_PASS_LIMIT} agents were archived and more may remain: send the removal again"
+            "{OWNER_AGENTS_PASS_LIMIT} agents were archived and more may remain: an admin must send the removal again"
         ));
     }
     Ok(archived.len())
 }
 
-/// Restores the agents that were archived when `owner_hex` was removed, and
-/// returns how many it restored. An agent archived for any other reason stays
+/// Restores the agents that were archived when `owner_hex` was removed or
+/// left, and returns how many it restored. An agent archived for any other reason stays
 /// archived.
 pub(super) async fn restore_agents_of_returning_member(
     tenant: &TenantContext,
@@ -167,6 +189,12 @@ fn page_is_full(handled: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removal_is_recorded_as_the_admins_act_and_a_leave_as_the_owners() {
+        assert_eq!(Departure::Removed.consent_path(), "admin");
+        assert_eq!(Departure::Left.consent_path(), "owner");
+    }
 
     #[test]
     fn only_a_full_page_reports_that_more_may_remain() {
