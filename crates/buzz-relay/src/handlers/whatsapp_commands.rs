@@ -2429,6 +2429,7 @@ mod tests {
                 .with_ymd_and_hms(2026, 10, 1, 8, 0, 0)
                 .single()
                 .expect("time"),
+            connection_id: None,
         }
     }
 

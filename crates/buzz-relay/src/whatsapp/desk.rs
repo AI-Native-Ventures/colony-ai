@@ -646,6 +646,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: t(1),
+            connection_id: None,
         }
     }
 

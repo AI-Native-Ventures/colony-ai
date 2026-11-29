@@ -8,6 +8,7 @@
 //! * a pending batch is `held` and the worker only ever reads `queued` and `ready` rows;
 //! * a failed Colony post after a successful send is retried from the database, not lost.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -649,7 +650,7 @@ pub fn choose_number<'a>(
             NumberDecision::Wait
         };
     }
-    if !connections.iter().any(|c| has_template(c)) {
+    if !connections.iter().any(&has_template) {
         return NumberDecision::Skip(format!(
             "template {template_name} is not approved on any connected WhatsApp account"
         ));
@@ -863,20 +864,16 @@ pub async fn process_community(
                 continue;
             }
         };
-        if !tokens.contains_key(&number.id) {
-            match open_access_token(kek, *community.as_uuid(), number) {
-                Ok(token) => {
-                    tokens.insert(number.id, token);
-                }
+        let token: &str = match tokens.entry(number.id) {
+            Entry::Occupied(entry) => entry.into_mut().as_str(),
+            Entry::Vacant(entry) => match open_access_token(kek, *community.as_uuid(), number) {
+                Ok(token) => entry.insert(token).as_str(),
                 Err(error) => {
                     tracing::warn!(%community, connection = %number.id, "whatsapp number token unavailable: {error}");
                     blocked.insert(number.id);
                     continue;
                 }
-            }
-        }
-        let Some(token) = tokens.get(&number.id) else {
-            continue;
+            },
         };
         let lease = Uuid::new_v4();
         let claimed = state
