@@ -17,6 +17,7 @@ const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 /// Downloading a media file can take longer than a JSON call.
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_TEMPLATE_PAGES: usize = 10;
+const MAX_PHONE_NUMBER_PAGES: usize = 5;
 const ERROR_MESSAGE_CHARS: usize = 300;
 
 /// What Meta reports about the sending number.
@@ -30,6 +31,23 @@ pub struct PhoneInfo {
     pub quality_rating: Option<String>,
     /// For example `CONNECTED`.
     pub status: Option<String>,
+}
+
+/// One number of a WhatsApp account as Meta lists it (`GET /{waba}/phone_numbers`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemotePhoneNumber {
+    /// Meta phone number id.
+    pub id: String,
+    /// Number as shown to people.
+    pub display_phone_number: Option<String>,
+    /// Verified business name.
+    pub verified_name: Option<String>,
+    /// `GREEN`, `YELLOW`, `RED` or `UNKNOWN`.
+    pub quality_rating: Option<String>,
+    /// For example `CONNECTED`.
+    pub status: Option<String>,
+    /// `CLOUD_API` or `NOT_APPLICABLE` (a number still on the phone app).
+    pub platform_type: Option<String>,
 }
 
 /// A template as Meta lists it.
@@ -175,6 +193,12 @@ pub trait GraphApi: Send + Sync {
         token: &str,
         waba_id: &str,
     ) -> Result<Vec<RemoteTemplate>, GraphError>;
+    /// `GET /{waba-id}/phone_numbers`: every number of the account.
+    async fn list_phone_numbers(
+        &self,
+        token: &str,
+        waba_id: &str,
+    ) -> Result<Vec<RemotePhoneNumber>, GraphError>;
     /// Send one message; returns the WhatsApp message id.
     async fn send(
         &self,
@@ -332,6 +356,35 @@ pub fn parse_phone_info(body: &Value) -> PhoneInfo {
         quality_rating: text("quality_rating"),
         status: text("status"),
     }
+}
+
+/// Numbers from one `phone_numbers` page. An entry without an id is dropped.
+pub fn parse_phone_numbers(body: &Value) -> Vec<RemotePhoneNumber> {
+    let Some(items) = body.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_str()?.to_owned();
+            if id.is_empty() || id.len() > 64 {
+                return None;
+            }
+            let text = |key: &str| {
+                item.get(key)
+                    .and_then(Value::as_str)
+                    .map(|value| value.chars().take(200).collect::<String>())
+            };
+            Some(RemotePhoneNumber {
+                id,
+                display_phone_number: text("display_phone_number"),
+                verified_name: text("verified_name"),
+                quality_rating: text("quality_rating"),
+                status: text("status"),
+                platform_type: text("platform_type"),
+            })
+        })
+        .collect()
 }
 
 /// Approved templates from one `message_templates` page.
@@ -578,6 +631,41 @@ impl GraphApi for ReqwestGraph {
         Ok(templates)
     }
 
+    async fn list_phone_numbers(
+        &self,
+        token: &str,
+        waba_id: &str,
+    ) -> Result<Vec<RemotePhoneNumber>, GraphError> {
+        let mut numbers = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..MAX_PHONE_NUMBER_PAGES {
+            let mut pairs = vec![
+                (
+                    "fields",
+                    "id,display_phone_number,verified_name,quality_rating,status,\
+                     code_verification_status,name_status,platform_type",
+                ),
+                ("limit", "100"),
+            ];
+            if let Some(cursor) = after.as_deref() {
+                pairs.push(("after", cursor));
+            }
+            let url = self.url_with_query(&format!("{waba_id}/phone_numbers"), &pairs)?;
+            let body = self.call(token, self.client.get(url)).await?;
+            numbers.extend(parse_phone_numbers(&body));
+            // Only the cursor is followed, never a URL Meta hands back (see `list_templates`).
+            after = body
+                .pointer("/paging/cursors/after")
+                .and_then(Value::as_str)
+                .filter(|_| body.pointer("/paging/next").is_some())
+                .map(str::to_owned);
+            if after.is_none() {
+                break;
+            }
+        }
+        Ok(numbers)
+    }
+
     async fn send(
         &self,
         token: &str,
@@ -661,6 +749,24 @@ impl GraphApi for ReqwestGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_numbers_page_is_read_field_by_field() {
+        let body = json!({"data": [
+            {"id": "998947009973995", "display_phone_number": "+27 61 534 0627",
+             "verified_name": "Horizon Systems", "quality_rating": "RED",
+             "status": "CONNECTED", "platform_type": "CLOUD_API"},
+            {"id": "123", "display_phone_number": "+27 65 074 5377", "status": "PENDING"},
+            {"display_phone_number": "no id, dropped"},
+        ]});
+        let numbers = parse_phone_numbers(&body);
+        assert_eq!(numbers.len(), 2);
+        assert_eq!(numbers[0].id, "998947009973995");
+        assert_eq!(numbers[0].quality_rating.as_deref(), Some("RED"));
+        assert_eq!(numbers[0].platform_type.as_deref(), Some("CLOUD_API"));
+        assert_eq!(numbers[1].verified_name, None);
+        assert!(parse_phone_numbers(&json!({})).is_empty());
+    }
 
     #[test]
     fn text_payload_has_the_cloud_api_shape() {

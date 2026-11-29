@@ -3,7 +3,7 @@
 //!
 //! Each test names the guard it depends on; removing that guard makes the test fail.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -41,10 +41,12 @@ use buzz_core::whatsapp_stage::WhatsappStage;
 
 use super::connect;
 use super::graph::{
-    DownloadError, GraphApi, GraphError, MediaInfo, PhoneInfo, RemoteTemplate, SendRequest,
+    DownloadError, GraphApi, GraphError, MediaInfo, PhoneInfo, RemotePhoneNumber, RemoteTemplate,
+    SendRequest,
 };
 use super::inbound::{load_lead_phone_lookup_paged, LeadPhoneMatch};
 use super::media;
+use super::numbers;
 use super::sender;
 use crate::handlers::ingest::{HttpAuthMethod, IngestAuth, IngestError, IngestResult};
 use crate::state::AppState;
@@ -54,6 +56,9 @@ const APP_SECRET: &str = "test-app-secret-not-real";
 const TOKEN: &str = "EAAB-test-token-not-real";
 const PHONE_ID: &str = "1000001";
 const WABA_ID: &str = "2000002";
+const PHONE_ID_2: &str = "1000002";
+const PHONE_ID_3: &str = "1000003";
+const WABA_ID_2: &str = "2000003";
 
 struct FakeGraph {
     pool: PgPool,
@@ -68,6 +73,28 @@ struct FakeGraph {
     intro_body: Mutex<String>,
     media_info: Mutex<Result<MediaInfo, GraphError>>,
     media_download: Mutex<Result<Vec<u8>, DownloadError>>,
+    /// What each phone number id reports, when it is not the default reading.
+    phone_infos: Mutex<HashMap<String, PhoneInfo>>,
+    /// Phone number ids whose token Meta refuses.
+    rejected_phones: Mutex<HashSet<String>>,
+    /// Phone number ids whose webhook override Meta refuses.
+    refused_overrides: Mutex<HashSet<String>>,
+    /// Phone number ids whose every send Meta refuses with this error.
+    send_refusals: Mutex<HashMap<String, GraphError>>,
+    /// The phone number id of every send, parallel to `sends`.
+    send_phones: Mutex<Vec<String>>,
+    /// `(phone number id, callback uri)` of every webhook override.
+    overrides: Mutex<Vec<(String, String)>>,
+    /// Phone number ids whose override was cleared.
+    cleared_phones: Mutex<Vec<String>>,
+    /// Accounts the app was subscribed to, in order.
+    subscribed: Mutex<Vec<String>>,
+    /// `(waba id, token)` of every phone number listing.
+    listed: Mutex<Vec<(String, String)>>,
+    /// What an account lists as its numbers.
+    waba_numbers: Mutex<HashMap<String, Result<Vec<RemotePhoneNumber>, GraphError>>>,
+    /// What an account lists as its templates, when it is not the default `intro`.
+    waba_templates: Mutex<HashMap<String, Vec<RemoteTemplate>>>,
 }
 
 impl FakeGraph {
@@ -87,7 +114,36 @@ impl FakeGraph {
             media_download: Mutex::new(Err(DownloadError::Graph(GraphError::Unavailable(
                 "no media scripted".into(),
             )))),
+            phone_infos: Mutex::new(HashMap::new()),
+            rejected_phones: Mutex::new(HashSet::new()),
+            refused_overrides: Mutex::new(HashSet::new()),
+            send_refusals: Mutex::new(HashMap::new()),
+            send_phones: Mutex::new(Vec::new()),
+            overrides: Mutex::new(Vec::new()),
+            cleared_phones: Mutex::new(Vec::new()),
+            subscribed: Mutex::new(Vec::new()),
+            listed: Mutex::new(Vec::new()),
+            waba_numbers: Mutex::new(HashMap::new()),
+            waba_templates: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// What Meta reports about one phone number from now on.
+    fn set_phone(&self, phone_number_id: &str, display: &str, quality: &str) {
+        self.phone_infos.lock().expect("phone infos lock").insert(
+            phone_number_id.to_string(),
+            PhoneInfo {
+                display_phone_number: Some(display.to_string()),
+                verified_name: Some("Horizon Labs".into()),
+                quality_rating: Some(quality.to_string()),
+                status: Some("CONNECTED".into()),
+            },
+        );
+    }
+
+    /// The phone number id of every send so far.
+    fn send_phone_ids(&self) -> Vec<String> {
+        self.send_phones.lock().expect("send phones lock").clone()
     }
 
     fn script_media(
@@ -121,18 +177,32 @@ impl GraphApi for FakeGraph {
     async fn get_phone_info(
         &self,
         token: &str,
-        _phone_number_id: &str,
+        phone_number_id: &str,
     ) -> Result<PhoneInfo, GraphError> {
         self.tokens_seen
             .lock()
             .expect("tokens lock")
             .push(token.to_string());
-        if self.reject_token.load(Ordering::SeqCst) {
+        if self.reject_token.load(Ordering::SeqCst)
+            || self
+                .rejected_phones
+                .lock()
+                .expect("rejected phones lock")
+                .contains(phone_number_id)
+        {
             return Err(GraphError::Rejected {
                 http_status: 401,
                 code: Some(190),
                 message: "invalid token".into(),
             });
+        }
+        if let Some(info) = self
+            .phone_infos
+            .lock()
+            .expect("phone infos lock")
+            .get(phone_number_id)
+        {
+            return Ok(info.clone());
         }
         Ok(PhoneInfo {
             display_phone_number: Some("+27 82 000 0000".into()),
@@ -145,34 +215,83 @@ impl GraphApi for FakeGraph {
     async fn set_webhook_override(
         &self,
         _token: &str,
-        _phone_number_id: &str,
-        _callback_uri: &str,
+        phone_number_id: &str,
+        callback_uri: &str,
         verify_token: &str,
     ) -> Result<(), GraphError> {
+        if self
+            .refused_overrides
+            .lock()
+            .expect("refused overrides lock")
+            .contains(phone_number_id)
+        {
+            return Err(GraphError::Rejected {
+                http_status: 400,
+                code: Some(100),
+                message: "override refused".into(),
+            });
+        }
         *self.verify_token.lock().expect("verify token lock") = Some(verify_token.to_string());
+        self.overrides
+            .lock()
+            .expect("overrides lock")
+            .push((phone_number_id.to_string(), callback_uri.to_string()));
         Ok(())
     }
 
     async fn clear_webhook_override(
         &self,
         _token: &str,
-        _phone_number_id: &str,
+        phone_number_id: &str,
     ) -> Result<(), GraphError> {
         self.cleared.store(true, Ordering::SeqCst);
+        self.cleared_phones
+            .lock()
+            .expect("cleared phones lock")
+            .push(phone_number_id.to_string());
         Ok(())
     }
 
-    async fn subscribe_app(&self, _token: &str, _waba_id: &str) -> Result<(), GraphError> {
+    async fn subscribe_app(&self, _token: &str, waba_id: &str) -> Result<(), GraphError> {
+        self.subscribed
+            .lock()
+            .expect("subscribed lock")
+            .push(waba_id.to_string());
         Ok(())
+    }
+
+    async fn list_phone_numbers(
+        &self,
+        token: &str,
+        waba_id: &str,
+    ) -> Result<Vec<RemotePhoneNumber>, GraphError> {
+        self.listed
+            .lock()
+            .expect("listed lock")
+            .push((waba_id.to_string(), token.to_string()));
+        self.waba_numbers
+            .lock()
+            .expect("waba numbers lock")
+            .get(waba_id)
+            .cloned()
+            .unwrap_or_else(|| Ok(Vec::new()))
     }
 
     async fn list_templates(
         &self,
         _token: &str,
-        _waba_id: &str,
+        waba_id: &str,
     ) -> Result<Vec<RemoteTemplate>, GraphError> {
         if self.hide_templates.load(Ordering::SeqCst) {
             return Ok(Vec::new());
+        }
+        if let Some(templates) = self
+            .waba_templates
+            .lock()
+            .expect("waba templates lock")
+            .get(waba_id)
+        {
+            return Ok(templates.clone());
         }
         Ok(vec![RemoteTemplate {
             name: "intro".into(),
@@ -187,14 +306,26 @@ impl GraphApi for FakeGraph {
     async fn send(
         &self,
         _token: &str,
-        _phone_number_id: &str,
+        phone_number_id: &str,
         request: &SendRequest,
     ) -> Result<String, GraphError> {
         let wamid = {
             let mut sends = self.sends.lock().expect("sends lock");
             sends.push(request.clone());
+            self.send_phones
+                .lock()
+                .expect("send phones lock")
+                .push(phone_number_id.to_string());
             format!("wamid.FAKE{}", sends.len())
         };
+        if let Some(error) = self
+            .send_refusals
+            .lock()
+            .expect("send refusals lock")
+            .get(phone_number_id)
+        {
+            return Err(error.clone());
+        }
         if let Some(Err(error)) = self
             .send_results
             .lock()
@@ -372,6 +503,16 @@ impl Fixture {
             .id
     }
 
+    /// The company's oldest number as stored now.
+    async fn number(&self) -> buzz_db::whatsapp::WhatsappConnection {
+        self.state
+            .db
+            .whatsapp_get_connection(self.community())
+            .await
+            .expect("connection lookup")
+            .expect("connected")
+    }
+
     async fn outreach_channel(&self) -> Uuid {
         self.state
             .db
@@ -448,13 +589,29 @@ fn signature(secret: &str, body: &[u8]) -> String {
 }
 
 fn inbound(from: &str, wamid: &str, text: &str) -> String {
+    inbound_on(PHONE_ID, from, wamid, text)
+}
+
+/// An inbound text that Meta delivers for one phone number id, sent now.
+fn inbound_on(phone_number_id: &str, from: &str, wamid: &str, text: &str) -> String {
+    inbound_on_at(phone_number_id, from, wamid, text, Utc::now().timestamp())
+}
+
+/// An inbound text for one phone number id with the time (unix seconds) Meta stamped on it.
+fn inbound_on_at(
+    phone_number_id: &str,
+    from: &str,
+    wamid: &str,
+    text: &str,
+    timestamp: i64,
+) -> String {
     json!({"object": "whatsapp_business_account", "entry": [{"id": WABA_ID, "changes": [{
     "field": "messages",
     "value": {
         "messaging_product": "whatsapp",
-        "metadata": {"display_phone_number": "27820000000", "phone_number_id": PHONE_ID},
+        "metadata": {"display_phone_number": "27820000000", "phone_number_id": phone_number_id},
         "contacts": [{"profile": {"name": "Thabo"}, "wa_id": from}],
-        "messages": [{"from": from, "id": wamid, "timestamp": Utc::now().timestamp().to_string(),
+        "messages": [{"from": from, "id": wamid, "timestamp": timestamp.to_string(),
                       "type": "text", "text": {"body": text}}]
     }}]}]})
     .to_string()
@@ -1165,6 +1322,7 @@ async fn a_preexisting_reply_stop_is_inert_in_views_batch_planning_and_claims() 
             .whatsapp_claim_message(
                 fx.community(),
                 rows[0].id,
+                fx.connection_id().await,
                 Uuid::new_v4(),
                 base() + Duration::minutes(2),
                 base(),
@@ -1304,6 +1462,7 @@ async fn a_legacy_reply_stop_with_an_active_contact_opt_out_is_fail_closed() {
             .whatsapp_claim_message(
                 fx.community(),
                 queued.id,
+                fx.connection_id().await,
                 Uuid::new_v4(),
                 base() + Duration::minutes(2),
                 base(),
@@ -1790,6 +1949,7 @@ async fn a_later_opt_out_upgrades_a_legacy_reply_stop_and_blocks_every_sibling_f
             .whatsapp_claim_message(
                 fx.community(),
                 stale_sibling_row.id,
+                fx.connection_id().await,
                 Uuid::new_v4(),
                 base() + Duration::minutes(2),
                 base(),
@@ -1875,6 +2035,7 @@ async fn an_unknown_business_stop_and_never_contact_block_every_send_fence() {
             .whatsapp_claim_message(
                 fx.community(),
                 atomic_business_row.id,
+                fx.connection_id().await,
                 Uuid::new_v4(),
                 base() + Duration::minutes(2),
                 base(),
@@ -1937,6 +2098,7 @@ async fn an_unknown_business_stop_and_never_contact_block_every_send_fence() {
             .whatsapp_claim_message(
                 fx.community(),
                 atomic_never_contact_row.id,
+                fx.connection_id().await,
                 Uuid::new_v4(),
                 base() + Duration::minutes(2),
                 base(),
@@ -2168,7 +2330,14 @@ async fn an_unopenable_token_is_recorded_with_backoff_inline_and_in_sender_repai
         .expect("connection lookup")
         .expect("connected number");
     let repair_at = first_retry_at + Duration::seconds(1);
-    media::repair(&fx.state, &fx.tenant, &connection, None, repair_at).await;
+    media::repair(
+        &fx.state,
+        &fx.tenant,
+        std::slice::from_ref(&connection),
+        None,
+        repair_at,
+    )
+    .await;
     let second = media_of(&fx, wa).await;
     assert_eq!(second.state.as_deref(), Some("pending"));
     assert_eq!(second.attempts, 2);
@@ -2989,6 +3158,7 @@ async fn payment_recovery_requeues_only_eligible_failed_rows_once() {
         .whatsapp_claim_message(
             fx.community(),
             rows_before_pause[1].id,
+            fx.connection_id().await,
             contact_refusal_lease,
             base() - Duration::minutes(19),
             base() - Duration::minutes(20),
@@ -3014,6 +3184,7 @@ async fn payment_recovery_requeues_only_eligible_failed_rows_once() {
         .whatsapp_claim_message(
             fx.community(),
             rows_before_pause[2].id,
+            fx.connection_id().await,
             opted_out_account_lease,
             base() - Duration::minutes(9),
             base() - Duration::minutes(10),
@@ -3056,13 +3227,8 @@ async fn payment_recovery_requeues_only_eligible_failed_rows_once() {
         "the Graph stub recorded the initial definite payment refusal"
     );
     assert!(
-        fx.state
-            .db
-            .whatsapp_ensure_settings(fx.community())
-            .await
-            .expect("settings after account refusal")
-            .send_paused,
-        "GUARD: a 131042 response pauses the connection before more rows can be claimed"
+        fx.number().await.meta_paused,
+        "GUARD: a 131042 response pauses the number before more rows can be claimed"
     );
     let rows = batch_rows(&fx, batch_id).await;
     assert_eq!(
@@ -3078,6 +3244,7 @@ async fn payment_recovery_requeues_only_eligible_failed_rows_once() {
             .whatsapp_claim_message(
                 fx.community(),
                 rows[3].id,
+                fx.connection_id().await,
                 Uuid::new_v4(),
                 base() + Duration::minutes(5),
                 base() + Duration::seconds(4),
@@ -3176,7 +3343,7 @@ async fn the_send_notice_names_the_stop_that_holds_the_queue_now() {
         quality_rating: Some("RED".into()),
         status: Some("CONNECTED".into()),
     };
-    connect::apply_phone_info(&fx.state, &fx.tenant, &red).await;
+    connect::apply_phone_info(&fx.state, &fx.tenant, fx.connection_id().await, &red).await;
 
     let locked = connect::status_view(&fx.state, &fx.tenant)
         .await
@@ -3222,13 +3389,7 @@ async fn the_send_notice_names_the_stop_that_holds_the_queue_now() {
         "a stop that lifts by itself offers no resume action"
     );
     assert_eq!(
-        fx.state
-            .db
-            .whatsapp_ensure_settings(fx.community())
-            .await
-            .expect("settings while the RED rating holds the queue")
-            .account_health_code
-            .as_deref(),
+        fx.number().await.account_health_code.as_deref(),
         Some("131031"),
         "the refusal record itself still waits for an accepted send"
     );
@@ -3260,7 +3421,7 @@ async fn the_send_notice_names_the_stop_that_holds_the_queue_now() {
         quality_rating: Some("GREEN".into()),
         ..red
     };
-    connect::apply_phone_info(&fx.state, &fx.tenant, &green).await;
+    connect::apply_phone_info(&fx.state, &fx.tenant, fx.connection_id().await, &green).await;
     let recovered = connect::status_view(&fx.state, &fx.tenant)
         .await
         .expect("status after the rating recovered");
@@ -3273,13 +3434,7 @@ async fn the_send_notice_names_the_stop_that_holds_the_queue_now() {
 
     fx.run_sender(base() + Duration::minutes(10)).await;
     assert!(
-        fx.state
-            .db
-            .whatsapp_ensure_settings(fx.community())
-            .await
-            .expect("settings after Meta accepted a send")
-            .account_health_code
-            .is_none(),
+        fx.number().await.account_health_code.is_none(),
         "the refusal record still clears on the first accepted send"
     );
 }
@@ -3309,12 +3464,7 @@ async fn engagement_limit_is_contact_only_and_retries_after_the_selected_delay()
         "the first eligible row reaches the Graph stub and is refused only for its contact"
     );
     assert!(
-        !fx.state
-            .db
-            .whatsapp_ensure_settings(fx.community())
-            .await
-            .expect("settings after engagement refusal")
-            .send_paused,
+        !fx.number().await.is_paused(),
         "131049 must never pause the account queue"
     );
     let rows = batch_rows(&fx, batch_id).await;
@@ -4645,6 +4795,7 @@ async fn owner_pause_command_stops_ready_rows_and_never_replays_an_expired_lease
         .whatsapp_claim_message(
             fx.community(),
             rows[0].id,
+            fx.connection_id().await,
             lease,
             base() + Duration::minutes(1),
             base(),
@@ -4709,6 +4860,7 @@ async fn owner_pause_command_stops_ready_rows_and_never_replays_an_expired_lease
             .whatsapp_claim_message(
                 fx.community(),
                 rows[1].id,
+                fx.connection_id().await,
                 Uuid::new_v4(),
                 base() + Duration::minutes(3),
                 base() + Duration::minutes(2),
@@ -4745,6 +4897,7 @@ async fn owner_pause_command_stops_ready_rows_and_never_replays_an_expired_lease
     connect::apply_phone_info(
         &fx.state,
         &fx.tenant,
+        fx.connection_id().await,
         &PhoneInfo {
             display_phone_number: Some("+27 82 000 0000".into()),
             verified_name: Some("Horizon Labs".into()),
@@ -4760,12 +4913,13 @@ async fn owner_pause_command_stops_ready_rows_and_never_replays_an_expired_lease
         .await
         .expect("settings after quality red");
     assert!(quality_red.owner_paused);
-    assert!(quality_red.quality_paused);
+    assert!(fx.number().await.quality_paused);
     assert_eq!(quality_red.pause_reason.as_deref(), Some("owner paused"));
 
     connect::apply_phone_info(
         &fx.state,
         &fx.tenant,
+        fx.connection_id().await,
         &PhoneInfo {
             display_phone_number: Some("+27 82 000 0000".into()),
             verified_name: Some("Horizon Labs".into()),
@@ -4781,7 +4935,7 @@ async fn owner_pause_command_stops_ready_rows_and_never_replays_an_expired_lease
         .await
         .expect("settings after quality recovery");
     assert!(quality_recovered.owner_paused);
-    assert!(!quality_recovered.quality_paused);
+    assert!(!fx.number().await.quality_paused);
     assert!(quality_recovered.send_paused);
 
     fx.command(
@@ -4798,7 +4952,7 @@ async fn owner_pause_command_stops_ready_rows_and_never_replays_an_expired_lease
         .await
         .expect("settings after owner resume");
     assert!(!resumed.owner_paused);
-    assert!(!resumed.quality_paused);
+    assert!(!fx.number().await.quality_paused);
     assert!(!resumed.send_paused);
 }
 
@@ -4822,7 +4976,7 @@ async fn send_now_still_refuses_opted_out_contacts_and_a_stopped_number() {
     // Quality RED stops sending: nothing goes, not even the released rows.
     fx.state
         .db
-        .whatsapp_set_quality_send_paused(fx.community(), true)
+        .whatsapp_set_number_quality_paused(fx.community(), fx.connection_id().await, true)
         .await
         .expect("quality stop");
     fx.run_sender(night()).await;
@@ -4830,7 +4984,7 @@ async fn send_now_still_refuses_opted_out_contacts_and_a_stopped_number() {
 
     fx.state
         .db
-        .whatsapp_set_quality_send_paused(fx.community(), false)
+        .whatsapp_set_number_quality_paused(fx.community(), fx.connection_id().await, false)
         .await
         .expect("quality recovers");
     fx.run_sender(night()).await;
@@ -6681,6 +6835,7 @@ async fn waiting_messages_leave_the_queue_by_industry_and_are_never_sent() {
                 .whatsapp_claim_message(
                     fx.community(),
                     row.id,
+                    fx.connection_id().await,
                     Uuid::new_v4(),
                     base() + Duration::minutes(2),
                     base(),
@@ -6751,4 +6906,1142 @@ async fn waiting_messages_leave_the_queue_by_industry_and_are_never_sent() {
             .all(|to| to == "27821230101" || to == "27821230102"),
         "only the furniture leads are ever sent: {sent_to:?}"
     );
+}
+
+// ── several numbers per company ───────────────────────────────────────────────
+
+impl Fixture {
+    /// Deliver a signed webhook body to ONE number's own URL.
+    async fn deliver_to(&self, connection_id: Uuid, body: &str) -> StatusCode {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/hooks/whatsapp/{connection_id}"))
+            .header(header::HOST, &self.host)
+            .header(
+                "x-hub-signature-256",
+                signature(APP_SECRET, body.as_bytes()),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("webhook request");
+        self.webhook_router()
+            .oneshot(request)
+            .await
+            .expect("webhook response")
+            .status()
+    }
+
+    /// The stored number with this Meta phone number id.
+    async fn connection_for(&self, phone_number_id: &str) -> buzz_db::whatsapp::WhatsappConnection {
+        self.state
+            .db
+            .whatsapp_get_connection_by_phone(self.community(), phone_number_id)
+            .await
+            .expect("connection lookup")
+            .expect("the number is connected")
+    }
+
+    /// Meta phone number ids of the company's numbers, oldest first.
+    async fn phone_ids(&self) -> Vec<String> {
+        self.state
+            .db
+            .whatsapp_list_connections(self.community())
+            .await
+            .expect("connections")
+            .into_iter()
+            .map(|connection| connection.phone_number_id)
+            .collect()
+    }
+
+    /// The number a contact talks to.
+    async fn contact_number(&self, wa_id: &str) -> Option<Uuid> {
+        self.state
+            .db
+            .whatsapp_get_contact(self.community(), wa_id)
+            .await
+            .expect("contact lookup")
+            .expect("contact exists")
+            .connection_id
+    }
+
+    /// The number that carried a message.
+    async fn message_number(&self, message_id: Uuid) -> Option<Uuid> {
+        self.state
+            .db
+            .whatsapp_message_connection(self.community(), message_id)
+            .await
+            .expect("message number lookup")
+    }
+
+    /// The owner releases an approved batch with Send now.
+    async fn release(&self, batch_id: Uuid) {
+        self.command(
+            &self.owner,
+            KIND_WHATSAPP_BATCH_DECISION,
+            send_now(batch_id),
+        )
+        .await
+        .expect("owner releases the batch");
+    }
+
+    async fn status(&self) -> Value {
+        connect::status_view(&self.state, &self.tenant)
+            .await
+            .expect("status")
+    }
+
+    /// The owner pauses or resumes one number through the signed settings command.
+    async fn pause_number(&self, connection_id: Uuid, paused: bool) {
+        self.command(
+            &self.owner,
+            KIND_WHATSAPP_SETTINGS,
+            json!({
+                "v": 1,
+                "numberPause": {"connectionId": connection_id.to_string(), "paused": paused},
+            }),
+        )
+        .await
+        .expect("number pause command");
+    }
+}
+
+/// Add numbers of one WhatsApp account through the production add path, reusing the first
+/// number's key and secret.
+async fn add_numbers(fx: &Fixture, waba_id: &str, phone_ids: &[&str]) -> Value {
+    let ids: Vec<String> = phone_ids.iter().map(|id| (*id).to_string()).collect();
+    let input = numbers::validate_add_input(waba_id, &ids, None, None).expect("valid add input");
+    numbers::add_numbers(&fx.state, &fx.tenant, &fx.owner.public_key(), input)
+        .await
+        .expect("numbers are added")
+}
+
+fn reading(quality: &str) -> PhoneInfo {
+    PhoneInfo {
+        display_phone_number: Some("+27 82 000 0000".into()),
+        verified_name: Some("Horizon Labs".into()),
+        quality_rating: Some(quality.into()),
+        status: Some("CONNECTED".into()),
+    }
+}
+
+/// An approved batch of one named template.
+async fn approved_template_batch(fx: &Fixture, template: &str, numbers: &[&str]) -> Uuid {
+    let batch_id = Uuid::new_v4();
+    fx.command(
+        &fx.owner,
+        KIND_WHATSAPP_BATCH,
+        json!({
+            "v": 1,
+            "batchId": batch_id.to_string(),
+            "template": template,
+            "language": "en",
+            "rows": numbers.iter().map(|n| json!({"to": n, "params": ["Thabo"]})).collect::<Vec<_>>(),
+        }),
+    )
+    .await
+    .expect("owner prepares a template batch");
+    fx.command(
+        &fx.owner,
+        KIND_WHATSAPP_BATCH_DECISION,
+        json!({"v": 1, "batchId": batch_id.to_string(), "decision": "approve"}),
+    )
+    .await
+    .expect("owner approves the template batch");
+    batch_id
+}
+
+/// `(name, accounts)` of each listed template.
+fn template_wabas(templates: &[buzz_db::whatsapp::WhatsappTemplate]) -> Vec<(String, Vec<String>)> {
+    templates
+        .iter()
+        .map(|template| (template.name.clone(), template.waba_ids.clone()))
+        .collect()
+}
+
+fn promo_template() -> RemoteTemplate {
+    RemoteTemplate {
+        name: "promo".into(),
+        language: "en".into(),
+        category: "MARKETING".into(),
+        status: "APPROVED".into(),
+        body: "Hello {{1}}, a promotion from Horizon.".into(),
+        buttons: json!([]),
+    }
+}
+
+/// What the strict status parsers of the desktops before several numbers need.
+fn assert_old_desktops_accept(status: &Value) {
+    let object = status.as_object().expect("the status is an object");
+    assert!(object["connected"].is_boolean(), "{status}");
+    assert!(
+        object["connectionId"].is_null() || object["connectionId"].is_string(),
+        "{status}"
+    );
+    for key in ["dailyNewChatCap", "newChatsSentToday", "accountRetryCount"] {
+        assert!(object[key].as_i64().is_some(), "{key}: {status}");
+    }
+    assert!(object["sendingPaused"].is_boolean(), "{status}");
+    assert!(object["ownerPaused"].is_boolean(), "{status}");
+    assert!(
+        object["pauseReason"].is_null() || object["pauseReason"].is_string(),
+        "{status}"
+    );
+    // Their quality parser throws on anything but these four.
+    assert!(
+        object["quality"].is_null()
+            || matches!(object["quality"].as_str(), Some("GREEN" | "YELLOW" | "RED")),
+        "quality: {}",
+        object["quality"]
+    );
+    for key in [
+        "displayPhoneNumber",
+        "verifiedName",
+        "phoneStatus",
+        "outreachChannelId",
+        "templatesSyncedAt",
+        "webhookUrl",
+    ] {
+        assert!(
+            object[key].is_null() || object[key].is_string(),
+            "{key}: {status}"
+        );
+    }
+    assert!(object["templates"].is_array(), "{status}");
+    for issue in object["issues"].as_array().expect("issues are an array") {
+        for key in ["code", "message", "at"] {
+            assert!(issue[key].is_string(), "issue {key}: {issue}");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_second_and_third_number_join_a_company_that_has_one() {
+    // GUARD: `whatsapp_insert_connection` no longer fences one number per company, and
+    // `numbers::add_numbers` wires each number to its own URL.
+    let fx = fixture().await;
+    let first = fx.connection_for(PHONE_ID).await;
+    fx.graph.set_phone(PHONE_ID_2, "+27 65 074 5377", "GREEN");
+    fx.graph.set_phone(PHONE_ID_3, "+27 64 545 8994", "GREEN");
+    let subscribed_before = fx.graph.subscribed.lock().expect("subscribed").len();
+
+    let added = add_numbers(&fx, WABA_ID, &[PHONE_ID_2, PHONE_ID_3]).await;
+    let results = added["results"].as_array().expect("results");
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|result| result["ok"] == json!(true)));
+    assert_eq!(fx.phone_ids().await, vec![PHONE_ID, PHONE_ID_2, PHONE_ID_3]);
+
+    // Each number has its own URL and its own sealed copy of the key and secret.
+    let second = fx.connection_for(PHONE_ID_2).await;
+    let third = fx.connection_for(PHONE_ID_3).await;
+    assert_eq!(results[0]["connectionId"], json!(second.id.to_string()));
+    assert_ne!(first.id, second.id);
+    let overrides = fx.graph.overrides.lock().expect("overrides").clone();
+    for connection in [&first, &second, &third] {
+        let expected = format!("/hooks/whatsapp/{}", connection.id);
+        assert!(
+            overrides.iter().any(
+                |(phone, uri)| *phone == connection.phone_number_id && uri.ends_with(&expected)
+            ),
+            "{} has its own webhook URL: {overrides:?}",
+            connection.phone_number_id
+        );
+    }
+    let kek = &KEK;
+    let (token, secret) = connect::open_secrets(kek, *fx.community().as_uuid(), &third)
+        .expect("the new number's secrets open under its own id");
+    assert_eq!((token.as_str(), secret.as_str()), (TOKEN, APP_SECRET));
+    assert_ne!(
+        first.sealed_token, third.sealed_token,
+        "each number is sealed on its own"
+    );
+    assert_eq!(
+        fx.graph.subscribed.lock().expect("subscribed").len(),
+        subscribed_before + 1,
+        "the app is subscribed once per account in an add, not once per number"
+    );
+    assert_eq!(
+        fx.state
+            .db
+            .whatsapp_get_connection(fx.community())
+            .await
+            .expect("oldest number")
+            .expect("connected")
+            .id,
+        first.id
+    );
+
+    // The first number keeps working.
+    let batch_id = approved_batch(&fx, &["+27820003501"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(night()).await;
+    assert_eq!(fx.graph.send_phone_ids(), vec![PHONE_ID.to_string()]);
+
+    // A number that is already in the company is refused cleanly and nothing else changes.
+    let again = add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    assert_eq!(again["results"][0]["ok"], json!(false));
+    assert_eq!(
+        again["results"][0]["code"],
+        json!("whatsapp_number_already_connected")
+    );
+    assert_eq!(fx.phone_ids().await.len(), 3);
+    // The first number can no longer be connected a second time either.
+    let input = connect::validate_input(TOKEN, PHONE_ID, WABA_ID, APP_SECRET).expect("input");
+    let error = connect::connect(&fx.state, &fx.tenant, &fx.owner.public_key(), input)
+        .await
+        .expect_err("a company with numbers cannot connect its first number again");
+    assert_eq!(error.code(), "whatsapp_already_connected");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn rows_without_a_number_go_to_the_least_used_sending_number_and_record_it() {
+    // GUARD: `sender::choose_number` and the number recorded by `whatsapp_claim_message`.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2, PHONE_ID_3]).await;
+    let batch_id = approved_batch(&fx, &["+27820003001", "+27820003002", "+27820003003"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(night()).await;
+
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![
+            PHONE_ID.to_string(),
+            PHONE_ID_2.to_string(),
+            PHONE_ID_3.to_string()
+        ],
+        "each number carries one new chat, the oldest first on a tie"
+    );
+    let ids = [
+        fx.connection_for(PHONE_ID).await.id,
+        fx.connection_for(PHONE_ID_2).await.id,
+        fx.connection_for(PHONE_ID_3).await.id,
+    ];
+    for (row, expected) in batch_rows(&fx, batch_id).await.iter().zip(ids) {
+        assert_eq!(
+            fx.message_number(row.id).await,
+            Some(expected),
+            "the claim records the number on the message"
+        );
+        assert_eq!(
+            fx.contact_number(&row.wa_id).await,
+            Some(expected),
+            "and on the contact, in the same step"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_contact_with_a_number_is_served_only_by_it_and_waits_while_it_is_paused() {
+    // GUARD: the pinned branch of `sender::choose_number`, the paused-number filter of
+    // `whatsapp_list_sendable` and the number checks of `whatsapp_claim_message`.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    let first = fx.connection_for(PHONE_ID).await;
+    let second = fx.connection_for(PHONE_ID_2).await;
+    let wa = "27820003101";
+    assert_eq!(
+        fx.deliver_to(
+            second.id,
+            &inbound_on(PHONE_ID_2, wa, "wamid.IN3101", "hello")
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(fx.contact_number(wa).await, Some(second.id));
+
+    fx.pause_number(second.id, true).await;
+    let status = fx.status().await;
+    assert_eq!(
+        status["sendingPaused"],
+        json!(false),
+        "one paused number does not pause the company"
+    );
+    assert_eq!(status["numbers"][1]["sending"], json!(false));
+    assert_eq!(status["numbers"][1]["pauseReason"], json!("owner"));
+
+    // The owner's reply is accepted and waits for its own number.
+    let queued = fx
+        .command(
+            &fx.owner,
+            KIND_WHATSAPP_SEND_REQUEST,
+            json!({
+                "v": 1,
+                "requestId": Uuid::new_v4().to_string(),
+                "to": format!("+{wa}"),
+                "text": "Hi Thabo",
+            }),
+        )
+        .await
+        .expect("the reply is accepted while its number is paused");
+    let row_id = Uuid::parse_str(
+        queued
+            .message
+            .strip_prefix("queued: ")
+            .expect("queued message id"),
+    )
+    .expect("message id");
+    fx.run_sender(Utc::now()).await;
+    assert_eq!(fx.graph.send_count(), 0, "the reply waits for number 2");
+    assert_eq!(
+        fx.state
+            .db
+            .whatsapp_list_sendable(fx.community(), 25)
+            .await
+            .expect("sendable")
+            .len(),
+        0,
+        "a row of a paused number is not offered to the sender"
+    );
+
+    // The final claim refuses the other number and the paused number.
+    for number in [&first, &second] {
+        assert!(
+            !fx.state
+                .db
+                .whatsapp_claim_message(
+                    fx.community(),
+                    row_id,
+                    number.id,
+                    Uuid::new_v4(),
+                    Utc::now() + Duration::minutes(2),
+                    Utc::now(),
+                )
+                .await
+                .expect("claim result"),
+            "{} cannot claim the row of a contact pinned to number 2 while it is paused",
+            number.phone_number_id
+        );
+    }
+
+    // Another contact's row still leaves, from the number that can send.
+    let batch_id = approved_batch(&fx, &["+27820003102"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(night()).await;
+    assert_eq!(fx.graph.send_phone_ids(), vec![PHONE_ID.to_string()]);
+
+    // Resumed, number 2 sends its own contact's reply and nobody else's.
+    fx.pause_number(second.id, false).await;
+    fx.run_sender(Utc::now()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![PHONE_ID.to_string(), PHONE_ID_2.to_string()]
+    );
+    assert_eq!(fx.message_number(row_id).await, Some(second.id));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_paused_numbers_backlog_does_not_crowd_the_other_numbers_out_of_the_page() {
+    // GUARD: the paused-number filter of `whatsapp_list_sendable`. Without it the oldest row
+    // (number 2's) fills the page and the row of the sending number never reaches the sender.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    let first = fx.connection_for(PHONE_ID).await;
+    let second = fx.connection_for(PHONE_ID_2).await;
+    let paused_wa = "27820003201";
+    let sending_wa = "27820003202";
+    assert_eq!(
+        fx.deliver_to(
+            second.id,
+            &inbound_on(PHONE_ID_2, paused_wa, "wamid.IN3201", "hi")
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        fx.deliver_to(
+            first.id,
+            &inbound_on(PHONE_ID, sending_wa, "wamid.IN3202", "hi")
+        )
+        .await,
+        StatusCode::OK
+    );
+    for wa in [paused_wa, sending_wa] {
+        fx.command(
+            &fx.owner,
+            KIND_WHATSAPP_SEND_REQUEST,
+            json!({
+                "v": 1,
+                "requestId": Uuid::new_v4().to_string(),
+                "to": format!("+{wa}"),
+                "text": "Hi",
+            }),
+        )
+        .await
+        .expect("reply accepted");
+    }
+    fx.pause_number(second.id, true).await;
+    let page = fx
+        .state
+        .db
+        .whatsapp_list_sendable(fx.community(), 1)
+        .await
+        .expect("sendable page");
+    assert_eq!(page.len(), 1);
+    assert_eq!(
+        page[0].wa_id, sending_wa,
+        "the one slot goes to the number that can send"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_pause_on_one_number_leaves_the_other_numbers_sending() {
+    // GUARD: per number pauses (`whatsapp_set_number_quality_paused`, `mark_account_unhealthy_in`
+    // and the token pause), per number issues, and the sender continuing past a refused number.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2, PHONE_ID_3]).await;
+    let n1 = fx.connection_for(PHONE_ID).await;
+    let n2 = fx.connection_for(PHONE_ID_2).await;
+    let n3 = fx.connection_for(PHONE_ID_3).await;
+
+    // 1. RED stops number 1 and only number 1.
+    connect::apply_phone_info(&fx.state, &fx.tenant, n1.id, &reading("RED")).await;
+    assert!(fx.connection_for(PHONE_ID).await.quality_paused);
+    assert!(!fx.connection_for(PHONE_ID_2).await.is_paused());
+    let status = fx.status().await;
+    assert_eq!(
+        status["sendingPaused"],
+        json!(false),
+        "two numbers still send"
+    );
+    assert_eq!(
+        status["connectionId"],
+        json!(n2.id.to_string()),
+        "the singletons describe the first number that can send"
+    );
+    assert_eq!(status["numbers"][0]["sending"], json!(false));
+    assert_eq!(status["numbers"][0]["pauseReason"], json!("quality"));
+    assert_eq!(status["numbers"][1]["sending"], json!(true));
+    assert_old_desktops_accept(&status);
+
+    // 2. Number 2 reading GREEN cannot lift number 1's RED stop.
+    connect::apply_phone_info(&fx.state, &fx.tenant, n2.id, &reading("GREEN")).await;
+    assert!(
+        fx.connection_for(PHONE_ID).await.quality_paused,
+        "GUARD: another number's GREEN reading never clears this number's stop"
+    );
+
+    // 3. Number 2's YELLOW issue does not overwrite number 1's RED issue.
+    connect::apply_phone_info(&fx.state, &fx.tenant, n2.id, &reading("YELLOW")).await;
+    let issues = fx
+        .state
+        .db
+        .whatsapp_ensure_settings(fx.community())
+        .await
+        .expect("settings")
+        .issues;
+    assert!(
+        connect::has_number_issue(&issues, "quality_red", n1.id),
+        "{issues}"
+    );
+    assert!(
+        connect::has_number_issue(&issues, "quality_yellow", n2.id),
+        "{issues}"
+    );
+    assert!(
+        !connect::has_number_issue(&issues, "quality_red", n2.id),
+        "{issues}"
+    );
+    connect::apply_phone_info(&fx.state, &fx.tenant, n2.id, &reading("GREEN")).await;
+
+    // 4. A batch goes out only from the numbers that can send.
+    let batch_id = approved_batch(&fx, &["+27820003301", "+27820003302"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(night()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![PHONE_ID_2.to_string(), PHONE_ID_3.to_string()],
+        "number 1 is stopped, so its rows go from the other two"
+    );
+
+    // 5. Meta refuses number 2's account: number 2 stops, number 3 keeps sending in the
+    // same pass.
+    fx.graph.send_refusals.lock().expect("refusals").insert(
+        PHONE_ID_2.to_string(),
+        GraphError::Rejected {
+            http_status: 400,
+            code: Some(131_042),
+            message: "Business eligibility payment issue".into(),
+        },
+    );
+    let batch_id = approved_batch(&fx, &["+27820003303", "+27820003304"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(night()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![
+            PHONE_ID_2.to_string(),
+            PHONE_ID_3.to_string(),
+            PHONE_ID_2.to_string(),
+            PHONE_ID_3.to_string()
+        ],
+        "number 2 was refused and number 3 sent in the same pass"
+    );
+    assert!(fx.connection_for(PHONE_ID_2).await.meta_paused);
+    assert!(!fx.connection_for(PHONE_ID_3).await.is_paused());
+    assert!(fx.connection_for(PHONE_ID).await.quality_paused);
+    let states: Vec<String> = batch_rows(&fx, batch_id)
+        .await
+        .into_iter()
+        .map(|row| row.state)
+        .collect();
+    assert_eq!(states, vec!["failed", "sent"]);
+    let status = fx.status().await;
+    assert_eq!(status["sendingPaused"], json!(false));
+    assert_eq!(status["numbers"][1]["pauseReason"], json!("meta"));
+    assert_eq!(
+        status["sendHealth"]["connectionId"],
+        json!(n2.id.to_string()),
+        "the account notice names the number Meta refused"
+    );
+
+    // 6. An expired key stops number 3 only. Number 1 keeps reading RED at Meta.
+    fx.graph.set_phone(PHONE_ID, "+27 61 534 0627", "RED");
+    fx.graph
+        .rejected_phones
+        .lock()
+        .expect("rejected phones")
+        .insert(PHONE_ID_3.to_string());
+    connect::refresh_phone_info(&fx.state, &fx.tenant)
+        .await
+        .expect("one refused key does not fail the refresh");
+    assert!(fx.connection_for(PHONE_ID_3).await.token_paused);
+    assert!(!fx.connection_for(PHONE_ID_2).await.token_paused);
+    assert!(fx.connection_for(PHONE_ID).await.quality_paused);
+    let issues = fx
+        .state
+        .db
+        .whatsapp_ensure_settings(fx.community())
+        .await
+        .expect("settings")
+        .issues;
+    assert!(
+        connect::has_number_issue(&issues, "token_expired", n3.id),
+        "{issues}"
+    );
+    assert!(
+        !connect::has_number_issue(&issues, "token_expired", n2.id),
+        "{issues}"
+    );
+    let status = fx.status().await;
+    assert_eq!(
+        status["sendingPaused"],
+        json!(true),
+        "the company is paused only when no number can send"
+    );
+    assert_eq!(status["numbers"][2]["pauseReason"], json!("token"));
+    assert_eq!(
+        status["pauseReason"],
+        json!("Quality rating is RED. Sending stopped.")
+    );
+    assert_old_desktops_accept(&status);
+
+    // 7. Meta restored number 2's account: resuming lifts only that stop.
+    fx.command(
+        &fx.owner,
+        KIND_WHATSAPP_SETTINGS,
+        json!({"v": 1, "resumeAndRetry": true}),
+    )
+    .await
+    .expect("the owner resumes after the payment fix");
+    assert!(!fx.connection_for(PHONE_ID_2).await.meta_paused);
+    assert!(fx.connection_for(PHONE_ID_3).await.token_paused);
+    assert!(fx.connection_for(PHONE_ID).await.quality_paused);
+    assert_eq!(fx.status().await["sendingPaused"], json!(false));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn an_inbound_message_moves_the_contact_to_the_receiving_number_and_the_reply_leaves_from_it()
+{
+    // GUARD: the number written by `whatsapp_record_inbound_safety` and the message number set
+    // in `inbound::handle_message`.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    let first = fx.connection_for(PHONE_ID).await;
+    let second = fx.connection_for(PHONE_ID_2).await;
+    let wa = "27820004001";
+    let now = Utc::now().timestamp();
+
+    assert_eq!(
+        fx.deliver_to(
+            first.id,
+            &inbound_on_at(PHONE_ID, wa, "wamid.IN4001", "hello", now - 60)
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(fx.contact_number(wa).await, Some(first.id));
+    let thread = fx.thread(wa).await;
+    assert_eq!(
+        fx.message_number(thread[0].id).await,
+        Some(first.id),
+        "the message records the number that received it"
+    );
+
+    // A later message on number 2 moves the contact there.
+    assert_eq!(
+        fx.deliver_to(
+            second.id,
+            &inbound_on_at(PHONE_ID_2, wa, "wamid.IN4002", "are you there", now)
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(fx.contact_number(wa).await, Some(second.id));
+
+    // An older message redelivered on number 1 does not move it back.
+    assert_eq!(
+        fx.deliver_to(
+            first.id,
+            &inbound_on_at(PHONE_ID, wa, "wamid.IN4000", "first hello", now - 600)
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        fx.contact_number(wa).await,
+        Some(second.id),
+        "the latest inbound wins"
+    );
+
+    // The owner's reply leaves from number 2.
+    fx.command(
+        &fx.owner,
+        KIND_WHATSAPP_SEND_REQUEST,
+        json!({
+            "v": 1,
+            "requestId": Uuid::new_v4().to_string(),
+            "to": format!("+{wa}"),
+            "text": "Yes, I am here",
+        }),
+    )
+    .await
+    .expect("the reply is accepted");
+    fx.run_sender(Utc::now()).await;
+    assert_eq!(fx.graph.send_phone_ids(), vec![PHONE_ID_2.to_string()]);
+
+    // The contact views name the number.
+    let view =
+        crate::api::whatsapp::thread_view(&fx.state, fx.community(), wa, 50, true, Utc::now())
+            .await
+            .expect("thread view");
+    assert_eq!(view["contact"]["numberId"], json!(second.id.to_string()));
+    assert_eq!(view["contact"]["fromNumber"], json!("+27 82 000 0000"));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn templates_sync_per_account_and_a_template_only_leaves_from_a_number_whose_account_has_it()
+{
+    // GUARD: `whatsapp_replace_templates` scoped to one account, and the template rule of
+    // `sender::choose_number`.
+    let fx = fixture().await;
+    fx.graph
+        .waba_templates
+        .lock()
+        .expect("waba templates")
+        .insert(WABA_ID_2.to_string(), vec![promo_template()]);
+    add_numbers(&fx, WABA_ID_2, &[PHONE_ID_2]).await;
+
+    let templates = fx
+        .state
+        .db
+        .whatsapp_list_templates(fx.community())
+        .await
+        .expect("templates");
+    assert_eq!(
+        template_wabas(&templates),
+        vec![
+            ("intro".to_string(), vec![WABA_ID.to_string()]),
+            ("promo".to_string(), vec![WABA_ID_2.to_string()]),
+        ]
+    );
+
+    // A sync of every account wipes nobody's templates.
+    connect::sync_templates(&fx.state, &fx.tenant)
+        .await
+        .expect("sync every account");
+    let templates = fx
+        .state
+        .db
+        .whatsapp_list_templates(fx.community())
+        .await
+        .expect("templates");
+    assert_eq!(templates.len(), 2);
+
+    // When account 2 lists nothing, only account 2's templates go.
+    fx.graph
+        .waba_templates
+        .lock()
+        .expect("waba templates")
+        .insert(WABA_ID_2.to_string(), Vec::new());
+    connect::sync_templates(&fx.state, &fx.tenant)
+        .await
+        .expect("sync again");
+    let templates = fx
+        .state
+        .db
+        .whatsapp_list_templates(fx.community())
+        .await
+        .expect("templates");
+    assert_eq!(
+        template_wabas(&templates),
+        vec![("intro".to_string(), vec![WABA_ID.to_string()])],
+        "GUARD: account 2's sync never deletes account 1's templates"
+    );
+    let status_templates = fx.status().await["templates"].clone();
+    assert_eq!(status_templates[0]["wabaIds"], json!([WABA_ID]));
+
+    fx.graph
+        .waba_templates
+        .lock()
+        .expect("waba templates")
+        .insert(WABA_ID_2.to_string(), vec![promo_template()]);
+    connect::sync_templates(&fx.state, &fx.tenant)
+        .await
+        .expect("sync restores promo");
+
+    // `intro` exists only on account 1, so both rows leave from number 1 even though number 2
+    // has sent fewer chats.
+    let intro = approved_batch(&fx, &["+27820003401", "+27820003402"]).await;
+    fx.release(intro).await;
+    fx.run_sender(night()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![PHONE_ID.to_string(), PHONE_ID.to_string()]
+    );
+    // `promo` exists only on account 2: it leaves from number 2 although number 1 is older.
+    let promo = approved_template_batch(&fx, "promo", &["+27820003403"]).await;
+    fx.release(promo).await;
+    fx.run_sender(night()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids().last().map(String::as_str),
+        Some(PHONE_ID_2)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn removing_one_number_deletes_only_that_row_and_a_failed_add_rolls_back_only_that_number() {
+    // GUARD: `whatsapp_remove_connection` deletes one row, and `wire_number` rolls back only
+    // the number that failed.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    let first = fx.connection_for(PHONE_ID).await;
+    let second = fx.connection_for(PHONE_ID_2).await;
+
+    // A failed add rolls back only the failed number: the first of two stays.
+    fx.graph
+        .refused_overrides
+        .lock()
+        .expect("refused overrides")
+        .insert(PHONE_ID_3.to_string());
+    let added = add_numbers(&fx, WABA_ID, &["1000004", PHONE_ID_3]).await;
+    assert_eq!(added["results"][0]["ok"], json!(true));
+    assert_eq!(added["results"][1]["ok"], json!(false));
+    assert_eq!(
+        fx.phone_ids().await,
+        vec![
+            PHONE_ID.to_string(),
+            PHONE_ID_2.to_string(),
+            "1000004".to_string()
+        ],
+        "the failed number left no row and the other numbers are untouched"
+    );
+
+    // A contact on each of the first two numbers.
+    let on_first = "27820003601";
+    let on_second = "27820003602";
+    assert_eq!(
+        fx.deliver_to(
+            first.id,
+            &inbound_on(PHONE_ID, on_first, "wamid.IN3601", "hi")
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        fx.deliver_to(
+            second.id,
+            &inbound_on(PHONE_ID_2, on_second, "wamid.IN3602", "hi")
+        )
+        .await,
+        StatusCode::OK
+    );
+    let history = fx.thread(on_second).await;
+    assert_eq!(history.len(), 1);
+
+    numbers::remove_number(&fx.state, &fx.tenant, second.id)
+        .await
+        .expect("remove number 2");
+    assert_eq!(
+        fx.phone_ids().await,
+        vec![PHONE_ID.to_string(), "1000004".to_string()],
+        "only number 2's row is gone"
+    );
+    assert_eq!(
+        *fx.graph.cleared_phones.lock().expect("cleared phones"),
+        vec![PHONE_ID_2.to_string()],
+        "only number 2's webhook override was cleared"
+    );
+    assert_eq!(
+        fx.contact_number(on_second).await,
+        None,
+        "its contacts lose the number"
+    );
+    assert_eq!(fx.contact_number(on_first).await, Some(first.id));
+    assert_eq!(
+        fx.thread(on_second).await.len(),
+        1,
+        "the message history stays"
+    );
+    // Number 1 still receives.
+    assert_eq!(
+        fx.deliver_to(
+            first.id,
+            &inbound_on(PHONE_ID, on_first, "wamid.IN3603", "again")
+        )
+        .await,
+        StatusCode::OK
+    );
+    // The removed number's URL is gone.
+    assert_eq!(
+        fx.deliver_to(
+            second.id,
+            &inbound_on(PHONE_ID_2, on_second, "wamid.IN3604", "x")
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    let missing = numbers::remove_number(&fx.state, &fx.tenant, second.id)
+        .await
+        .expect_err("a removed number cannot be removed again");
+    assert_eq!(missing.code(), "whatsapp_number_not_found");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn the_status_lists_every_number_and_old_desktops_still_parse_it() {
+    // GUARD: `connect::status_view` keeps its singletons meaning what they meant, never shows
+    // UNKNOWN quality, and adds `numbers`.
+    let fx = fixture().await;
+    fx.graph.set_phone(PHONE_ID, "+27 61 534 0627", "GREEN");
+    fx.graph.set_phone(PHONE_ID_2, "+27 65 074 5377", "YELLOW");
+    fx.graph.set_phone(PHONE_ID_3, "+27 64 545 8994", "UNKNOWN");
+    connect::refresh_phone_info(&fx.state, &fx.tenant)
+        .await
+        .expect("refresh the first number");
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2, PHONE_ID_3]).await;
+    let n1 = fx.connection_for(PHONE_ID).await;
+    let n2 = fx.connection_for(PHONE_ID_2).await;
+
+    let status = fx.status().await;
+    assert_old_desktops_accept(&status);
+    let numbers = status["numbers"].as_array().expect("numbers");
+    assert_eq!(numbers.len(), 3);
+    assert_eq!(
+        numbers
+            .iter()
+            .map(|number| number["displayPhoneNumber"].as_str().expect("number"))
+            .collect::<Vec<_>>(),
+        vec!["+27 61 534 0627", "+27 65 074 5377", "+27 64 545 8994"],
+        "oldest first"
+    );
+    for number in numbers {
+        for key in [
+            "connectionId",
+            "displayPhoneNumber",
+            "verifiedName",
+            "wabaId",
+            "quality",
+            "phoneStatus",
+            "sending",
+            "pauseReason",
+            "pauseDetail",
+            "newChatsSentToday",
+        ] {
+            assert!(number.get(key).is_some(), "{key} is in {number}");
+        }
+        assert_eq!(number["wabaId"], json!(WABA_ID));
+        assert_eq!(number["sending"], json!(true));
+        assert!(number["pauseReason"].is_null() && number["pauseDetail"].is_null());
+    }
+    assert_eq!(numbers[1]["quality"], json!("YELLOW"));
+    assert_eq!(
+        numbers[2]["quality"],
+        Value::Null,
+        "an unrated number is null, never UNKNOWN"
+    );
+    assert_eq!(status["connectionId"], json!(n1.id.to_string()));
+    assert_eq!(status["quality"], json!("GREEN"));
+    assert_eq!(status["connected"], json!(true));
+    assert_eq!(status["sendingPaused"], json!(false));
+    assert_eq!(status["pauseReason"], Value::Null);
+
+    // The singletons follow the first number that can send.
+    fx.pause_number(n1.id, true).await;
+    let status = fx.status().await;
+    assert_eq!(status["connectionId"], json!(n2.id.to_string()));
+    assert_eq!(status["quality"], json!("YELLOW"));
+    assert_eq!(status["numbers"][0]["pauseReason"], json!("owner"));
+    assert_eq!(status["numbers"][0]["pauseDetail"], json!("owner paused"));
+    assert_eq!(status["sendingPaused"], json!(false));
+    assert_old_desktops_accept(&status);
+
+    // The company total counts every number's new chats.
+    let batch_id = approved_batch(&fx, &["+27820003701", "+27820003702"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(Utc::now()).await;
+    let status = fx.status().await;
+    assert_eq!(status["newChatsSentToday"], json!(2));
+    assert_eq!(status["numbers"][1]["newChatsSentToday"], json!(1));
+    assert_eq!(status["numbers"][2]["newChatsSentToday"], json!(1));
+    assert_eq!(status["numbers"][0]["newChatsSentToday"], json!(0));
+
+    // Every number paused is a paused company, with a reason.
+    for number in [PHONE_ID_2, PHONE_ID_3] {
+        fx.pause_number(fx.connection_for(number).await.id, true)
+            .await;
+    }
+    let status = fx.status().await;
+    assert_eq!(status["sendingPaused"], json!(true));
+    assert_eq!(status["pauseReason"], json!("owner paused"));
+    assert_eq!(
+        status["ownerPaused"],
+        json!(false),
+        "this is not the company wide pause"
+    );
+    assert_old_desktops_accept(&status);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn available_numbers_come_from_meta_with_ready_and_in_colony_marked() {
+    // GUARD: `numbers::available_numbers` and `numbers::graph_error_for_waba`.
+    let fx = fixture().await;
+    let n1 = fx.connection_for(PHONE_ID).await;
+    let listing = |id: &str, platform: &str, status: &str, quality: &str| RemotePhoneNumber {
+        id: id.into(),
+        display_phone_number: Some(format!("+27 {id}")),
+        verified_name: Some("Horizon Systems".into()),
+        quality_rating: Some(quality.into()),
+        status: Some(status.into()),
+        platform_type: Some(platform.into()),
+    };
+    fx.graph.waba_numbers.lock().expect("waba numbers").insert(
+        WABA_ID.to_string(),
+        Ok(vec![
+            listing(PHONE_ID, "CLOUD_API", "CONNECTED", "RED"),
+            listing("1000009", "CLOUD_API", "CONNECTED", "UNKNOWN"),
+            listing("1000010", "NOT_APPLICABLE", "PENDING", "GREEN"),
+        ]),
+    );
+
+    // No account named: every connected account, with the stored key.
+    let input = numbers::validate_available_input(None, None).expect("input");
+    let all = numbers::available_numbers(&fx.state, &fx.tenant, input)
+        .await
+        .expect("available numbers");
+    let accounts = all["accounts"].as_array().expect("accounts");
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["wabaId"], json!(WABA_ID));
+    let listed = accounts[0]["numbers"].as_array().expect("numbers");
+    assert_eq!(
+        listed[0]["connectionId"],
+        json!(n1.id.to_string()),
+        "already in Colony"
+    );
+    assert_eq!(listed[0]["quality"], json!("RED"));
+    assert_eq!(listed[0]["ready"], json!(true));
+    assert_eq!(listed[1]["connectionId"], Value::Null);
+    assert_eq!(listed[1]["ready"], json!(true));
+    assert_eq!(listed[1]["quality"], Value::Null, "never UNKNOWN");
+    assert_eq!(
+        listed[2]["ready"],
+        json!(false),
+        "a number still on the phone app is not ready"
+    );
+    assert_eq!(
+        fx.graph.listed.lock().expect("listed").clone(),
+        vec![(WABA_ID.to_string(), TOKEN.to_string())]
+    );
+
+    // Another account with a key given in the request.
+    let input =
+        numbers::validate_available_input(Some(WABA_ID_2), Some("EAAB-other-key")).expect("input");
+    let other = numbers::available_numbers(&fx.state, &fx.tenant, input)
+        .await
+        .expect("another account");
+    assert_eq!(other["accounts"][0]["wabaId"], json!(WABA_ID_2));
+    assert_eq!(
+        fx.graph.listed.lock().expect("listed").last().cloned(),
+        Some((WABA_ID_2.to_string(), "EAAB-other-key".to_string()))
+    );
+
+    // Without a key the stored key of an existing number is used.
+    let input = numbers::validate_available_input(Some(WABA_ID_2), None).expect("input");
+    numbers::available_numbers(&fx.state, &fx.tenant, input)
+        .await
+        .expect("another account with the stored key");
+    assert_eq!(
+        fx.graph.listed.lock().expect("listed").last().cloned(),
+        Some((WABA_ID_2.to_string(), TOKEN.to_string()))
+    );
+
+    // Meta refusing the account is its own plain error, not a key problem.
+    fx.graph.waba_numbers.lock().expect("waba numbers").insert(
+        "2000004".to_string(),
+        Err(GraphError::Rejected {
+            http_status: 400,
+            code: Some(100),
+            message: "Unsupported get request".into(),
+        }),
+    );
+    let input = numbers::validate_available_input(Some("2000004"), None).expect("input");
+    let error = numbers::available_numbers(&fx.state, &fx.tenant, input)
+        .await
+        .expect_err("the account is not visible");
+    assert_eq!(error.code(), "whatsapp_waba_not_visible");
+    assert!(
+        error.message().contains("system user"),
+        "{}",
+        error.message()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_webhook_account_update_refreshes_every_number_of_that_account_only() {
+    // GUARD: `inbound::process_payload` refreshes by account (`refresh_waba_phone_info`).
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    add_numbers(&fx, WABA_ID_2, &[PHONE_ID_3]).await;
+    fx.graph.set_phone(PHONE_ID, "+27 61 534 0627", "RED");
+    fx.graph.set_phone(PHONE_ID_2, "+27 65 074 5377", "YELLOW");
+    fx.graph.set_phone(PHONE_ID_3, "+27 64 545 8994", "RED");
+    let first = fx.connection_for(PHONE_ID).await;
+
+    let payload = json!({"object": "whatsapp_business_account", "entry": [{"id": WABA_ID,
+        "changes": [{"field": "account_update", "value": {"event": "VERIFIED_ACCOUNT"}}]}]})
+    .to_string();
+    assert_eq!(fx.deliver_to(first.id, &payload).await, StatusCode::OK);
+
+    let n1 = fx.connection_for(PHONE_ID).await;
+    let n2 = fx.connection_for(PHONE_ID_2).await;
+    let n3 = fx.connection_for(PHONE_ID_3).await;
+    assert_eq!(n1.quality_rating, "RED");
+    assert!(n1.quality_paused);
+    assert_eq!(
+        n2.quality_rating, "YELLOW",
+        "the other number of the account is refreshed too"
+    );
+    assert_eq!(
+        n3.quality_rating, "GREEN",
+        "a number of another account is not read by this account's update"
+    );
+    assert!(!n3.quality_paused);
 }

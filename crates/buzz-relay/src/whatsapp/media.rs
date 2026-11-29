@@ -133,6 +133,7 @@ async fn store(
 async fn process_one(
     state: &Arc<AppState>,
     tenant: &TenantContext,
+    connection: &WhatsappConnection,
     token: Result<&str, &'static str>,
     media: &WhatsappMedia,
     now: DateTime<Utc>,
@@ -194,7 +195,7 @@ async fn process_one(
         }
         Err(Failure::Retry(reason)) => {
             if reason == "token" {
-                note_token_expired(state, tenant).await;
+                note_token_expired(state, tenant, connection).await;
             }
             record_retry(state, tenant, media, &reason, now).await;
         }
@@ -290,7 +291,7 @@ pub async fn fetch_inline(
         .as_ref()
         .map(|token| token.as_str())
         .map_err(|reason| *reason);
-    let attempt = process_one(state, tenant, token, &media, Utc::now());
+    let attempt = process_one(state, tenant, connection, token, &media, Utc::now());
     if tokio::time::timeout(INLINE_DEADLINE, attempt)
         .await
         .is_err()
@@ -304,7 +305,7 @@ pub async fn fetch_inline(
 pub async fn repair(
     state: &Arc<AppState>,
     tenant: &TenantContext,
-    connection: &WhatsappConnection,
+    connections: &[WhatsappConnection],
     channel_id: Option<Uuid>,
     now: DateTime<Utc>,
 ) {
@@ -315,13 +316,26 @@ pub async fn repair(
         .await
     {
         Ok(due) if !due.is_empty() => {
-            let token = open_token(state, tenant, connection);
-            let token = token
-                .as_ref()
-                .map(|token| token.as_str())
-                .map_err(|reason| *reason);
             for media in &due {
-                process_one(state, tenant, token, media, now).await;
+                // A file is fetched with the token of the number that received it. A message
+                // with no recorded number (or a number removed since) uses the oldest number.
+                let recorded = state
+                    .db
+                    .whatsapp_message_connection(community, media.message_id)
+                    .await
+                    .unwrap_or(None);
+                let Some(connection) = recorded
+                    .and_then(|id| connections.iter().find(|connection| connection.id == id))
+                    .or_else(|| connections.first())
+                else {
+                    continue;
+                };
+                let token = open_token(state, tenant, connection);
+                let token = token
+                    .as_ref()
+                    .map(|token| token.as_str())
+                    .map_err(|reason| *reason);
+                process_one(state, tenant, connection, token, media, now).await;
             }
         }
         Ok(_) => {}
@@ -364,7 +378,9 @@ mod tests {
 
     use async_trait::async_trait;
 
-    use super::super::graph::{MediaInfo, PhoneInfo, RemoteTemplate, SendRequest};
+    use super::super::graph::{
+        MediaInfo, PhoneInfo, RemotePhoneNumber, RemoteTemplate, SendRequest,
+    };
     use super::*;
 
     /// A Graph API that answers the two media calls from a script and counts them.
@@ -425,6 +441,13 @@ mod tests {
             _: &str,
             _: &str,
         ) -> Result<Vec<RemoteTemplate>, GraphError> {
+            unimplemented!("not used by media")
+        }
+        async fn list_phone_numbers(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<RemotePhoneNumber>, GraphError> {
             unimplemented!("not used by media")
         }
         async fn send(&self, _: &str, _: &str, _: &SendRequest) -> Result<String, GraphError> {

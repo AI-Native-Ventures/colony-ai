@@ -33,7 +33,7 @@ use buzz_db::whatsapp::{
 
 use super::ingest::{IngestAuth, IngestError, IngestResult};
 use crate::state::AppState;
-use crate::whatsapp::connect::sync_templates;
+use crate::whatsapp::connect::{company_pause_reason, sync_templates};
 use crate::whatsapp::inbound::{load_lead_phone_lookup, LeadPhoneLookup, LeadPhoneMatch};
 use crate::whatsapp::policy::{
     account_retry_error_codes, clean_title, contact_label, e164, is_contact_engagement_limit,
@@ -178,6 +178,9 @@ struct SettingsCommand {
     /// new message row, so the original idempotency keys continue to fence the resend.
     #[serde(default)]
     resume_and_retry: bool,
+    /// Owner or admin pause (or resume) of ONE number. The other numbers keep sending.
+    #[serde(default)]
+    number_pause: Option<NumberPauseCommand>,
 }
 
 impl SettingsCommand {
@@ -187,7 +190,18 @@ impl SettingsCommand {
             && self.sync_templates != Some(true)
             && self.template_title.is_none()
             && !self.resume_and_retry
+            && self.number_pause.is_none()
     }
+}
+
+/// Pause or resume one number.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NumberPauseCommand {
+    /// Connection id of the number.
+    connection_id: String,
+    /// `true` pauses the number, `false` resumes it.
+    paused: bool,
 }
 
 /// Rename a template (owner or admin) or propose a better title (any Outreach member).
@@ -1010,10 +1024,17 @@ async fn handle_draft_decision(
             )
             .await
             .map_err(internal)?;
+        // The company counts as paused when the owner paused everything or no number can send.
+        let connections = state
+            .db
+            .whatsapp_list_connections(community)
+            .await
+            .map_err(internal)?;
+        let pause = company_pause_reason(&settings, &connections);
         let plan = check_send(&SendContext {
             contact: contact.as_ref(),
-            send_paused: settings.send_paused,
-            pause_reason: settings.pause_reason.as_deref(),
+            send_paused: pause.is_some(),
+            pause_reason: pause.as_deref(),
             pending_outbound: pending,
             now: Utc::now(),
             is_owner_admin: true,
@@ -2059,6 +2080,7 @@ async fn audit_sending_pause(
     tenant: &TenantContext,
     event: &Event,
     paused: bool,
+    number: Option<Uuid>,
 ) -> Result<(), IngestError> {
     let Some(audit) = state.audit.as_ref() else {
         return Ok(());
@@ -2068,7 +2090,10 @@ async fn audit_sending_pause(
             community_id: tenant.community(),
             action: buzz_audit::AuditAction::WhatsappSendingPauseChanged,
             actor_pubkey: Some(event.pubkey.to_bytes().to_vec()),
-            object_id: Some("whatsapp-sending".to_string()),
+            object_id: Some(match number {
+                Some(connection_id) => format!("whatsapp-number:{connection_id}"),
+                None => "whatsapp-sending".to_string(),
+            }),
             detail: serde_json::json!({
                 "command_event_id": event.id.to_hex(),
                 "paused": paused,
@@ -2092,22 +2117,32 @@ async fn handle_settings(
         && (command.daily_new_chat_cap.is_some()
             || command.sync_templates.is_some()
             || command.template_title.is_some()
-            || command.sending_paused.is_some())
+            || command.sending_paused.is_some()
+            || command.number_pause.is_some())
     {
         return Err(invalid("resumeAndRetry is sent on its own"));
     }
     if command.sending_paused.is_some()
         && (command.daily_new_chat_cap.is_some()
             || command.sync_templates.is_some()
-            || command.template_title.is_some())
+            || command.template_title.is_some()
+            || command.number_pause.is_some())
     {
         return Err(invalid("sendingPaused is sent on its own"));
+    }
+    if command.number_pause.is_some()
+        && (command.daily_new_chat_cap.is_some()
+            || command.sync_templates.is_some()
+            || command.template_title.is_some())
+    {
+        return Err(invalid("numberPause is sent on its own"));
     }
     let community = tenant.community();
     let proposing_only = command.daily_new_chat_cap.is_none()
         && command.sync_templates != Some(true)
         && command.template_title.as_ref().is_some_and(|t| t.propose)
         && !command.resume_and_retry
+        && command.number_pause.is_none()
         && command.sending_paused.is_none();
     // GUARD: only the owner or an admin changes settings or renames; any member who can send
     // may only PROPOSE a template title.
@@ -2124,7 +2159,7 @@ async fn handle_settings(
     }
     if command.is_empty() {
         return Err(invalid(
-            "nothing to change: set sendingPaused, dailyNewChatCap, syncTemplates, templateTitle or resumeAndRetry",
+            "nothing to change: set sendingPaused, numberPause, dailyNewChatCap, syncTemplates, templateTitle or resumeAndRetry",
         ));
     }
     let mut changes = Vec::new();
@@ -2134,11 +2169,35 @@ async fn handle_settings(
             .whatsapp_set_owner_send_paused(community, paused, &event.pubkey.to_bytes(), Utc::now())
             .await
             .map_err(internal)?;
-        audit_sending_pause(state, tenant, event, paused).await?;
+        audit_sending_pause(state, tenant, event, paused, None).await?;
         changes.push(if paused {
             "sending paused by owner".to_string()
         } else {
             "owner sending pause cleared".to_string()
+        });
+    }
+    if let Some(pause) = command.number_pause.as_ref() {
+        let connection_id =
+            parse_uuid(&pause.connection_id, "numberPause.connectionId").map_err(invalid)?;
+        let changed = state
+            .db
+            .whatsapp_set_number_owner_paused(
+                community,
+                connection_id,
+                pause.paused,
+                &event.pubkey.to_bytes(),
+                Utc::now(),
+            )
+            .await
+            .map_err(internal)?;
+        if !changed {
+            return Err(invalid("no such number"));
+        }
+        audit_sending_pause(state, tenant, event, pause.paused, Some(connection_id)).await?;
+        changes.push(if pause.paused {
+            "number paused by owner".to_string()
+        } else {
+            "number resumed by owner".to_string()
         });
     }
     if let Some(cap) = command.daily_new_chat_cap {
