@@ -725,7 +725,7 @@ mod postgres_tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 73);
+        assert_eq!(migrations.len(), 74);
         assert_eq!(migrations[53].version, 54);
         assert_eq!(migrations[54].version, 55);
         assert_eq!(migrations[55].version, 56);
@@ -793,6 +793,16 @@ mod postgres_tests {
             .sql
             .as_str()
             .contains("ADD COLUMN free_route_until"));
+        assert_eq!(migrations[73].version, 74);
+        let whatsapp_numbers = migrations[73].sql.as_str();
+        assert!(whatsapp_numbers.contains("ADD UNIQUE (community_id, phone_number_id)"));
+        assert!(whatsapp_numbers.contains("ADD COLUMN connection_id UUID"));
+        assert!(
+            whatsapp_numbers.contains("ADD PRIMARY KEY (community_id, waba_id, name, language)")
+        );
+        let desired = include_str!("../../../../schema/schema.sql");
+        assert!(desired.contains("UNIQUE (community_id, phone_number_id)"));
+        assert!(desired.contains("PRIMARY KEY (community_id, waba_id, name, language)"));
         assert!(migrations[54]
             .sql
             .as_str()

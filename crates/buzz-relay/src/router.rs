@@ -174,6 +174,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             api::whatsapp::DISCONNECT_PATH,
             post(api::whatsapp::disconnect_number),
         )
+        .route(
+            api::whatsapp::NUMBERS_AVAILABLE_PATH,
+            post(api::whatsapp::available_numbers),
+        )
+        .route(
+            api::whatsapp::NUMBERS_ADD_PATH,
+            post(api::whatsapp::add_numbers),
+        )
+        .route(
+            api::whatsapp::NUMBERS_REMOVE_PATH,
+            post(api::whatsapp::remove_number),
+        )
         .route(api::whatsapp::QUERY_PATH, post(api::whatsapp::query))
         // Meta webhook for one company's number (verify challenge + HMAC signature).
         .route(

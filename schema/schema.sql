@@ -752,10 +752,12 @@ CREATE INDEX cloud_mac_waits_agent_open
     ON cloud_mac_waits (community_id, agent_pubkey)
     WHERE state IN ('waiting', 'resumed');
 
--- WhatsApp outreach on the official Cloud API, one number per company.
+-- WhatsApp outreach on the official Cloud API, one or more numbers per company.
 -- Secrets are sealed with the relay KEK (AES-GCM); the plaintext never lands here.
 -- A company's settings (cap, Outreach channel, visible issues) survive a disconnect;
--- the connection row, and with it the sealed secrets, does not.
+-- the connection rows, and with them the sealed secrets, do not.
+-- The pause columns of the settings row other than `send_paused` and `owner_paused*` are
+-- legacy since migration 0074: each number carries its own quality, Meta and token pause.
 CREATE TABLE whatsapp_settings (
     community_id UUID NOT NULL PRIMARY KEY REFERENCES communities(id),
     daily_new_chat_cap INTEGER NOT NULL DEFAULT 30
@@ -794,7 +796,7 @@ CREATE TABLE whatsapp_settings (
 );
 
 CREATE TABLE whatsapp_connections (
-    community_id UUID NOT NULL PRIMARY KEY REFERENCES communities(id),
+    community_id UUID NOT NULL REFERENCES communities(id),
     id UUID NOT NULL,
     phone_number_id TEXT NOT NULL CHECK (length(phone_number_id) BETWEEN 1 AND 64),
     waba_id TEXT NOT NULL CHECK (length(waba_id) BETWEEN 1 AND 64),
@@ -811,7 +813,35 @@ CREATE TABLE whatsapp_connections (
     created_by BYTEA NOT NULL CHECK (octet_length(created_by) = 32),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (community_id, id)
+    owner_paused BOOLEAN NOT NULL DEFAULT false,
+    owner_paused_by BYTEA CHECK (
+        owner_paused_by IS NULL OR octet_length(owner_paused_by) = 32
+    ),
+    owner_paused_at TIMESTAMPTZ,
+    quality_paused BOOLEAN NOT NULL DEFAULT false,
+    meta_paused BOOLEAN NOT NULL DEFAULT false,
+    meta_pause_reason TEXT CHECK (
+        meta_pause_reason IS NULL OR char_length(meta_pause_reason) <= 500
+    ),
+    meta_paused_at TIMESTAMPTZ,
+    token_paused BOOLEAN NOT NULL DEFAULT false,
+    account_health_code TEXT CHECK (
+        account_health_code IS NULL OR char_length(account_health_code) BETWEEN 1 AND 64
+    ),
+    account_health_text TEXT CHECK (
+        account_health_text IS NULL OR char_length(account_health_text) BETWEEN 1 AND 500
+    ),
+    account_health_at TIMESTAMPTZ,
+    account_health_resume_requested_at TIMESTAMPTZ,
+    health_payment BOOLEAN NOT NULL DEFAULT false,
+    health_meta BOOLEAN NOT NULL DEFAULT false,
+    health_detail TEXT CHECK (health_detail IS NULL OR char_length(health_detail) <= 500),
+    PRIMARY KEY (community_id, id),
+    UNIQUE (community_id, phone_number_id),
+    CONSTRAINT whatsapp_connections_owner_pause_metadata_check CHECK (
+        (owner_paused AND owner_paused_by IS NOT NULL AND owner_paused_at IS NOT NULL)
+        OR (NOT owner_paused AND owner_paused_by IS NULL AND owner_paused_at IS NULL)
+    )
 );
 
 CREATE TABLE whatsapp_templates (
@@ -828,7 +858,8 @@ CREATE TABLE whatsapp_templates (
     proposed_title TEXT CHECK (proposed_title IS NULL OR length(proposed_title) <= 120),
     proposed_by BYTEA CHECK (proposed_by IS NULL OR octet_length(proposed_by) = 32),
     synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (community_id, name, language)
+    waba_id TEXT NOT NULL CHECK (length(waba_id) BETWEEN 1 AND 64),
+    PRIMARY KEY (community_id, waba_id, name, language)
 );
 
 CREATE TABLE whatsapp_contacts (
@@ -874,6 +905,7 @@ CREATE TABLE whatsapp_contacts (
         call_brief_by IS NULL OR octet_length(call_brief_by) = 32
     ),
     call_brief_at TIMESTAMPTZ,
+    connection_id UUID,
     PRIMARY KEY (community_id, wa_id),
     CONSTRAINT whatsapp_contacts_manual_stage_complete CHECK (
         (manual_stage IS NULL) = (manual_stage_by IS NULL)
@@ -994,6 +1026,7 @@ CREATE TABLE whatsapp_messages (
     media_retry_at TIMESTAMPTZ,
     media_error TEXT,
     media_linked BOOLEAN NOT NULL DEFAULT false,
+    connection_id UUID,
     PRIMARY KEY (community_id, id),
     FOREIGN KEY (community_id, wa_id) REFERENCES whatsapp_contacts (community_id, wa_id),
     FOREIGN KEY (community_id, batch_id) REFERENCES whatsapp_batches (community_id, id),
@@ -1016,6 +1049,9 @@ CREATE INDEX whatsapp_messages_thread
     ON whatsapp_messages (community_id, wa_id, created_at DESC);
 CREATE INDEX whatsapp_messages_new_chat_day
     ON whatsapp_messages (community_id, sent_at)
+    WHERE new_chat AND sent_at IS NOT NULL;
+CREATE INDEX whatsapp_messages_connection_new_chat_day
+    ON whatsapp_messages (community_id, connection_id, sent_at)
     WHERE new_chat AND sent_at IS NOT NULL;
 CREATE INDEX whatsapp_messages_media_due
     ON whatsapp_messages (community_id, media_retry_at)
