@@ -25,7 +25,9 @@ fn a_response_can_only_be_read_by_the_agent_it_names() {
     let owner = Keys::generate();
     let agent = Keys::generate();
     let stranger = Keys::generate();
-    let body = ok_body(&json!({ "content": [{ "type": "text", "text": "hi" }] }));
+    // A plaintext marker with `-`, which base64 never contains, so the
+    // ciphertext cannot hold it by chance (a 2-letter "hi" did, about 1 run in 20).
+    let body = ok_body(&json!({ "content": [{ "type": "text", "text": "mac-hands-secret" }] }));
     let event = build_response(&owner, &agent.public_key(), "dev-1", "call-1", &body).unwrap();
 
     assert_eq!(event.kind, Kind::Custom(KIND_MAC_HANDS_RESPONSE));
@@ -36,7 +38,7 @@ fn a_response_can_only_be_read_by_the_agent_it_names() {
     assert_eq!(tag_value(&event, "device"), Some("dev-1"));
     assert_eq!(tag_value(&event, "call"), Some("call-1"));
     assert!(
-        !event.content.contains("hi"),
+        !event.content.contains("mac-hands-secret"),
         "the relay must not see the content"
     );
     let read = nip44::decrypt(agent.secret_key(), &owner.public_key(), &event.content).unwrap();
