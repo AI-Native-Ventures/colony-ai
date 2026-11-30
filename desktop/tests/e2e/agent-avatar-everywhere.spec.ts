@@ -9,6 +9,7 @@ import {
   openNewMessagePage,
 } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
+import { openChannel } from "../helpers/shell";
 
 const SCOUT_PUBKEY = "ab".repeat(32);
 const PHOTO_AVATAR = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
@@ -146,7 +147,7 @@ async function prepareScreenshotPage(page: Page, theme: "light" | "dark") {
     page.getByTestId(`search-result-user-${SCOUT_PUBKEY}`),
   ).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   return scoutDmId;
 }
@@ -172,7 +173,7 @@ test("managed agent avatars use ant pictures across search and messaging, while 
   await expect(scoutResult.locator("img")).toHaveAttribute("src", scoutAnt);
 
   await page.keyboard.press("Escape");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await openScoutMentionPicker(page);
   await page.getByTestId("message-input").fill("");

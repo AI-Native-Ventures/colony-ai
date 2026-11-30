@@ -8,6 +8,7 @@ import {
   openR17ConnectionSetup,
   r17Runtime,
 } from "../helpers/onboarding";
+import { appReady } from "../helpers/shell";
 
 const SHOT_DIR =
   process.env.COLONY_ONBOARDING_PROOF_DIR ?? "test-results/onboarding-design";
@@ -180,7 +181,7 @@ for (const viewport of [
     await page
       .getByRole("button", { name: "Open my Colony", exact: true })
       .click();
-    await expect(page.getByTestId("app-sidebar")).toBeVisible();
+    await appReady(page);
     await expect(page.getByTestId("community-onboarding-flow")).toHaveCount(0);
     await expect(page.getByTestId("onboarding-display-name")).toHaveCount(0);
     await expect(

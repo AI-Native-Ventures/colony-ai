@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
+import { appReady } from "../helpers/shell";
 
 // Cold-boot splash hold: on a real boot the community resolves in well under
 // 100ms , before the hidden Tauri window ever puts a frame on screen , so the
@@ -41,11 +42,11 @@ test("boot splash overlay holds with a working Scout, then dismisses", async ({
   });
 
   // The app mounts and loads beneath the overlay , boot is not delayed.
-  await expect(page.getByTestId("home-inbox-list")).toBeVisible();
+  await appReady(page, { inboxHome: true });
 
   // After the hold elapses the overlay fades out and unmounts.
   await expect(overlay).toHaveCount(0, { timeout: 6_000 });
-  await expect(page.getByTestId("home-inbox-list")).toBeVisible();
+  await appReady(page, { inboxHome: true });
 });
 
 test("boot splash overlay is skipped when the hold is zero (e2e default)", async ({
@@ -54,6 +55,6 @@ test("boot splash overlay is skipped when the hold is zero (e2e default)", async
   await installMockBridge(page);
   await page.goto("/");
 
-  await expect(page.getByTestId("home-inbox-list")).toBeVisible();
+  await appReady(page, { inboxHome: true });
   await expect(page.getByTestId("boot-splash-overlay")).toHaveCount(0);
 });

@@ -19,6 +19,7 @@ import {
 import { COLONY3_NOW } from "../helpers/colony3Fixture";
 import { AYA_DM_CHANNEL, eid } from "../helpers/colony3TimelineFixture";
 import { installBrowserHostFake } from "./helpers/browserHostFake";
+import { appReady } from "../helpers/shell";
 
 type MockMessage = NonNullable<Colony3Extras["messages"]>[number];
 type PanelMode = "focus" | "split";
@@ -234,7 +235,7 @@ async function openSpacingThread(
   });
 
   await page.goto("/#/");
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await page.getByTestId(`channel-${options.channelName}`).click();
   await expect(page.getByTestId("chat-title")).toHaveText(options.channelName);
   for (const messageId of fixture.timelineGapIds) {

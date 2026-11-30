@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { TEST_IDENTITIES, installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const SHOTS = "test-results/thread-reply-anchor-roleplay";
 const SELF_PUBKEY = "deadbeef".repeat(8);
@@ -124,7 +125,7 @@ async function setupRoleplayChannel(page: import("@playwright/test").Page) {
     ],
   });
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText(CHANNEL);
   await waitForMockLiveSubscription(page, CHANNEL);
 }

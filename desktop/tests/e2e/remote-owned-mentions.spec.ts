@@ -5,6 +5,7 @@ import {
   openNewMessagePage,
   TEST_IDENTITIES,
 } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const OWNER = "deadbeef".repeat(8);
 const REMOTE = "ed".repeat(32);
@@ -34,7 +35,7 @@ async function install(page: Page) {
     ],
   });
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 }
 async function select(page: Page) {
@@ -189,7 +190,7 @@ for (const mode of ["existing", "new"] as const) {
   }) => {
     await install(page);
     if (mode === "existing") {
-      await page.getByTestId("channel-bob-tyler").click();
+      await openChannel(page, "bob-tyler");
       await expect(page.getByTestId("chat-title")).toHaveText("bob-tyler");
     } else {
       await openNewMessagePage(page);
@@ -364,7 +365,7 @@ test("B1 navigation during delayed add cannot publish its captured draft", async
   await expect.poll(async () => (await remoteAdds(page)).length).toBe(1);
   await page.waitForTimeout(300);
   expect(await sent(page)).toEqual([]);
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("message-input")).toHaveText(
     "@RemoteScout hello",
   );

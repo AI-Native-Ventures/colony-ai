@@ -4,6 +4,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 import { openAgentProfilePanel, profilePanel } from "../helpers/agentWorkspace";
+import { openChannel } from "../helpers/shell";
 
 const SHOTS = "test-results/agent-access-warning";
 
@@ -20,7 +21,7 @@ async function openAgentAccessDialog(
   agentPubkey: string,
 ) {
   if (!(await page.getByTestId("members-sidebar").isVisible())) {
-    await page.getByTestId("channel-general").click();
+    await openChannel(page, "general");
     await page.getByTestId("channel-members-trigger").click();
     await expect(page.getByTestId("members-sidebar")).toBeVisible();
   }
@@ -53,7 +54,7 @@ test("open agent access explains the available access before save", async ({
     ],
   });
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await page.getByTestId("channel-members-trigger").click();
   const accessBadge = page.getByTestId(
     `sidebar-managed-agent-respond-to-${agent.pubkey}`,
@@ -229,7 +230,7 @@ test("full agent editor tightens the exact sidebar agent instance", async ({
     ],
   });
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await page.getByTestId("channel-members-trigger").click();
   const accessBadge = page.getByTestId(
     `sidebar-managed-agent-respond-to-${agent.pubkey}`,

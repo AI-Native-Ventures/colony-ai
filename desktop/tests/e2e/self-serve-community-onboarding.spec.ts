@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 import { seedActiveIdentity } from "../helpers/onboarding";
+import { appReady } from "../helpers/shell";
 
 const COMMUNITY_DOMAIN = "canary.colony.ainative.ventures";
 const RELAY_HTTP_BASE = "http://localhost:3000";
@@ -147,7 +148,7 @@ test("first-run community creation checks, signs, creates, then connects as owne
   expect(requests.some((request) => request.includes("name=north-star"))).toBe(
     true,
   );
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await expect(
     page.getByText("Build your profile", { exact: true }),
   ).toHaveCount(0);

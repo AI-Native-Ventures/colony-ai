@@ -30,6 +30,7 @@ import {
   type DiscoveryLocation,
 } from "./discoveryLocation";
 import { searchDiscoveryLocations } from "./discoveryLocationClient";
+import { discoveryStartRelayErrorDetails } from "./discoveryStartRelayErrorDetails";
 import { SALES_NOT_ALLOWED_MESSAGE } from "./salesChannel";
 import type {
   DiscoveryCampaignInput,
@@ -82,7 +83,10 @@ function discoveryActionFailure(error: unknown): ActionFailure {
           : null,
   });
   logActionFailure(failure);
-  return failure;
+  const relayErrorDetails = discoveryStartRelayErrorDetails(error);
+  return relayErrorDetails
+    ? { ...failure, details: `${failure.details}\n${relayErrorDetails}` }
+    : failure;
 }
 
 function activeRelayUrl(): string | null {
