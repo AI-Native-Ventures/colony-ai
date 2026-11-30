@@ -3473,7 +3473,9 @@ async fn whatsapp_numbers_migration_backfills_a_company_with_one_number() {
     .await
     .expect("insert orphan template");
 
-    migration::run_migrations(&pool)
+    // Stop at 0074: this guard is about what 0074 itself does. Migration 0078 later takes
+    // the number back from contacts that have no conversation (see its own guard below).
+    migration::run_migrations_through(&pool, 74)
         .await
         .expect("apply migration 0074 to a populated database");
 
