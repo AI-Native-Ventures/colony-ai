@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useChannelsQuery } from "@/features/channels/hooks";
 import { useChannelMembersQuery } from "@/features/channels/hooks";
@@ -10,20 +10,13 @@ import {
   KIND_DELIVERABLE_VERSION,
   KIND_WORK_ITEM_HEAD,
 } from "@/shared/constants/kinds";
-import {
-  moneyRecordService,
-  MONEY_RECORD_KINDS,
-  type MoneyWorkspaceRecords,
-} from "@/features/money/lib/moneyRecords";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import { relayClient } from "@/shared/api/relayClient";
-import type { Channel, RelayEvent } from "@/shared/api/types";
+import type { Channel } from "@/shared/api/types";
 
 import {
   BusinessRecordParseError,
   businessRecordService,
-  parseDeliverableVersion,
-  type BusinessEventTemplate,
   type EventRecord,
   type WorkItemHead,
 } from "./lib/businessRecords";
@@ -217,39 +210,6 @@ export function moneyRecordsQueryKey(
     channelListKey(channelIds),
   ] as const;
 }
-
-export function useMoneyRecordsQuery(enabled = true) {
-  const directoryQuery = useClientDirectoryQuery();
-  const { pubkey, relayUrl } = useRecordContext();
-  const channelIds = React.useMemo(
-    () =>
-      (directoryQuery.data ?? []).map((record) => record.value.clientId).sort(),
-    [directoryQuery.data],
-  );
-  const scopeEnabled =
-    enabled && directoryQuery.isSuccess && Boolean(pubkey && relayUrl);
-  const live = useBusinessRecordLiveScope(
-    channelIds,
-    MONEY_RECORD_KINDS,
-    scopeEnabled,
-    relayUrl,
-    pubkey,
-  );
-  const query = useQuery<MoneyWorkspaceRecords>({
-    queryKey: moneyRecordsQueryKey(relayUrl, pubkey, channelIds),
-    enabled: scopeEnabled && live.ready,
-    queryFn: () => moneyRecordService.list(channelIds),
-    staleTime: Number.POSITIVE_INFINITY,
-    retry: false,
-  });
-  return {
-    ...query,
-    directoryQuery,
-    liveError: live.error,
-    liveReady: live.ready,
-  };
-}
-
 export function clientRecordQueryKey(
   relayUrl: string | null,
   pubkey: string | null,
@@ -359,44 +319,6 @@ export function useClientRecordsQuery(clientId: string | null, enabled = true) {
     workItemsQuery,
   };
 }
-
-export function useClientDeliverableEventsQuery(
-  clientId: string | null,
-  workItemId: string | null,
-  enabled = true,
-) {
-  const { clientChannels, pubkey, relayUrl, scopeEnabled } = useRecordContext();
-  const normalizedClientId = clientId?.toLowerCase() ?? null;
-  const normalizedWorkItemId = workItemId?.toLowerCase() ?? null;
-  const hasClientChannel = clientChannels.some(
-    (channel) => channel.id.toLowerCase() === normalizedClientId,
-  );
-  return useQuery({
-    queryKey: [
-      ...businessRecordScope(relayUrl, pubkey),
-      "deliverables",
-      normalizedClientId ?? "no-client",
-      normalizedWorkItemId ?? "no-work-item",
-    ] as const,
-    enabled:
-      scopeEnabled &&
-      enabled &&
-      hasClientChannel &&
-      Boolean(normalizedClientId && normalizedWorkItemId),
-    queryFn: () => {
-      if (!normalizedClientId || !normalizedWorkItemId) {
-        throw new Error("Client and work record coordinates are required");
-      }
-      return businessRecordService.listDeliverableEvents(
-        normalizedClientId,
-        normalizedWorkItemId,
-      );
-    },
-    staleTime: Number.POSITIVE_INFINITY,
-    retry: false,
-  });
-}
-
 export function useAllWorkItemHeadsQuery(enabled = true) {
   const directoryQuery = useClientDirectoryQuery();
   const { pubkey, relayUrl } = useRecordContext();
@@ -432,151 +354,6 @@ export type DeliverableSummary = {
   version: number;
   createdAt: number;
 };
-
-const SUMMARY_BATCH = 100;
-
-/**
- * Title and version of each work item's deliverable versions, read in one
- * request per client channel. Keyed by version event id.
- */
-export function useDeliverableSummaries(
-  work: readonly EventRecord<WorkItemHead>[] | undefined,
-) {
-  const { pubkey, relayUrl } = useRecordContext();
-  const idsByClient = React.useMemo(() => {
-    const grouped = new Map<string, Set<string>>();
-    for (const { value } of work ?? []) {
-      for (const pointer of value.deliverables) {
-        const ids = grouped.get(value.clientId) ?? new Set<string>();
-        ids.add(pointer.versionEventId);
-        grouped.set(value.clientId, ids);
-      }
-    }
-    return grouped;
-  }, [work]);
-  const scopeKey = [...idsByClient.entries()]
-    .map(([clientId, ids]) => `${clientId}:${[...ids].sort().join(",")}`)
-    .sort()
-    .join("|");
-  return useQuery({
-    queryKey: [
-      ...businessRecordScope(relayUrl, pubkey),
-      "deliverable-summaries",
-      scopeKey,
-    ] as const,
-    enabled: Boolean(relayUrl && pubkey && idsByClient.size > 0),
-    queryFn: async () => {
-      const summaries = new Map<string, DeliverableSummary>();
-      await Promise.all(
-        [...idsByClient.entries()].map(async ([clientId, ids]) => {
-          const all = [...ids];
-          for (let index = 0; index < all.length; index += SUMMARY_BATCH) {
-            const batch = all.slice(index, index + SUMMARY_BATCH);
-            const events = await relayClient.fetchEvents({
-              kinds: [KIND_DELIVERABLE_VERSION],
-              "#h": [clientId],
-              ids: batch,
-              limit: batch.length,
-            });
-            for (const event of events) {
-              try {
-                const { value } = parseDeliverableVersion(event);
-                const body =
-                  typeof value.body === "object" && value.body !== null
-                    ? (value.body as Record<string, unknown>)
-                    : {};
-                summaries.set(event.id, {
-                  title: typeof body.title === "string" ? body.title : "",
-                  version: value.version,
-                  createdAt: event.created_at,
-                });
-              } catch {
-                // A version that does not parse is left out of the summary.
-              }
-            }
-          }
-        }),
-      );
-      return summaries;
-    },
-    staleTime: Number.POSITIVE_INFINITY,
-    retry: false,
-  });
-}
-
-/** The newest deliverable of a work item, when its version could be read. */
-export function latestDeliverable(
-  head: WorkItemHead,
-  summaries: ReadonlyMap<string, DeliverableSummary> | undefined,
-): DeliverableSummary | null {
-  let latest: DeliverableSummary | null = null;
-  for (const pointer of head.deliverables) {
-    const summary = summaries?.get(pointer.versionEventId);
-    if (summary && (!latest || summary.createdAt >= latest.createdAt)) {
-      latest = summary;
-    }
-  }
-  return latest;
-}
-
-export function useSubmitBusinessRecordMutation() {
-  const queryClient = useQueryClient();
-  const { pubkey, relayUrl } = useRecordContext();
-  const pendingEventRef = React.useRef<{
-    fingerprint: string;
-    event: RelayEvent;
-  } | null>(null);
-  const mutation = useMutation({
-    mutationFn: async (input: BusinessEventTemplate | RelayEvent) => {
-      if ("id" in input) {
-        return {
-          event: input,
-          accepted: await businessRecordService.publish(input),
-        };
-      }
-      const fingerprint = JSON.stringify([
-        input.kind,
-        input.tags,
-        input.content,
-      ]);
-      if (
-        pendingEventRef.current &&
-        pendingEventRef.current.fingerprint !== fingerprint
-      ) {
-        throw new Error(
-          "A previous business update is awaiting confirmation. Retry that update before changing it.",
-        );
-      }
-      const event =
-        pendingEventRef.current?.event ??
-        (await businessRecordService.sign(input));
-      pendingEventRef.current = { fingerprint, event };
-      const accepted = await businessRecordService.publish(event);
-      return { event, accepted };
-    },
-    onSuccess: ({ event }, input) => {
-      if ("id" in input && pendingEventRef.current?.event.id === event.id) {
-        pendingEventRef.current = null;
-      } else if (
-        !("id" in input) &&
-        pendingEventRef.current?.event.id === event.id
-      ) {
-        pendingEventRef.current = null;
-      }
-    },
-    onSettled: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: businessRecordScope(relayUrl, pubkey),
-      });
-    },
-  });
-  const discardPending = React.useCallback(() => {
-    pendingEventRef.current = null;
-    mutation.reset();
-  }, [mutation.reset]);
-  return { ...mutation, discardPending };
-}
-
 export function findUniqueWorkItem(
   records: readonly EventRecord<WorkItemHead>[],
   workItemId: string,

@@ -1,13 +1,10 @@
 import * as React from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   KIND_EMOJI_SET,
   CUSTOM_EMOJI_SET_D_TAG,
-  fetchOwnEmoji,
   listCustomEmoji,
-  removeCustomEmoji,
-  setCustomEmoji,
 } from "@/shared/api/customEmoji";
 import { relayClient } from "@/shared/api/relayClient";
 import { useFocusedRefetchInterval } from "@/shared/lib/useDocumentVisible";
@@ -40,10 +37,6 @@ export const customEmojiFocusRefetchPolicy = {
 } as const;
 
 export const customEmojiQueryKey = ["custom-emoji"] as const;
-
-/** Query key for the caller's OWN editable 30030 set (distinct from the union). */
-export const ownCustomEmojiQueryKey = ["custom-emoji-own"] as const;
-
 export function useCustomEmojiQuery() {
   const refetchInterval = useFocusedRefetchInterval(
     CUSTOM_EMOJI_REFETCH_INTERVAL_MS,
@@ -58,20 +51,6 @@ export function useCustomEmojiQuery() {
     ...customEmojiFocusRefetchPolicy,
   });
 }
-
-/**
- * The caller's OWN custom emoji set — the only thing the settings card may add
- * to or remove from. Distinct from the community union (`useCustomEmojiQuery`),
- * which is read-only across members.
- */
-export function useOwnCustomEmojiQuery() {
-  return useQuery<CustomEmoji[]>({
-    queryKey: ownCustomEmojiQueryKey,
-    queryFn: fetchOwnEmoji,
-    staleTime: 60_000,
-  });
-}
-
 /**
  * Subscribe to every member's kind:30030 emoji sets and invalidate the palette
  * query whenever one arrives. Call once near the app root (alongside other
@@ -125,27 +104,4 @@ export function useCommunityEmojiLiveUpdates(): void {
  */
 export function useCustomEmoji(): CustomEmoji[] {
   return useCustomEmojiQuery().data ?? [];
-}
-
-export function useSetCustomEmojiMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ shortcode, url }: { shortcode: string; url: string }) =>
-      setCustomEmoji(shortcode, url),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: customEmojiQueryKey });
-      void queryClient.invalidateQueries({ queryKey: ownCustomEmojiQueryKey });
-    },
-  });
-}
-
-export function useRemoveCustomEmojiMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (shortcode: string) => removeCustomEmoji(shortcode),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: customEmojiQueryKey });
-      void queryClient.invalidateQueries({ queryKey: ownCustomEmojiQueryKey });
-    },
-  });
 }

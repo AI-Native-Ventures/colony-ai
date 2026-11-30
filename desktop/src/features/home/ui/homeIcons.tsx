@@ -32,23 +32,6 @@ function createIcon(displayName: string, paths: React.ReactNode) {
   Icon.displayName = displayName;
   return Icon;
 }
-
-export const BellIcon = createIcon(
-  "BellIcon",
-  <>
-    <path d="M6 9.5a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15.5 6 9.5z" />
-    <path d="M10 20.5a2.2 2.2 0 0 0 4 0" />
-  </>,
-);
-
-export const AlertCircleIcon = createIcon(
-  "AlertCircleIcon",
-  <>
-    <circle cx="12" cy="12" r="8.5" />
-    <path d="M12 8v4.5M12 16v.2" />
-  </>,
-);
-
 export const WarningIcon = createIcon(
   "WarningIcon",
   <>
