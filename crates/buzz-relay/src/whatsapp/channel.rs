@@ -781,6 +781,64 @@ pub async fn post_call_assignment(
     }
 }
 
+/// Post one design pipeline notice in the Outreach channel: a top-level relay-signed message
+/// that mentions `mentions` (`p` tags, Colony's existing mention path) and names the contact
+/// (`wa-design` tag) so an app can link the notice to it. `try_id` (`wa-try` tag) tells one try
+/// of a notice from the next. `name` is the notice name
+/// (`design_requested`, `design_ready`, `design_failed`, `design_host_requested`, `site_live` or
+/// `design_host_failed`). Returns whether the notice was posted; a failure is logged and
+/// reported, never fatal, because the state it announces is already stored and the caller
+/// keeps it queued to try again.
+pub async fn post_design_notice(
+    state: &Arc<AppState>,
+    tenant: &TenantContext,
+    name: &str,
+    wa_id: &str,
+    mentions: &[String],
+    try_id: &str,
+    text: &str,
+) -> bool {
+    let settings = match state.db.whatsapp_ensure_settings(tenant.community()).await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!("whatsapp design notice settings lookup failed: {error}");
+            return false;
+        }
+    };
+    let Some(channel_id) = settings.outreach_channel_id else {
+        return false;
+    };
+    let mut tags = vec![
+        vec!["wa-notice".to_string(), name.to_string()],
+        vec!["wa-design".to_string(), wa_id.to_string()],
+        // Makes every try its own event: a relay-signed message with the same text, tags and
+        // second would otherwise be the same event and a repeat notice would be dropped.
+        vec!["wa-try".to_string(), try_id.to_string()],
+    ];
+    tags.extend(
+        mentions
+            .iter()
+            .map(|pubkey| vec!["p".to_string(), pubkey.clone()]),
+    );
+    match post_message(
+        state,
+        tenant,
+        channel_id,
+        None,
+        text.to_string(),
+        tags,
+        Utc::now(),
+    )
+    .await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!("whatsapp design notice post failed: {error}");
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

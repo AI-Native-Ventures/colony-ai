@@ -30,10 +30,12 @@ use buzz_db::whatsapp::{
     RowEdit, SendNowOutcome, UnknownSendReplacement, WhatsappBatch, MAX_DAILY_NEW_CHAT_CAP,
     OWNER_PAUSE_REASON,
 };
+use buzz_db::whatsapp_design::{DesignMentionKind, DesignRequest};
 
 use super::ingest::{IngestAuth, IngestError, IngestResult};
 use crate::state::AppState;
 use crate::whatsapp::connect::{company_pause_reason, sync_templates};
+use crate::whatsapp::design::{self, DesignBriefCommand, DesignCommand, DesignError};
 use crate::whatsapp::inbound::{load_lead_phone_lookup, LeadPhoneLookup, LeadPhoneMatch};
 use crate::whatsapp::policy::{
     account_retry_error_codes, clean_title, contact_label, e164, is_contact_engagement_limit,
@@ -247,6 +249,26 @@ struct ContactUpdateCommand {
     /// Stored with the stage in one write, so a move to `ready_to_call` never lands without it.
     #[serde(default)]
     call_brief: Option<CallBriefCommand>,
+    /// The brief of a website design: what the owner found, where else the business is on the
+    /// web, and the agent that makes it. Goes with stage `approved_for_design` and is stored with
+    /// it in one write.
+    #[serde(default)]
+    design_brief: Option<DesignBriefCommand>,
+    /// `true`: an owner or admin approves the finished design for hosting. Sent on its own.
+    #[serde(default)]
+    design_approve: Option<bool>,
+    /// The designer finished: the canvas address. Sent on its own.
+    #[serde(default)]
+    design_ready: Option<DesignReadyCommand>,
+    /// The designer could not finish: why. Sent on its own.
+    #[serde(default)]
+    design_failed: Option<DesignReasonCommand>,
+    /// The designer put the approved design online: the site address. Sent on its own.
+    #[serde(default)]
+    design_hosted: Option<DesignHostedCommand>,
+    /// The designer could not put the design online: why. Sent on its own.
+    #[serde(default)]
+    design_host_failed: Option<DesignReasonCommand>,
     /// Message id whose inbound media download should be started again (the owner pressed
     /// Retry on a picture, sticker or voice note that could not be loaded). Sent on its own.
     #[serde(default)]
@@ -259,6 +281,81 @@ struct ContactUpdateCommand {
     /// This is deliberately separate from `retrySend`: it never releases the row immediately.
     #[serde(default)]
     retry_later: Option<RetryLaterCommand>,
+}
+
+/// The designer's finished design.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesignReadyCommand {
+    /// `https://claude.ai/artifact/<id>` or `https://claude.ai/code/artifact/<id>`.
+    canvas_url: String,
+}
+
+/// The designer's report of a design or hosting that failed.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesignReasonCommand {
+    /// Why, at most 500 characters.
+    reason: String,
+}
+
+/// The designer's report of a site that is online.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesignHostedCommand {
+    /// An `https` address.
+    site_url: String,
+}
+
+impl ContactUpdateCommand {
+    /// A step of the design pipeline that is sent on its own.
+    fn design_step(&self) -> Option<DesignCommand> {
+        if self.design_approve == Some(true) {
+            return Some(DesignCommand::Approve);
+        }
+        if let Some(ready) = &self.design_ready {
+            return Some(DesignCommand::Ready {
+                canvas_url: ready.canvas_url.clone(),
+            });
+        }
+        if let Some(failed) = &self.design_failed {
+            return Some(DesignCommand::Failed {
+                reason: failed.reason.clone(),
+            });
+        }
+        if let Some(hosted) = &self.design_hosted {
+            return Some(DesignCommand::Hosted {
+                site_url: hosted.site_url.clone(),
+            });
+        }
+        self.design_host_failed
+            .as_ref()
+            .map(|failed| DesignCommand::HostFailed {
+                reason: failed.reason.clone(),
+            })
+    }
+
+    /// How many design steps this command names (a command may name only one).
+    fn design_step_count(&self) -> usize {
+        usize::from(self.design_approve.is_some())
+            + usize::from(self.design_ready.is_some())
+            + usize::from(self.design_failed.is_some())
+            + usize::from(self.design_hosted.is_some())
+            + usize::from(self.design_host_failed.is_some())
+    }
+
+    /// The command carries any part of the design pipeline.
+    fn has_design(&self) -> bool {
+        self.design_brief.is_some() || self.design_step_count() > 0
+    }
+}
+
+fn design_error(error: DesignError) -> IngestError {
+    match error {
+        DesignError::Invalid(reason) => invalid(reason),
+        DesignError::Restricted(reason) => restricted(reason),
+        DesignError::Internal(reason) => internal(reason),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -325,7 +422,7 @@ const MAX_CALL_NOTE_CHARS: usize = 2000;
 const MAX_CALL_CLOSERS: i64 = 200;
 /// The stages a person may set by hand, as the refusal names them.
 const MANUAL_STAGE_NAMES: &str =
-    "contacted, replied, wants_call, ready_to_call, call_booked, quote_sent, client or no_thanks";
+    "contacted, replied, wants_call, approved_for_design, design_ready, ready_to_show, shown, ready_to_call, call_booked, quote_sent, client or no_thanks";
 const MAX_SAFETY_REASON_CHARS: usize = 500;
 
 fn restricted(reason: impl std::fmt::Display) -> IngestError {
@@ -1222,10 +1319,40 @@ async fn handle_contact_update(
     let community = tenant.community();
     let wa_id =
         normalize_wa_id(&command.wa_id).ok_or_else(|| invalid("waId must be a phone number"))?;
+    // A step of the design pipeline is sent on its own: approve, ready, failed, hosted or
+    // host failed. Who may do it, and in which state, is checked by the design module.
+    if command.design_step_count() > 0 {
+        if command.design_step_count() > 1
+            || command.design_approve == Some(false)
+            || command.stage.is_some()
+            || command.label.is_some()
+            || command.call_brief.is_some()
+            || command.design_brief.is_some()
+            || command.retry_media.is_some()
+            || command.retry_send.is_some()
+            || command.retry_later.is_some()
+        {
+            return Err(invalid(
+                "a design step (designApprove, designReady, designFailed, designHosted or designHostFailed) is sent on its own",
+            ));
+        }
+        let Some(step) = command.design_step() else {
+            return Err(invalid("designApprove must be true"));
+        };
+        let step_name = step.name();
+        let message = design::run_command(state, tenant, access, &event.pubkey, &wa_id, step)
+            .await
+            .map_err(design_error)?;
+        design::audit_step(state, tenant, event, &wa_id, step_name)
+            .await
+            .map_err(design_error)?;
+        return Ok(ok(event, message));
+    }
     if let Some(retry_later) = command.retry_later.as_ref() {
         if command.stage.is_some()
             || command.label.is_some()
             || command.call_brief.is_some()
+            || command.has_design()
             || command.retry_media.is_some()
             || command.retry_send.is_some()
         {
@@ -1284,6 +1411,7 @@ async fn handle_contact_update(
         if command.stage.is_some()
             || command.label.is_some()
             || command.call_brief.is_some()
+            || command.has_design()
             || command.retry_media.is_some()
             || command.retry_later.is_some()
         {
@@ -1350,6 +1478,7 @@ async fn handle_contact_update(
         if command.stage.is_some()
             || command.label.is_some()
             || command.call_brief.is_some()
+            || command.has_design()
             || command.retry_send.is_some()
             || command.retry_later.is_some()
         {
@@ -1396,6 +1525,22 @@ async fn handle_contact_update(
         .as_ref()
         .map(clean_call_brief)
         .transpose()?;
+    // A move to `approved_for_design` carries the brief of the design and the agent that makes
+    // it, stored with the stage in one write. The brief goes with no other stage.
+    let design_request = match (&command.design_brief, stage) {
+        (Some(raw), Some(WhatsappStage::ApprovedForDesign)) => {
+            Some(design::clean_brief(raw).map_err(design_error)?)
+        }
+        (None, Some(WhatsappStage::ApprovedForDesign)) => {
+            return Err(invalid(
+                "designBrief is required with stage approved_for_design: say which agent makes the design",
+            ));
+        }
+        (Some(_), _) => {
+            return Err(invalid("designBrief goes with stage approved_for_design"));
+        }
+        (None, _) => None,
+    };
     if stage.is_none() && label.is_none() && brief.is_none() {
         return Err(invalid("nothing to change: set stage, label or callBrief"));
     }
@@ -1445,6 +1590,17 @@ async fn handle_contact_update(
         ),
         None => None,
     };
+    // GUARD: a design is only ever given to an agent that is a member of the Outreach channel.
+    // A person, an agent outside the channel and a stranger are refused before anything is
+    // stored.
+    let designer_profile = match &design_request {
+        Some(request) => Some(
+            design::require_designer(state, community, &request.designer)
+                .await
+                .map_err(design_error)?,
+        ),
+        None => None,
+    };
     let now = Utc::now();
     let by = event.pubkey.to_bytes();
     let changed = state
@@ -1464,6 +1620,11 @@ async fn handle_contact_update(
                 by: by.as_slice(),
                 at: now,
             }),
+            design_request.as_ref().map(|request| DesignRequest {
+                note: request.note.as_deref(),
+                links: request.links.as_slice(),
+                designer: request.designer.as_slice(),
+            }),
         )
         .await
         .map_err(internal)?;
@@ -1478,6 +1639,7 @@ async fn handle_contact_update(
         stage,
         label.as_ref(),
         brief.as_ref(),
+        design_request.as_ref(),
     )
     .await?;
 
@@ -1534,6 +1696,26 @@ async fn handle_contact_update(
             (Some(None), _) => notes.push("call assignment cleared".to_owned()),
             _ => {}
         }
+    }
+
+    // Tell the designer about the new request: a notice that mentions them. The request is
+    // already stored, so a failed post is not fatal: it stays unclaimed and the reconciler
+    // posts it again when its timer is due.
+    if let Some(designer) = &designer_profile {
+        notes.push(format!(
+            "design given to {}",
+            designer
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("an agent")
+        ));
+        notes.extend(
+            design::announce(state, tenant, &wa_id, DesignMentionKind::Design, now)
+                .await
+                .note("the designer"),
+        );
     }
 
     // Tell the person who now has the call. Two moments count: the call was given to someone
@@ -1997,6 +2179,7 @@ async fn handle_unknown_send_recovery(
 
 /// Append the change to the tamper-evident audit log. A failure is returned, not logged away:
 /// the command is safe to retry because setting the same stage or label twice changes nothing.
+#[allow(clippy::too_many_arguments)]
 async fn audit_contact_update(
     state: &Arc<AppState>,
     tenant: &TenantContext,
@@ -2005,6 +2188,7 @@ async fn audit_contact_update(
     stage: Option<WhatsappStage>,
     label: Option<&Option<String>>,
     brief: Option<&CallBriefUpdate>,
+    design_request: Option<&design::CleanBrief>,
 ) -> Result<(), IngestError> {
     let Some(audit) = state.audit.as_ref() else {
         return Ok(());
@@ -2026,6 +2210,11 @@ async fn audit_contact_update(
                         .assignee
                         .as_ref()
                         .map(|assignee| assignee.as_ref().map(hex::encode)),
+                })),
+                "design_request": design_request.map(|request| serde_json::json!({
+                    "designer": hex::encode(request.designer),
+                    "note_set": request.note.is_some(),
+                    "links": request.links.len(),
                 })),
             }),
         })

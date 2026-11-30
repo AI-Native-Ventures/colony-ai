@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 // GATE-306B: on Colony 3.0.6 a message with a bare-origin link, such as
 // "open https://example.com in the browser", failed to send with
@@ -38,7 +39,7 @@ test("a message with a bare-domain link and a preview sends", async ({
 }) => {
   const message = "see https://example.com";
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
 
   const input = page.getByTestId("message-input");
   await input.fill(message);
@@ -71,7 +72,7 @@ test("a preview that cannot be tied to message text never blocks the send", asyn
   // the preview.
   const message = "review github.com/block/buzz/pull/3246";
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
 
   const input = page.getByTestId("message-input");
   await input.fill(message);

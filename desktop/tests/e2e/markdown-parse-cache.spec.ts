@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 /**
  * Regression gate for the markdown parse cache (shared/ui/markdown/nodeCache).
@@ -41,9 +42,9 @@ test("warm channel switches trigger zero fresh markdown parses", async ({
   );
 
   // Cold visits populate the query caches and the markdown node cache.
-  await page.getByTestId("channel-deep-history").click();
+  await openChannel(page, "deep-history");
   await settleChannel(page, "deep-history");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await settleChannel(page, "general");
 
   const afterCold = await parseCount(page);
@@ -53,7 +54,7 @@ test("warm channel switches trigger zero fresh markdown parses", async ({
   // Warm switches: every row must be a cache hit.
   let previous = afterCold;
   for (let round = 0; round < 2; round += 1) {
-    await page.getByTestId("channel-deep-history").click();
+    await openChannel(page, "deep-history");
     await settleChannel(page, "deep-history");
     const inDeepHistory = await parseCount(page);
     expect(
@@ -61,7 +62,7 @@ test("warm channel switches trigger zero fresh markdown parses", async ({
       `warm switch into deep-history (round ${round}) re-parsed markdown`,
     ).toBe(0);
 
-    await page.getByTestId("channel-general").click();
+    await openChannel(page, "general");
     await settleChannel(page, "general");
     const inGeneral = await parseCount(page);
     expect(

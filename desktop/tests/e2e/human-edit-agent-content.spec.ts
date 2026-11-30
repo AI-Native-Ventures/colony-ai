@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 // Fixed pubkey for the owned managed agent seeded in these tests.
 // Must not collide with any existing e2eBridge constant.
@@ -85,7 +86,7 @@ test("owner can edit their owned agent's message", async ({ page }) => {
   const editedContent = `Edited by owner ${Date.now()}`;
 
   await page.goto("/");
-  await page.getByTestId("channel-agents").click();
+  await openChannel(page, "agents");
   await expect(page.getByTestId("chat-title")).toHaveText("agents");
 
   // Wait for the agent's seeded message to appear.
@@ -120,7 +121,7 @@ test("owner can delete their owned agent's message", async ({ page }) => {
   const messageId = `mock-agents-managed-${OWNED_AGENT_PUBKEY.slice(0, 8)}`;
 
   await page.goto("/");
-  await page.getByTestId("channel-agents").click();
+  await openChannel(page, "agents");
   await expect(page.getByTestId("chat-title")).toHaveText("agents");
 
   const agentRow = page.locator(`[data-message-id="${messageId}"]`);
@@ -150,7 +151,7 @@ test("owner does NOT see Edit or Delete for an unowned agent's message", async (
   const charlieMessageId = "mock-agents-charlie";
 
   await page.goto("/");
-  await page.getByTestId("channel-agents").click();
+  await openChannel(page, "agents");
   await expect(page.getByTestId("chat-title")).toHaveText("agents");
 
   const charlieRow = page.locator(`[data-message-id="${charlieMessageId}"]`);
@@ -181,7 +182,7 @@ test("owner can delete their owned agent's message from the thread panel", async
   const messageId = `mock-agents-managed-${OWNED_AGENT_PUBKEY.slice(0, 8)}`;
 
   await page.goto("/");
-  await page.getByTestId("channel-agents").click();
+  await openChannel(page, "agents");
   await expect(page.getByTestId("chat-title")).toHaveText("agents");
 
   // Wait for the agent's seeded message to appear in the main timeline.
@@ -250,7 +251,7 @@ test("owner can edit channel name via owned-agent-owner path", async ({
     role: "owner",
   });
 
-  await page.getByTestId("channel-random").click();
+  await openChannel(page, "random");
   await expect(page.getByTestId("chat-title")).toHaveText("random");
   await page.getByTestId("channel-management-trigger").click();
   await expect(page.getByTestId("channel-management-sheet")).toBeVisible();
@@ -279,7 +280,7 @@ test("owner does NOT see channel Edit button when no owned agent is a channel ow
 
   // #random has alice as owner; mock identity is a plain member.
   // OwnedBot is NOT added as owner in this test — Edit must not appear.
-  await page.getByTestId("channel-random").click();
+  await openChannel(page, "random");
   await expect(page.getByTestId("chat-title")).toHaveText("random");
   await page.getByTestId("channel-management-trigger").click();
   await expect(page.getByTestId("channel-management-sheet")).toBeVisible();

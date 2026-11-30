@@ -854,8 +854,9 @@ CREATE TABLE whatsapp_contacts (
     label TEXT CHECK (label IS NULL OR char_length(label) BETWEEN 1 AND 120),
     manual_stage TEXT CHECK (
         manual_stage IS NULL OR manual_stage IN
-            ('contacted', 'replied', 'wants_call', 'ready_to_call', 'call_booked', 'quote_sent',
-             'client', 'no_thanks')
+            ('contacted', 'replied', 'wants_call', 'approved_for_design', 'design_ready',
+             'ready_to_show', 'shown', 'ready_to_call', 'call_booked', 'quote_sent', 'client',
+             'no_thanks')
     ),
     manual_stage_by BYTEA CHECK (
         manual_stage_by IS NULL OR octet_length(manual_stage_by) = 32
@@ -875,6 +876,48 @@ CREATE TABLE whatsapp_contacts (
     ),
     call_brief_at TIMESTAMPTZ,
     connection_id UUID,
+    design_note TEXT CHECK (
+        design_note IS NULL OR char_length(design_note) BETWEEN 1 AND 4000
+    ),
+    design_links TEXT[] NOT NULL DEFAULT '{}' CHECK (
+        cardinality(design_links) <= 8
+    ),
+    design_designer BYTEA CHECK (
+        design_designer IS NULL OR octet_length(design_designer) = 32
+    ),
+    design_requested_at TIMESTAMPTZ,
+    design_started_at TIMESTAMPTZ,
+    design_attempts INTEGER NOT NULL DEFAULT 0 CHECK (design_attempts >= 0),
+    design_failed_reason TEXT CHECK (
+        design_failed_reason IS NULL OR char_length(design_failed_reason) BETWEEN 1 AND 500
+    ),
+    design_notified_at TIMESTAMPTZ,
+    design_mentions INTEGER NOT NULL DEFAULT 0 CHECK (design_mentions >= 0),
+    design_canvas_url TEXT CHECK (
+        design_canvas_url IS NULL OR char_length(design_canvas_url) BETWEEN 1 AND 500
+    ),
+    design_ready_at TIMESTAMPTZ,
+    design_approved_at TIMESTAMPTZ,
+    design_approved_by BYTEA CHECK (
+        design_approved_by IS NULL OR octet_length(design_approved_by) = 32
+    ),
+    design_host_started_at TIMESTAMPTZ,
+    design_host_attempts INTEGER NOT NULL DEFAULT 0 CHECK (design_host_attempts >= 0),
+    design_host_failed_reason TEXT CHECK (
+        design_host_failed_reason IS NULL OR char_length(design_host_failed_reason) BETWEEN 1 AND 500
+    ),
+    design_host_notified_at TIMESTAMPTZ,
+    design_host_mentions INTEGER NOT NULL DEFAULT 0 CHECK (design_host_mentions >= 0),
+    design_site_url TEXT CHECK (
+        design_site_url IS NULL OR char_length(design_site_url) BETWEEN 1 AND 500
+    ),
+    design_hosted_at TIMESTAMPTZ,
+    design_notice TEXT CHECK (
+        design_notice IS NULL OR design_notice IN
+            ('design_ready', 'design_failed', 'site_live', 'design_host_failed')
+    ),
+    design_notice_tries INTEGER NOT NULL DEFAULT 0 CHECK (design_notice_tries >= 0),
+    design_notice_at TIMESTAMPTZ,
     PRIMARY KEY (community_id, wa_id),
     CONSTRAINT whatsapp_contacts_manual_stage_complete CHECK (
         (manual_stage IS NULL) = (manual_stage_by IS NULL)
@@ -1014,6 +1057,16 @@ CREATE INDEX whatsapp_contacts_retry_due
 CREATE INDEX whatsapp_contacts_lead_link_due
     ON whatsapp_contacts (community_id, lead_link_checked_at, created_at, wa_id)
     WHERE lead_id IS NULL;
+CREATE INDEX whatsapp_contacts_design_open_idx
+    ON whatsapp_contacts (design_requested_at, wa_id)
+    WHERE manual_stage = 'approved_for_design' AND design_failed_reason IS NULL;
+CREATE INDEX whatsapp_contacts_design_host_open_idx
+    ON whatsapp_contacts (design_approved_at, wa_id)
+    WHERE manual_stage = 'design_ready' AND design_approved_at IS NOT NULL
+      AND design_host_failed_reason IS NULL;
+CREATE INDEX whatsapp_contacts_design_notice_idx
+    ON whatsapp_contacts (design_notice_at, wa_id)
+    WHERE design_notice IS NOT NULL;
 CREATE INDEX whatsapp_messages_thread
     ON whatsapp_messages (community_id, wa_id, created_at DESC);
 CREATE INDEX whatsapp_messages_new_chat_day

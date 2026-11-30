@@ -165,6 +165,9 @@ Body `{ "what": "<name>", ... }`. Every response is JSON.
 | `contacts` | `limit`, `before`, `counts` | owner/admin, Outreach member | `{ "contacts": [Contact], "nextCursor": string \| null }`, plus the count fields below when `counts` is true |
 | `inbox` | `limit` | owner/admin, Outreach member | contacts whose latest inbound message has no reply yet |
 | `call_closers` | none | owner/admin, Outreach member | `{ "closers": [{ "pubkey", "role", "name" }] }`: the people a lead can be given to for its call (owners and admins, then Outreach channel members; never an agent; at most 200). `name` is `null` without a profile name |
+| `designers` | none | owner/admin, Outreach member | `{ "designers": [{ "pubkey", "role": "agent", "name" }] }`: the agents a website design can be given to (agents that are members of the Outreach channel; never a person; at most 200). `name` is `null` without a profile name |
+| `design_next` | none | the designer (an Outreach agent) | CLAIMS the oldest `approved_for_design` contact given to the caller, atomically, and answers `{ "contact": { "id", "phone", "businessName", "website", "address", "category", "city", "googleMapsUrl", "designBrief" } }` (`null` fields where the lead record holds nothing), or `{ "contact": null }` when nothing waits. A contact whose claim is older than 30 minutes can be claimed again; a failed one cannot until the owner asks again; at most 3 claims |
+| `design_host_next` | none | the designer | the same for the oldest approved `design_ready` contact waiting to be put online (`designBrief.canvasUrl` is the design to host) |
 | `thread` | `waId`, `limit`, `includeHeld` (rows still waiting for a batch approval are left out unless true, so an older app never labels them approved) | owner/admin, Outreach member | `{ "contact": Contact, "messages": [Message] }` with live delivery state |
 
 `thread` lists every message of the conversation except dropped rows, including rows of a batch that
@@ -537,6 +540,13 @@ changes until an owner or admin renames. A `template_title_proposed` notice is p
 { "v": 1, "waId": "27821234567", "stage": "ready_to_call",
   "callBrief": { "link": "https://preview.example/acme", "note": "Wants the booking page first.", "assignee": "<hex pubkey>" } }
 { "v": 1, "waId": "27821234567", "callBrief": { "link": null } }
+{ "v": 1, "waId": "27821234567", "stage": "approved_for_design",
+  "designBrief": { "note": "Open since 1998", "links": ["https://facebook.com/acme"], "designer": "<hex pubkey of an agent>" } }
+{ "v": 1, "waId": "27821234567", "designApprove": true }
+{ "v": 1, "waId": "27821234567", "designReady": { "canvasUrl": "https://claude.ai/artifact/<id>" } }
+{ "v": 1, "waId": "27821234567", "designFailed": { "reason": "Design is not available" } }
+{ "v": 1, "waId": "27821234567", "designHosted": { "siteUrl": "https://acme.signalstory.co.za" } }
+{ "v": 1, "waId": "27821234567", "designHostFailed": { "reason": "Domain not set up" } }
 ```
 
 `retryMedia` (sent on its own) restarts the download of an inbound file whose download gave up
@@ -546,9 +556,9 @@ changes until an owner or admin renames. A `template_title_proposed` notice is p
 Sets the contact's pipeline stage and/or its label (owner's name, shown instead of the WhatsApp
 profile name; `null` clears it; 1 to 120 characters). Same access as replying (`Access::can_send`);
 a plain member is refused. A stage a person may set: `contacted`, `replied`, `wants_call`,
-`ready_to_call`, `call_booked`, `quote_sent`, `client`, `no_thanks`. `stopped` and
-`not_on_whatsapp` are facts and are never accepted; a contact that opted out or is not on WhatsApp
-refuses a stage change.
+`approved_for_design`, `design_ready`, `ready_to_show`, `shown`, `ready_to_call`, `call_booked`,
+`quote_sent`, `client`, `no_thanks`. `stopped` and `not_on_whatsapp` are facts and are never
+accepted; a contact that opted out or is not on WhatsApp refuses a stage change.
 
 `ready_to_call` sits between `wants_call` and `call_booked` and means the preparation for the call
 is done. It is only ever set by hand: no WhatsApp event or record moves a contact there. A newer
@@ -569,11 +579,13 @@ co-founder mode is on, the record exists and the caller may write it; the milest
 the command, so a retry never adds a second one.
 
 **Stage** (computed by the relay, returned on every Contact): `none`, `queued`, `contacted`,
-`replied`, `wants_call`, `ready_to_call`, `call_booked`, `quote_sent`, `client`, `no_thanks`,
-`stopped`, `not_on_whatsapp`. Two of these were added after apps were installed that cannot read
-them, so the relay names them only to a caller that asks, with `capabilities` on the query:
-`whatsapp-outreach-stage-queued` (otherwise `queued` reads `none`) and
-`whatsapp-outreach-stage-ready-to-call` (otherwise `ready_to_call` reads `wants_call`). The list
+`replied`, `wants_call`, `approved_for_design`, `design_ready`, `ready_to_show`, `shown`,
+`ready_to_call`, `call_booked`, `quote_sent`, `client`, `no_thanks`, `stopped`,
+`not_on_whatsapp`. Some of these were added after apps were installed that cannot read them, so the
+relay names them only to a caller that asks, with `capabilities` on the query:
+`whatsapp-outreach-stage-queued` (otherwise `queued` reads `none`),
+`whatsapp-outreach-stage-ready-to-call` (otherwise `ready_to_call` reads `wants_call`) and
+`whatsapp-outreach-stage-design` (otherwise the four design stages read `wants_call`). The list
 and the counts use the same projection.
 Order of precedence: opted out (`stopped`, or `no_thanks` when the reason is `no_thanks`); latest
 send failed with Meta `131026` (`not_on_whatsapp`); a manual stage unless a newer fact implies a
@@ -588,7 +600,63 @@ Additive Contact fields: `stage`, `stageSetBy` (`auto` or the setter's hex pubke
 (`sent`, `delivered`, `read`, `failed` or null), and, when the contact is linked to a lead,
 `businessName` and `website`. `displayName` is the label when one is set. `callBrief` is `null`
 until a link, a note or a person is set, else `{ "link", "note", "assigneePubkey", "updatedBy",
-"updatedAt" }`.
+"updatedAt" }`. `designBrief` is `null` until the contact enters the design flow, else
+`{ "note", "links", "designer", "requestedAt", "startedAt", "attempts", "failedReason",
+"canvasUrl", "readyAt", "approvedAt", "approvedBy", "hostStartedAt", "hostAttempts",
+"hostFailedReason", "siteUrl", "hostedAt" }` (times are unix seconds, keys are hex).
+
+#### Design pipeline (website design for a lead)
+
+Ladder, in order: `none`, `queued`, `contacted`, `replied`, `wants_call`, `approved_for_design`,
+`design_ready`, `ready_to_show`, `shown`, `ready_to_call`, `call_booked`, `quote_sent`, `client`.
+The four design stages are only ever set by a person or by the design commands below: no fact
+implies them. A newer reply or tap never pulls a lead back out of them; a call booked after
+`shown` moves it to `call_booked`; an opt-out still wins.
+
+1. **Ask.** A person moves a lead to `approved_for_design` with `designBrief`:
+   `designer` (required: the hex pubkey of an AGENT that is a member of the Outreach channel,
+   from the `designers` query), `note` (optional, at most 4000 characters, line breaks kept) and
+   `links` (optional, up to 8 full `http` or `https` addresses of at most 500 characters).
+   Stage and brief are stored in one write; when any part is refused nothing changes. Sending it
+   again (a new brief, "Try again" or "Redo") replaces the brief and RESETS the run: claim,
+   tries, failure, canvas, approval and hosting are cleared. The relay posts a `design_requested`
+   notice in Outreach that mentions the designer and says to run `colony whatsapp design next`.
+2. **Design.** The designer claims the oldest lead given to it (`design_next` query, CLI
+   `design next`). Only the assigned designer may claim, finish or fail a run. `designReady`
+   (`canvasUrl` must be `https://claude.ai/artifact/<id>` or `https://claude.ai/code/artifact/<id>`)
+   needs a claimed lead and moves it to `design_ready` with the canvas, the ready time and the
+   claim cleared, and posts `design_ready` mentioning the owners and admins. `designFailed`
+   (`reason`, at most 500 characters) keeps `approved_for_design`, clears the claim, stores the
+   reason and posts `design_failed`; a failed lead is not claimable again until a person sends
+   `approved_for_design` again.
+3. **Approve.** `designApprove: true` (sent on its own; owners and admins only, never an agent)
+   on a lead that is `design_ready` and has a designer and a canvas. Stores who and when, starts
+   a fresh hosting run and posts `design_host_requested` mentioning the designer ("run colony
+   whatsapp design host-next"). It is refused when the design is already approved, unless the
+   last hosting failed (the owner's "try again").
+4. **Host.** The designer claims the oldest approved lead (`design_host_next` query, CLI
+   `design host-next`; the brief carries the `canvasUrl`). `designHosted` (`siteUrl`, `https`
+   only) moves the lead to `ready_to_show` with the site and posts `site_live` mentioning the
+   owners and admins. `designHostFailed` (`reason`) keeps `design_ready`, clears the claim and
+   posts `design_host_failed`; it is not claimable again until the owner approves again.
+5. **Show.** `shown` is set by hand.
+
+Notices are relay-signed top-level messages in Outreach with the tags `wa-notice` (the notice
+name), `wa-design` (the contact) and `p` for each person or agent mentioned. Every design step
+(`designApprove`, `designReady`, `designFailed`, `designHosted`, `designHostFailed`) is sent on
+its own and is audited (`whatsapp_contact_updated`).
+
+Nothing stalls and nothing is lost (a reconciler runs every 30 seconds; every timer is a stored
+timestamp, so a relay restart changes nothing):
+
+* A request nobody claimed for 10 minutes tells the designer again; a claim open for 30 minutes
+  is released and tells the designer again. The designer is told at most 3 times in all, and
+  claims are limited to 3.
+* When the third try runs out of time the relay stores `failedReason`
+  "Designer did not finish after 3 tries" and posts `design_failed`. Hosting has its own counters
+  and ends with "Designer did not finish hosting after 3 tries" and `design_host_failed`.
+* A notice that could not be posted stays queued on the contact and is tried again every minute
+  (at most 10 tries); the stored state is never rolled back for a notice.
 
 ### `47053` `KIND_WHATSAPP_SAFETY_ACTION` (owner/admin only)
 

@@ -508,6 +508,51 @@ test("a lead that is ready to call counts for the person it was given to", () =>
   assert.equal(total(undefined), 2);
 });
 
+test("a design to approve or a failed design counts as one item for Sales", () => {
+  // GUARD: `designNeed` in `buildNeedsYouSummary`. Without it the count on Home and the top
+  // bar misses designs that wait for the owner, and the page shows rows the badge never counted.
+  const designer = "ab".repeat(32);
+  const contacts = [
+    {
+      waId: "27820000021",
+      stage: "design_ready",
+      designBrief: { designer, canvasUrl: "https://claude.ai/artifact/abc" },
+    },
+    {
+      waId: "27820000022",
+      stage: "approved_for_design",
+      designBrief: { designer, failedReason: "Design was not available" },
+    },
+    {
+      waId: "27820000023",
+      stage: "design_ready",
+      designBrief: {
+        designer,
+        approvedAt: 1_700_000_300,
+        hostFailedReason: "Site name is taken",
+      },
+    },
+    // Being designed or hosted: nobody has to act.
+    {
+      waId: "27820000024",
+      stage: "approved_for_design",
+      designBrief: { designer, startedAt: 1_700_000_100 },
+    },
+    {
+      waId: "27820000025",
+      stage: "design_ready",
+      designBrief: { designer, approvedAt: 1_700_000_300 },
+    },
+    { waId: "27820000026", stage: "ready_to_show", designBrief: null },
+  ];
+  const summary = buildNeedsYouSummary({
+    model: buildNeedsYou(NONE),
+    whatsappContacts: contacts,
+  });
+  assert.equal(summary.total, 3);
+  assert.equal(summary.byPart.sales, 3);
+});
+
 test("a fresh count replaces the one that was kept", () => {
   const kept = buildNeedsYouSummary({ model: buildNeedsYou(NONE) });
   const fresh = buildNeedsYouSummary({

@@ -31,6 +31,24 @@ combination space (PR #6807). Scope Playwright locators — unscoped
 `getByText` in a required smoke test is a strict-mode flake (PR #6980).
 (PRs #6807, #6980, #6996, #7013)
 
+### Desktop E2E: both app shells
+
+The desktop app has two shells, the legacy sidebar and the map shell. Reach the
+app through the shell-agnostic helpers in `desktop/tests/helpers/shell.ts`
+(`openChannel`, `activeShell`) and the helpers that delegate to it
+(`openSettings`, `openProfileMenu`, `selectSettingsSection`,
+`openChannelBrowser`, `openCreateChannelDialog`, `openNewMessagePage`), and a
+spec passes in both. Run any spec in the map shell without editing it:
+
+```bash
+cd desktop
+COLONY_E2E_SHELL=map pnpm exec playwright test --project=smoke tests/e2e/some.spec.ts
+```
+
+Unset (or `sidebar`) keeps the legacy shell, which is still the default. See
+the header of `helpers/shell.ts` for what the variable seeds and what a spec's
+own settings still override.
+
 ---
 
 ## Live Local Relay
