@@ -8372,3 +8372,356 @@ async fn available_numbers_can_list_several_accounts_in_one_call() {
         .expect_err("a single refused account fails the request");
     assert_eq!(error.code(), "whatsapp_waba_not_visible");
 }
+
+// ── addendum 3 and 4: daily cap and templates per number ──────────────────────
+
+impl Fixture {
+    /// The owner sets one number's cap through the signed settings command.
+    async fn set_number_cap(
+        &self,
+        connection_id: Uuid,
+        cap: i64,
+    ) -> Result<IngestResult, IngestError> {
+        self.command(
+            &self.owner,
+            KIND_WHATSAPP_SETTINGS,
+            json!({
+                "v": 1,
+                "numberCap": {"connectionId": connection_id.to_string(), "dailyNewChatCap": cap},
+            }),
+        )
+        .await
+    }
+
+    async fn number_cap(&self, phone_number_id: &str) -> i32 {
+        self.connection_for(phone_number_id)
+            .await
+            .daily_new_chat_cap
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn each_number_has_its_own_cap_and_a_number_at_its_cap_takes_no_new_chat() {
+    // GUARD: `choose_number` skips a number that used its own cap, the per number counts in
+    // `process_community`, and `numbers[].dailyNewChatCap` / `newChatsLeftToday`.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2, PHONE_ID_3]).await;
+    let n1 = fx.connection_for(PHONE_ID).await;
+    let n2 = fx.connection_for(PHONE_ID_2).await;
+    let n3 = fx.connection_for(PHONE_ID_3).await;
+    assert_eq!(
+        n3.daily_new_chat_cap, 30,
+        "a number added later starts at 30"
+    );
+    fx.set_number_cap(n1.id, 1).await.expect("cap 1");
+    fx.set_number_cap(n2.id, 1).await.expect("cap 1");
+    fx.set_number_cap(n3.id, 0).await.expect("cap 0");
+
+    let batch_id = approved_batch(&fx, &["+27820006001", "+27820006002", "+27820006003"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(Utc::now()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![PHONE_ID.to_string(), PHONE_ID_2.to_string()],
+        "each number sends its one chat and number 3 (cap 0) none"
+    );
+    let rows = batch_rows(&fx, batch_id).await;
+    assert_eq!(
+        rows[2].state, "ready",
+        "the third row waits for tomorrow or a bigger cap"
+    );
+    let status = fx.status().await;
+    let caps: Vec<Value> = status["numbers"]
+        .as_array()
+        .expect("numbers")
+        .iter()
+        .map(|number| number["dailyNewChatCap"].clone())
+        .collect();
+    assert_eq!(caps, vec![json!(1), json!(1), json!(0)]);
+    for number in status["numbers"].as_array().expect("numbers") {
+        assert_eq!(number["newChatsLeftToday"], json!(0), "{number}");
+    }
+    assert_eq!(status["numbers"][0]["newChatsSentToday"], json!(1));
+    assert_eq!(
+        status["dailyNewChatCap"],
+        json!(2),
+        "old desktops see the sum of the caps"
+    );
+    assert_eq!(
+        status["newChatsSentToday"],
+        json!(2),
+        "and the company total sent"
+    );
+    assert_old_desktops_accept(&status);
+
+    // Number 3 gets room: it takes the waiting row, and nobody else does.
+    fx.set_number_cap(n3.id, 5).await.expect("cap 5");
+    fx.run_sender(Utc::now()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids().last().map(String::as_str),
+        Some(PHONE_ID_3)
+    );
+    assert_eq!(
+        fx.status().await["numbers"][2]["newChatsLeftToday"],
+        json!(4)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn an_unassigned_row_goes_to_the_number_with_the_most_chats_left() {
+    // GUARD: ranking by cap minus sent, not by sent alone.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    let n1 = fx.connection_for(PHONE_ID).await;
+    let n2 = fx.connection_for(PHONE_ID_2).await;
+    fx.set_number_cap(n1.id, 5).await.expect("cap 5");
+    fx.set_number_cap(n2.id, 50).await.expect("cap 50");
+    let batch_id = approved_batch(&fx, &["+27820006101", "+27820006102", "+27820006103"]).await;
+    fx.release(batch_id).await;
+    fx.run_sender(night()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![PHONE_ID_2.to_string(); 3],
+        "50 left beats 5 left on every row; the least used rule would alternate"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn every_number_paces_its_own_new_chats_in_parallel() {
+    // GUARD: per number `last_new_chat` and `sent_today` in `process_community`. With one
+    // company wide gap only one new chat leaves per pass.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    let batch_id = approved_batch(
+        &fx,
+        &[
+            "+27820006201",
+            "+27820006202",
+            "+27820006203",
+            "+27820006204",
+        ],
+    )
+    .await;
+    fx.run_sender(base()).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![PHONE_ID.to_string(), PHONE_ID_2.to_string()],
+        "both numbers send their first new chat in the same pass"
+    );
+    fx.run_sender(base() + Duration::seconds(1)).await;
+    assert_eq!(
+        fx.graph.send_count(),
+        2,
+        "each number waits for its own gap"
+    );
+    fx.run_sender(base() + Duration::minutes(7)).await;
+    assert_eq!(
+        fx.graph.send_phone_ids(),
+        vec![
+            PHONE_ID.to_string(),
+            PHONE_ID_2.to_string(),
+            PHONE_ID.to_string(),
+            PHONE_ID_2.to_string()
+        ]
+    );
+    let states: Vec<String> = batch_rows(&fx, batch_id)
+        .await
+        .into_iter()
+        .map(|row| row.state)
+        .collect();
+    assert!(states.iter().all(|state| state == "sent"), "{states:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn the_legacy_cap_sets_every_number_and_number_cap_sets_one() {
+    // GUARD: `whatsapp_set_daily_cap` writes every number, `whatsapp_set_number_daily_cap`
+    // one, and the settings command validates the new field.
+    let fx = fixture().await;
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_2]).await;
+    let n2 = fx.connection_for(PHONE_ID_2).await;
+    fx.command(
+        &fx.owner,
+        KIND_WHATSAPP_SETTINGS,
+        json!({"v": 1, "dailyNewChatCap": 7}),
+    )
+    .await
+    .expect("legacy cap");
+    assert_eq!(fx.number_cap(PHONE_ID).await, 7);
+    assert_eq!(
+        fx.number_cap(PHONE_ID_2).await,
+        7,
+        "the legacy cap sets every number"
+    );
+    fx.set_number_cap(n2.id, 3).await.expect("number cap");
+    assert_eq!(fx.number_cap(PHONE_ID).await, 7);
+    assert_eq!(fx.number_cap(PHONE_ID_2).await, 3);
+    assert_eq!(
+        fx.status().await["dailyNewChatCap"],
+        json!(10),
+        "sum of the sending numbers"
+    );
+    // A number added later starts at 30, whatever the company set before.
+    add_numbers(&fx, WABA_ID, &[PHONE_ID_3]).await;
+    assert_eq!(fx.number_cap(PHONE_ID_3).await, 30);
+    // The sum follows the numbers that can send.
+    fx.pause_number(n2.id, true).await;
+    assert_eq!(fx.status().await["dailyNewChatCap"], json!(37));
+
+    let too_big = rejection(fx.set_number_cap(n2.id, 1001).await);
+    assert!(too_big.contains("0 through 1000"), "{too_big}");
+    let unknown = rejection(fx.set_number_cap(Uuid::new_v4(), 5).await);
+    assert!(unknown.contains("no such number"), "{unknown}");
+    let mixed = rejection(
+        fx.command(
+            &fx.owner,
+            KIND_WHATSAPP_SETTINGS,
+            json!({
+                "v": 1,
+                "dailyNewChatCap": 9,
+                "numberCap": {"connectionId": n2.id.to_string(), "dailyNewChatCap": 5},
+            }),
+        )
+        .await,
+    );
+    assert!(mixed.contains("on its own"), "{mixed}");
+    // Only the owner or an admin may change a cap.
+    let member = Keys::generate();
+    let denied = rejection(
+        fx.command(
+            &member,
+            KIND_WHATSAPP_SETTINGS,
+            json!({
+                "v": 1,
+                "numberCap": {"connectionId": n2.id.to_string(), "dailyNewChatCap": 5},
+            }),
+        )
+        .await,
+    );
+    assert!(denied.contains("owner or an admin"), "{denied}");
+    assert_eq!(fx.number_cap(PHONE_ID_2).await, 3);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn templates_can_be_read_per_number_and_the_merged_list_says_which_numbers_have_each() {
+    // GUARD: `whatsapp_list_templates_for_waba`, `templates_view` with a connection id, and
+    // `merged_templates_json`.
+    let fx = fixture().await;
+    fx.graph
+        .waba_templates
+        .lock()
+        .expect("waba templates")
+        .insert(WABA_ID_2.to_string(), vec![promo_template()]);
+    add_numbers(&fx, WABA_ID_2, &[PHONE_ID_2]).await;
+    let n1 = fx.connection_for(PHONE_ID).await;
+    let n2 = fx.connection_for(PHONE_ID_2).await;
+
+    let names = |view: &Value| -> Vec<String> {
+        view["templates"]
+            .as_array()
+            .expect("templates")
+            .iter()
+            .map(|template| template["name"].as_str().expect("name").to_string())
+            .collect()
+    };
+    let first = crate::api::whatsapp::templates_view(
+        &fx.state,
+        fx.community(),
+        Some(n1.id.to_string().as_str()),
+    )
+    .await
+    .expect("number 1 templates");
+    assert_eq!(
+        names(&first),
+        vec!["intro"],
+        "exactly that number's account"
+    );
+    assert_eq!(first["connectionId"], json!(n1.id.to_string()));
+    assert_eq!(first["templates"][0]["status"], json!("APPROVED"));
+    let second = crate::api::whatsapp::templates_view(
+        &fx.state,
+        fx.community(),
+        Some(n2.id.to_string().as_str()),
+    )
+    .await
+    .expect("number 2 templates");
+    assert_eq!(names(&second), vec!["promo"]);
+
+    // The merged list keeps one entry per name and language, with the numbers that have it.
+    let merged = crate::api::whatsapp::templates_view(&fx.state, fx.community(), None)
+        .await
+        .expect("merged templates");
+    assert_eq!(names(&merged), vec!["intro", "promo"]);
+    assert_eq!(
+        merged["templates"][0]["numbers"],
+        json!([{"connectionId": n1.id.to_string(), "status": "APPROVED"}])
+    );
+    assert_eq!(
+        merged["templates"][1]["numbers"],
+        json!([{"connectionId": n2.id.to_string(), "status": "APPROVED"}]),
+        "a number that is not listed does not have the template"
+    );
+    let status = fx.status().await;
+    assert_eq!(
+        status["templates"][1]["numbers"][0]["connectionId"],
+        json!(n2.id.to_string())
+    );
+
+    // One rename applies on every number.
+    fx.graph
+        .waba_templates
+        .lock()
+        .expect("waba templates")
+        .insert(
+            WABA_ID_2.to_string(),
+            vec![promo_template(), {
+                let mut intro = fx.graph.default_templates().remove(0);
+                intro.status = "APPROVED".into();
+                intro
+            }],
+        );
+    connect::sync_templates(&fx.state, &fx.tenant)
+        .await
+        .expect("sync every account");
+    fx.state
+        .db
+        .whatsapp_set_template_title(fx.community(), "intro", "en", "Our opener")
+        .await
+        .expect("rename");
+    for number in [&n1, &n2] {
+        let view = crate::api::whatsapp::templates_view(
+            &fx.state,
+            fx.community(),
+            Some(number.id.to_string().as_str()),
+        )
+        .await
+        .expect("templates");
+        let intro = view["templates"]
+            .as_array()
+            .expect("templates")
+            .iter()
+            .find(|template| template["name"] == "intro")
+            .expect("intro on both numbers")
+            .clone();
+        assert_eq!(
+            intro["title"],
+            json!("Our opener"),
+            "{}",
+            number.phone_number_id
+        );
+    }
+
+    // An unknown number is its own refusal.
+    let (status, _) = crate::api::whatsapp::templates_view(
+        &fx.state,
+        fx.community(),
+        Some(Uuid::new_v4().to_string().as_str()),
+    )
+    .await
+    .expect_err("unknown number");
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

@@ -87,7 +87,8 @@ macro_rules! connection_columns {
          verify_token_hash, created_by, created_at, owner_paused, owner_paused_by, \
          owner_paused_at, quality_paused, meta_paused, meta_pause_reason, meta_paused_at, \
          token_paused, account_health_code, account_health_text, account_health_at, \
-         account_health_resume_requested_at, health_payment, health_meta, health_detail"
+         account_health_resume_requested_at, health_payment, health_meta, health_detail, \
+         daily_new_chat_cap"
     };
 }
 
@@ -250,6 +251,8 @@ pub struct WhatsappConnection {
     pub health_meta: bool,
     /// Meta's description of the health block.
     pub health_detail: Option<String>,
+    /// This number's own cap on NEW chats per day (0 to 1000).
+    pub daily_new_chat_cap: i32,
 }
 
 /// Meta error codes that mean the account has a payment problem.
@@ -1061,6 +1064,7 @@ fn row_to_connection(row: &PgRow) -> Result<WhatsappConnection> {
         health_payment: row.try_get("health_payment")?,
         health_meta: row.try_get("health_meta")?,
         health_detail: row.try_get("health_detail")?,
+        daily_new_chat_cap: row.try_get("daily_new_chat_cap")?,
     })
 }
 
@@ -1126,7 +1130,9 @@ impl Db {
         })
     }
 
-    /// Change the daily cap on NEW chats. Takes effect on the next send decision.
+    /// Change the daily cap on NEW chats of EVERY number of the company (the legacy company
+    /// cap of older desktops and the CLI). The company's own setting follows. Takes effect on the
+    /// next send decision.
     pub async fn whatsapp_set_daily_cap(&self, community: CommunityId, cap: i32) -> Result<()> {
         if !(0..=MAX_DAILY_NEW_CHAT_CAP).contains(&cap) {
             return Err(DbError::InvalidData(format!(
@@ -1134,15 +1140,50 @@ impl Db {
             )));
         }
         self.whatsapp_ensure_settings(community).await?;
+        let mut tx = begin(&self.pool).await?;
         sqlx::query(
             "UPDATE whatsapp_settings SET daily_new_chat_cap = $2, updated_at = now() \
              WHERE community_id = $1",
         )
         .bind(community.as_uuid())
         .bind(cap)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE whatsapp_connections SET daily_new_chat_cap = $2, updated_at = now() \
+             WHERE community_id = $1",
+        )
+        .bind(community.as_uuid())
+        .bind(cap)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Change the daily cap on NEW chats of ONE number. `false` when the company has no such
+    /// number. The other numbers keep their own caps.
+    pub async fn whatsapp_set_number_daily_cap(
+        &self,
+        community: CommunityId,
+        connection_id: Uuid,
+        cap: i32,
+    ) -> Result<bool> {
+        if !(0..=MAX_DAILY_NEW_CHAT_CAP).contains(&cap) {
+            return Err(DbError::InvalidData(format!(
+                "daily cap must be 0 through {MAX_DAILY_NEW_CHAT_CAP}"
+            )));
+        }
+        let result = sqlx::query(
+            "UPDATE whatsapp_connections SET daily_new_chat_cap = $3, updated_at = now() \
+             WHERE community_id = $1 AND id = $2",
+        )
+        .bind(community.as_uuid())
+        .bind(connection_id)
+        .bind(cap)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     /// Remember the Outreach channel.
@@ -1806,6 +1847,52 @@ impl Db {
         } else {
             Ok(None)
         }
+    }
+
+    /// The templates of ONE WhatsApp account with their own status, category, language and
+    /// title. Owner titles are kept per (name, language) across accounts, so a rename shows the
+    /// same on every number.
+    pub async fn whatsapp_list_templates_for_waba(
+        &self,
+        community: CommunityId,
+        waba_id: &str,
+    ) -> Result<Vec<WhatsappTemplate>> {
+        let rows = sqlx::query(
+            "SELECT name, language, category, status, body, slots, buttons, title, title_custom, \
+                    proposed_title, ARRAY[waba_id] AS waba_ids \
+             FROM whatsapp_templates WHERE community_id = $1 AND waba_id = $2 \
+             ORDER BY name, language",
+        )
+        .bind(community.as_uuid())
+        .bind(waba_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_template).collect()
+    }
+
+    /// Every stored template row as `(waba_id, name, language, status)`, so a merged list can
+    /// say per account what Meta says.
+    pub async fn whatsapp_list_template_statuses(
+        &self,
+        community: CommunityId,
+    ) -> Result<Vec<(String, String, String, String)>> {
+        let rows = sqlx::query(
+            "SELECT waba_id, name, language, status FROM whatsapp_templates \
+             WHERE community_id = $1",
+        )
+        .bind(community.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get("waba_id")?,
+                    row.try_get("name")?,
+                    row.try_get("language")?,
+                    row.try_get("status")?,
+                ))
+            })
+            .collect()
     }
 
     /// Which WhatsApp accounts hold which template, as `(waba_id, name, language)`. The sender
@@ -4505,6 +4592,28 @@ impl Db {
         Ok(out)
     }
 
+    /// Time of the latest NEW chat attempt of each number, for per-number pacing. A row with no
+    /// number (history from before numbers were tracked) belongs to none.
+    pub async fn whatsapp_last_new_chat_by_number(
+        &self,
+        community: CommunityId,
+    ) -> Result<std::collections::HashMap<Uuid, DateTime<Utc>>> {
+        let rows = sqlx::query(
+            "SELECT connection_id, max(sent_at) AS last_at FROM whatsapp_messages \
+             WHERE community_id = $1 AND new_chat AND sent_at IS NOT NULL \
+               AND connection_id IS NOT NULL \
+             GROUP BY connection_id",
+        )
+        .bind(community.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = std::collections::HashMap::new();
+        for row in &rows {
+            out.insert(row.try_get("connection_id")?, row.try_get("last_at")?);
+        }
+        Ok(out)
+    }
+
     /// Remember which number received an inbound message. Only a message with no number yet
     /// changes, so a redelivery repeats it harmlessly.
     pub async fn whatsapp_set_message_connection(
@@ -5005,6 +5114,7 @@ mod tests {
             health_payment: false,
             health_meta: false,
             health_detail: None,
+            daily_new_chat_cap: 30,
         };
         let shown = format!("{connection:?}");
         assert!(shown.contains("REDACTED"));
