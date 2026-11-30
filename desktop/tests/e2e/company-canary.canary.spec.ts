@@ -572,45 +572,18 @@ async function capture(page: Page, name: string) {
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
+/** Waits for the Needs you screen to show its rows or its empty line. */
 async function waitForNeedsMeSettled(
   page: Page,
-): Promise<"empty" | "list" | "error" | "loading"> {
+): Promise<"empty" | "list" | "loading"> {
+  const read = async (): Promise<"empty" | "list" | "loading"> => {
+    if ((await page.getByTestId("needs-you-row").count()) > 0) return "list";
+    if ((await page.getByTestId("needs-you-empty").count()) > 0) return "empty";
+    return "loading";
+  };
   try {
-    let state: "empty" | "list" | "error" | "loading" = "loading";
-    await expect
-      .poll(
-        async () => {
-          if (
-            (await page
-              .getByText("Loading open decisions…", { exact: true })
-              .count()) > 0
-          ) {
-            return "loading";
-          }
-          if ((await page.locator(".colony-today-query-error").count()) > 0) {
-            return "error";
-          }
-          if ((await page.locator(".colony-today-needs-me-list").count()) > 0) {
-            return "list";
-          }
-          if (
-            (await page.locator(".colony-today-needs-me-empty").count()) > 0
-          ) {
-            return "empty";
-          }
-          return "loading";
-        },
-        { timeout: 12_000 },
-      )
-      .toMatch(/^(empty|list|error)$/);
-    state = await page.evaluate(() => {
-      if (document.querySelector(".colony-today-query-error")) return "error";
-      if (document.querySelector(".colony-today-needs-me-list")) return "list";
-      if (document.querySelector(".colony-today-needs-me-empty"))
-        return "empty";
-      return "loading";
-    });
-    return state;
+    await expect.poll(read, { timeout: 12_000 }).toMatch(/^(empty|list)$/);
+    return await read();
   } catch {
     return "loading";
   }
@@ -735,7 +708,7 @@ test.describe("signed-in canary company UI", () => {
     ).toEqual([]);
   });
 
-  test("checks the app shell, asks, team, and money screens on the canary relay", async ({
+  test("checks the app shell, asks and team screens on the canary relay", async ({
     page,
   }) => {
     test.setTimeout(900_000);
@@ -816,17 +789,17 @@ test.describe("signed-in canary company UI", () => {
     observeRelaySockets(page, "primary");
 
     await installCanaryPage(page);
-    await page.goto("/#/today");
+    await page.goto("/#/today/needs-you");
     await expect(page.getByTestId("app-sidebar")).toBeVisible();
-    await expect(page.getByRole("region", { name: "Needs me" })).toBeVisible();
+    await expect(page.getByTestId("cofounder-needs-you-screen")).toBeVisible();
     await expect(page.getByTestId("channel-general")).toBeVisible();
     const needsMeState = await waitForNeedsMeSettled(page);
-    if (needsMeState === "loading" || needsMeState === "error") {
+    if (needsMeState === "loading") {
       canaryFindings.push(
-        `Today Needs me did not settle successfully; observed state: ${needsMeState}.`,
+        `Needs you did not settle; observed state: ${needsMeState}.`,
       );
     }
-    await capture(page, "01-today-needs-me");
+    await capture(page, "01-needs-you");
 
     await page.goto(
       `/#/channels/${account.channel}?messageId=${account.rootId}&threadRootId=${account.rootId}`,
@@ -905,20 +878,6 @@ test.describe("signed-in canary company UI", () => {
     await capture(page, "05-team-human-owner-profile");
 
     await inspectManagedAgent(page, needsApi);
-
-    await page.goto("/#/money/invoices");
-    await expect(page.getByTestId("money-invoices-page")).toBeVisible();
-    await expect(page.getByTestId("money-invoice-list")).toBeVisible();
-    await capture(page, "09-money-invoice-list");
-    if (
-      (await page
-        .getByRole("button", { name: "Create invoice", exact: true })
-        .count()) === 0
-    ) {
-      unproven.push(
-        "Invoice entry remains unproven because the canary has no invoice record or draft entry action.",
-      );
-    }
 
     const authState = await page.evaluate((successKey) => {
       const testWindow = window as Window & Record<string, unknown>;
@@ -1126,49 +1085,6 @@ test.describe("signed-in canary company UI", () => {
       "05-team-list-read-only",
     );
 
-    for (const section of ["overview", "usage", "connections"]) {
-      await inspectRoute(
-        `Power ${section}`,
-        `/#/power${section === "usage" ? "" : `?section=${section}`}`,
-        "power-screen",
-        `12-power-${section}-read-only`,
-      );
-    }
-
-    await inspectRoute(
-      "Money overview",
-      "/#/money",
-      "money-overview",
-      "09-money-overview-read-only",
-    );
-    await inspectRoute(
-      "Money invoices",
-      "/#/money/invoices",
-      "money-invoice-list",
-      "09-money-invoices-read-only",
-    );
-    const createInvoice = page.getByRole("button", {
-      name: "Create invoice",
-      exact: true,
-    });
-    if ((await createInvoice.count()) === 0) {
-      needsApi.push(
-        "Canary exposes no invoice draft entry action or invoice record, so invoice creation cannot be inspected safely.",
-      );
-    }
-
-    await captureReadOnlyRoute(
-      page,
-      findings,
-      "Role catalog",
-      async () => {
-        await page.goto("/#/hire/roles");
-        await expect(
-          page.getByRole("heading", { name: "Role catalog", exact: true }),
-        ).toBeVisible();
-      },
-      "13-hire-role-catalog-read-only",
-    );
     needsApi.push(
       "Founder handoff requires a real canary hire proposal and authorized founder-review record; none was available for this run, and no proposal was submitted to create one.",
     );
@@ -1179,7 +1095,7 @@ test.describe("signed-in canary company UI", () => {
       "profile",
       "security",
     ] as const) {
-      await page.goto("/#/today");
+      await page.goto("/#/today/needs-you");
       await openSettings(page, section);
       const marker =
         section === "privacy"
@@ -1227,20 +1143,20 @@ test.describe("signed-in canary company UI", () => {
     await captureReadOnlyRoute(
       page,
       findings,
-      "Today",
+      "Needs you",
       async () => {
-        await page.goto("/#/today");
+        await page.goto("/#/today/needs-you");
         await expect(page.getByTestId("app-sidebar")).toBeVisible();
         await expect(
-          page.getByRole("region", { name: "Needs me" }),
+          page.getByTestId("cofounder-needs-you-screen"),
         ).toBeVisible();
         await expect(page.getByTestId("channel-general")).toBeVisible();
         const state = await waitForNeedsMeSettled(page);
-        if (state === "loading" || state === "error") {
-          throw new Error(`Needs me query ended in ${state}.`);
+        if (state === "loading") {
+          throw new Error(`Needs you ended in ${state}.`);
         }
       },
-      "01-today-needs-me-read-only",
+      "01-needs-you-read-only",
     );
 
     await captureReadOnlyRoute(
@@ -1283,18 +1199,6 @@ test.describe("signed-in canary company UI", () => {
         ).toBeVisible();
       },
       "05-team-human-owner-profile-read-only",
-    );
-
-    await captureReadOnlyRoute(
-      page,
-      findings,
-      "Money invoice list",
-      async () => {
-        await page.goto("/#/money/invoices");
-        await expect(page.getByTestId("money-invoices-page")).toBeVisible();
-        await expect(page.getByTestId("money-invoice-list")).toBeVisible();
-      },
-      "09-money-invoice-list-read-only",
     );
 
     console.log(`CANARY_READ_ONLY_FINDINGS ${JSON.stringify(findings)}`);

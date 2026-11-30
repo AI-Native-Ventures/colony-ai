@@ -4,8 +4,7 @@ The `canary` Playwright project is local-only. It drives the E2E web build over
 the real canary community relay with the throwaway owner account and NIP-42
 signing. An optional managed-agent fixture lets the suite inspect the employee
 profile screen when the matching server-side record makes it reachable. The
-suite also walks Today, asks, the team list, money, the AI spend usage and
-credits views, hiring, and settings.
+suite also walks Needs you, asks, the team list and settings.
 The Playwright project is absent unless `BUZZ_E2E_CANARY=1` is set, and refuses
 to run in CI.
 
@@ -68,7 +67,7 @@ the identity is absent from the company roster, the agent profile is reported as
 `NEEDS_API`. The fixture must have mode `0600`; the test reads only its public
 key and never returns or logs its signing material.
 
-Hiring inspection opens the role catalog and never submits a hire. Appearance
+Hiring is not walked (the role catalog is gone) and no hire is submitted. Appearance
 inspection opens the appearance settings section without changing any setting.
 
 The suite captures each exercised desktop state in light and dark at 1440x900
