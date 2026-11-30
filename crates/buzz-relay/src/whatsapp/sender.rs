@@ -1664,42 +1664,48 @@ mod tests {
         assert_eq!(chosen(&decision), Some(numbers[0].id));
     }
 
+    fn pick<'a>(
+        nums: &'a [WhatsappConnection],
+        name: &str,
+        pinned: Option<Uuid>,
+        held: &HashSet<(String, String, String)>,
+    ) -> NumberDecision<'a> {
+        choose_number(
+            nums,
+            pinned,
+            Some((name, "en")),
+            held,
+            &HashMap::new(),
+            &HashSet::new(),
+            true,
+        )
+    }
+
     #[test]
     fn a_template_leaves_only_from_a_number_whose_account_has_it() {
         let numbers = [number("w1", 0), number("w2", 1)];
         let held = wabas(&[("w2", "promo", "en"), ("w1", "intro", "en")]);
         let used = HashMap::new();
         let blocked = HashSet::new();
-        let pick = |name: &'static str, pinned: Option<Uuid>, nums: &[WhatsappConnection]| {
-            choose_number(
-                nums,
-                pinned,
-                Some((name, "en")),
-                &held,
-                &used,
-                &blocked,
-                true,
-            )
-        };
         assert_eq!(
-            chosen(&pick("promo", None, &numbers[..])),
+            chosen(&pick(&numbers, "promo", None, &held)),
             Some(numbers[1].id),
             "promo exists only on account w2"
         );
         assert_eq!(
-            chosen(&pick("intro", None, &numbers[..])),
+            chosen(&pick(&numbers, "intro", None, &held)),
             Some(numbers[0].id)
         );
         // The contact's own number lacks the template: the row can never go out as it is.
-        let lacking = pick("promo", Some(numbers[0].id), &numbers[..]);
+        let lacking = pick(&numbers, "promo", Some(numbers[0].id), &held);
         assert!(matches!(lacking, NumberDecision::Skip(_)), "{lacking:?}");
         // No connected account has it at all.
-        let gone = pick("old", None, &numbers[..]);
+        let gone = pick(&numbers, "old", None, &held);
         assert!(matches!(gone, NumberDecision::Skip(_)), "{gone:?}");
         // The only account with the template is paused: the row waits instead of failing.
         let mut paused = [number("w1", 0), number("w2", 1)];
         paused[1].token_paused = true;
-        assert_eq!(pick("promo", None, &paused[..]), NumberDecision::Wait);
+        assert_eq!(pick(&paused, "promo", None, &held), NumberDecision::Wait);
         // Free text needs no template.
         let text = choose_number(&paused, None, None, &held, &used, &blocked, false);
         assert_eq!(chosen(&text), Some(paused[0].id));
