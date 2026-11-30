@@ -28,6 +28,12 @@ import {
   WhatsAppCallBriefSummary,
 } from "./WhatsAppCallBriefDialog";
 import {
+  type DesignBriefDialogTarget,
+  useDesignerNames,
+  WhatsAppDesignBriefDialog,
+  WhatsAppDesignCardActions,
+} from "./WhatsAppDesignBriefDialog";
+import {
   formatWhatsAppNumber,
   type WhatsAppContact,
   type WhatsAppStage,
@@ -127,8 +133,10 @@ function relativeContactDay(value: string | null): string | null {
 
 function PipelineCard({
   assigneeName,
+  canApprove,
   contact,
   canEdit,
+  designerName,
   hasDraft,
   identity,
   customerStep,
@@ -137,10 +145,15 @@ function PipelineCard({
   onMove,
   onOpenChat,
   onOpenLead,
+  onRedoDesign,
 }: {
   /** Who has the call, when the contact has a call brief that names a person. */
   assigneeName: string | null;
+  /** Owners and admins approve a design. Nobody else does. */
+  canApprove: boolean;
   contact: WhatsAppContact;
+  /** Who designs this lead, when its design brief names an agent. */
+  designerName: string | null;
   canEdit: boolean;
   hasDraft: boolean;
   identity: ReturnType<typeof resolveOutreachContactIdentity>;
@@ -150,6 +163,7 @@ function PipelineCard({
   onMove: (contact: WhatsAppContact, stage: WhatsAppStage) => void;
   onOpenChat: (waId: string) => void;
   onOpenLead: (leadId: string) => void;
+  onRedoDesign: (contact: WhatsAppContact) => void;
 }) {
   const effectiveStage = pipelineStage(contact);
   const isQueued = contact.stage === "queued";
@@ -275,6 +289,14 @@ function PipelineCard({
           showUnassigned
         />
       ) : null}
+      <WhatsAppDesignCardActions
+        businessName={primaryName}
+        canApprove={canApprove}
+        canEdit={canEdit}
+        contact={contact}
+        designerName={designerName}
+        onRedo={onRedoDesign}
+      />
       {sendFailed || step ? (
         <div className="c3wa-pipeline-card-foot">
           {sendFailed ? (
@@ -353,6 +375,8 @@ export function OutreachPipeline({
   const [actionError, setActionError] = React.useState("");
   const [callBriefTarget, setCallBriefTarget] =
     React.useState<CallBriefDialogTarget | null>(null);
+  const [designTarget, setDesignTarget] =
+    React.useState<DesignBriefDialogTarget | null>(null);
   const role = membership.data?.membership?.role;
   const canManage =
     membership.data?.membershipRequired === false ||
@@ -366,6 +390,7 @@ export function OutreachPipeline({
   });
   const contacts = contactsQuery.data ?? [];
   const assigneeNameFor = useCallAssigneeNames(contacts);
+  const designerNameFor = useDesignerNames(contacts);
   const drafts = draftsQuery.data ?? [];
   const draftIds = new Set(drafts.map((draft) => draft.waId));
   const search = searchTerm.trim().toLocaleLowerCase();
@@ -405,8 +430,10 @@ export function OutreachPipeline({
     return (
       <PipelineCard
         assigneeName={assigneeNameFor(contact.callBrief)}
+        canApprove={canManage}
         canEdit={canEdit}
         contact={contact}
+        designerName={designerNameFor(contact.designBrief)}
         customerStep={customerRecordNextStep(record)}
         hasDraft={draftIds.has(contact.waId)}
         identity={businessIdentity}
@@ -419,10 +446,28 @@ export function OutreachPipeline({
         }
         onOpenChat={onOpenChat}
         onOpenLead={onOpenLead}
+        onRedoDesign={(selectedContact) =>
+          openDesignBrief(selectedContact, "redo")
+        }
         busy={busyWaId === contact.waId}
       />
     );
   };
+
+  /** Approved for Design is never a bare move: the form asks for the designer and the brief. */
+  function openDesignBrief(
+    contact: WhatsAppContact,
+    mode: DesignBriefDialogTarget["mode"],
+  ) {
+    if (!canEdit) return;
+    setActionError("");
+    setDesignTarget({
+      contact,
+      mode,
+      name: resolveOutreachContactIdentity(contact, business.records)
+        .displayName,
+    });
+  }
 
   /** Ready to call is never a bare move: the form asks for the link, description and person. */
   function openCallBrief(contact: WhatsAppContact, mode: "ready" | "edit") {
@@ -440,6 +485,13 @@ export function OutreachPipeline({
     if (!canEdit || busyWaId) return;
     if (stage === "ready_to_call") {
       openCallBrief(contact, "ready");
+      return;
+    }
+    if (stage === "approved_for_design") {
+      openDesignBrief(
+        contact,
+        contact.stage === "design_ready" ? "redo" : "approve",
+      );
       return;
     }
     setActionError("");
@@ -652,8 +704,10 @@ export function OutreachPipeline({
                 {(contact) => (
                   <PipelineCard
                     assigneeName={assigneeNameFor(contact.callBrief)}
+                    canApprove={false}
                     canEdit={canEdit && stage === "no_thanks"}
                     contact={contact}
+                    designerName={null}
                     customerStep={null}
                     hasDraft={draftIds.has(contact.waId)}
                     identity={resolveOutreachContactIdentity(
@@ -668,6 +722,9 @@ export function OutreachPipeline({
                     }
                     onOpenChat={onOpenChat}
                     onOpenLead={onOpenLead}
+                    onRedoDesign={(selectedContact) =>
+                      openDesignBrief(selectedContact, "redo")
+                    }
                     busy={busyWaId === contact.waId}
                   />
                 )}
@@ -679,6 +736,10 @@ export function OutreachPipeline({
       <WhatsAppCallBriefDialog
         onClose={() => setCallBriefTarget(null)}
         target={callBriefTarget}
+      />
+      <WhatsAppDesignBriefDialog
+        onClose={() => setDesignTarget(null)}
+        target={designTarget}
       />
     </main>
   );

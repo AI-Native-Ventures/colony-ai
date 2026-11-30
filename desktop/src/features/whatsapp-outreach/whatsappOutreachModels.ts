@@ -8,6 +8,10 @@ import {
   type WhatsAppNumber,
   type WhatsAppTemplateNumberStatus,
 } from "./whatsappNumbers";
+import {
+  parseWhatsAppDesignBrief,
+  type WhatsAppDesignBrief,
+} from "./whatsappDesignBrief";
 import { WHATSAPP_STAGES, type WhatsAppStage } from "./whatsappStageNames";
 
 export type { WhatsAppStage };
@@ -160,6 +164,8 @@ export type WhatsAppContact = Readonly<{
   stageSetBy: "auto" | string | null;
   stageChangedAt: string | null;
   callBrief: WhatsAppCallBrief | null;
+  /** The design flow of this lead; `null` when it never entered the flow. */
+  designBrief: WhatsAppDesignBrief | null;
   /** Batch note or direct queue label while this contact is queued. */
   queuedFrom: string | null;
   /** Additive relay queue state used as a compatibility fallback for older relays. */
@@ -675,6 +681,7 @@ export function parseWhatsAppContact(value: unknown): WhatsAppContact {
       "stage changed time",
     ),
     callBrief: parseWhatsAppCallBrief(contact.callBrief),
+    designBrief: parseWhatsAppDesignBrief(contact.designBrief),
     queuedFrom: nullableString(contact.queuedFrom, "queue source"),
     outreachStatus,
     hasSentOutbound: contact.hasSentOutbound === true,

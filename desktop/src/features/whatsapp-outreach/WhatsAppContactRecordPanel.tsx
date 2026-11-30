@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useMyRelayMembershipLookupQuery } from "@/features/community-members/hooks";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, ExternalLink, Pencil, UserRound } from "lucide-react";
 
@@ -29,6 +30,14 @@ import {
   WhatsAppCallBriefDialog,
   WhatsAppCallBriefSummary,
 } from "./WhatsAppCallBriefDialog";
+import {
+  type DesignBriefDialogTarget,
+  useDesignerNames,
+  WhatsAppDesignBriefDialog,
+  WhatsAppDesignBriefSummary,
+  WhatsAppDesignCardActions,
+} from "./WhatsAppDesignBriefDialog";
+import { designCardState } from "./whatsappDesignBrief";
 import type { WhatsAppContact, WhatsAppStage } from "./whatsappOutreachModels";
 import { useWhatsAppCommand } from "./whatsappOutreachQueries";
 import {
@@ -79,7 +88,22 @@ export function WhatsAppContactRecordPanel({
   const [error, setError] = React.useState("");
   const [callBriefTarget, setCallBriefTarget] =
     React.useState<CallBriefDialogTarget | null>(null);
+  const [designTarget, setDesignTarget] =
+    React.useState<DesignBriefDialogTarget | null>(null);
   const assigneeNameFor = useCallAssigneeNames([contact]);
+  const designerNameFor = useDesignerNames([contact]);
+  const membership = useMyRelayMembershipLookupQuery();
+  const role = membership.data?.membership?.role;
+  const canApproveDesign =
+    membership.data?.membershipRequired === false ||
+    role === "owner" ||
+    role === "admin";
+  const designName = designerNameFor(contact.designBrief);
+  const designState = designCardState(contact, {
+    designerName: designName,
+    canApprove: canApproveDesign,
+    canEdit,
+  });
   const readyToCall = contact.stage === "ready_to_call";
 
   React.useEffect(() => setLabel(contact.label ?? ""), [contact.label]);
@@ -90,8 +114,19 @@ export function WhatsAppContactRecordPanel({
     setCallBriefTarget({ contact, mode, name: identity.displayName });
   }
 
+  function openDesignBrief(mode: DesignBriefDialogTarget["mode"]) {
+    if (!canEdit) return;
+    setError("");
+    setDesignTarget({ contact, mode, name: identity.displayName });
+  }
+
   async function updateStage(stage: WhatsAppStage) {
     if (!canEdit || busy) return;
+    // Approved for Design is never a bare move: the form asks for the designer and the brief.
+    if (stage === "approved_for_design") {
+      openDesignBrief(contact.stage === "design_ready" ? "redo" : "approve");
+      return;
+    }
     // Ready to call is never a bare move: the form asks for the link, description and person.
     if (stage === "ready_to_call") {
       openCallBrief("ready");
@@ -313,6 +348,33 @@ export function WhatsAppContactRecordPanel({
           </section>
         ) : null}
 
+        {contact.designBrief && designState ? (
+          <section
+            className="c3wa-record-section"
+            aria-labelledby="whatsapp-record-design-heading"
+            data-testid="whatsapp-record-design"
+          >
+            <div className="c3wa-record-section-head">
+              <h3 id="whatsapp-record-design-heading">Design</h3>
+            </div>
+            <WhatsAppDesignBriefSummary
+              brief={contact.designBrief}
+              designerName={designName}
+              statusLine={designState.line}
+            />
+            <WhatsAppDesignCardActions
+              businessName={identity.displayName}
+              canApprove={canApproveDesign}
+              canEdit={canEdit}
+              contact={contact}
+              designerName={designName}
+              onRedo={() => openDesignBrief("redo")}
+              showLine={false}
+              showLinks={false}
+            />
+          </section>
+        ) : null}
+
         <section
           className="c3wa-record-section"
           aria-labelledby="whatsapp-record-activity-heading"
@@ -470,6 +532,10 @@ export function WhatsAppContactRecordPanel({
       <WhatsAppCallBriefDialog
         onClose={() => setCallBriefTarget(null)}
         target={callBriefTarget}
+      />
+      <WhatsAppDesignBriefDialog
+        onClose={() => setDesignTarget(null)}
+        target={designTarget}
       />
     </aside>
   );

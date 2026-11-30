@@ -1,4 +1,5 @@
 import { contactAwaitsCallFrom } from "./whatsappCallBrief";
+import { designNeed } from "./whatsappDesignBrief";
 import {
   formatWhatsAppNumber,
   type WhatsAppContact,
@@ -11,6 +12,10 @@ export const WHATSAPP_PIPELINE_STAGES = [
   "contacted",
   "replied",
   "wants_call",
+  "approved_for_design",
+  "design_ready",
+  "ready_to_show",
+  "shown",
   "ready_to_call",
   "call_booked",
   "quote_sent",
@@ -22,6 +27,10 @@ export const WHATSAPP_MANUAL_STAGES = [
   "contacted",
   "replied",
   "wants_call",
+  "approved_for_design",
+  "design_ready",
+  "ready_to_show",
+  "shown",
   "ready_to_call",
   "call_booked",
   "quote_sent",
@@ -35,16 +44,22 @@ export const WHATSAPP_STAGE_LABELS: Record<WhatsAppStage, string> = {
   contacted: "Contacted",
   replied: "Replied",
   wants_call: "Wants a call",
+  approved_for_design: "Approved for Design",
+  design_ready: "Design Ready",
+  ready_to_show: "Ready to Show",
+  shown: "Shown",
   ready_to_call: "Ready to call",
   call_booked: "Call booked",
   quote_sent: "Quote sent",
   client: "Client",
-  no_thanks: "No thanks",
+  no_thanks: "Declined",
   stopped: "Stopped",
   not_on_whatsapp: "Not on WhatsApp",
 };
 
 export type WhatsAppNeedsYouSection =
+  | "design-ready"
+  | "design-failed"
   | "ready-to-call"
   | "wants-call"
   | "waiting-for-reply";
@@ -55,11 +70,16 @@ export type WhatsAppNeedsYouItem = Readonly<{
   hasDraft: boolean;
 }>;
 
-/** A call to make comes before a call to prepare, and both before a reply to write. */
+/**
+ * A design to approve comes first, then a design that failed, then a call to make, a call to
+ * prepare, and last a reply to write.
+ */
 const NEEDS_YOU_SECTION_ORDER: Record<WhatsAppNeedsYouSection, number> = {
-  "ready-to-call": 0,
-  "wants-call": 1,
-  "waiting-for-reply": 2,
+  "design-ready": 0,
+  "design-failed": 1,
+  "ready-to-call": 2,
+  "wants-call": 3,
+  "waiting-for-reply": 4,
 };
 
 /**
@@ -78,7 +98,14 @@ export function getWhatsAppNeedsYouItems(
     if (contact.stage === "queued") continue;
     const hasDraft = draftIds.has(contact.waId);
     let item: WhatsAppNeedsYouItem | null = null;
-    if (contact.stage === "wants_call") {
+    const design = designNeed(contact);
+    if (design) {
+      item = {
+        contact,
+        section: design === "approve" ? "design-ready" : "design-failed",
+        hasDraft,
+      };
+    } else if (contact.stage === "wants_call") {
       item = { contact, section: "wants-call", hasDraft };
     } else if (
       contact.stage === "ready_to_call" &&

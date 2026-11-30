@@ -10,6 +10,10 @@ import type {
 } from "../../needsYou";
 import { moneyLabel, type MoneyLinkCard } from "../../moneyRails";
 import { contactAwaitsCallFrom } from "@/features/whatsapp-outreach/whatsappCallBrief";
+import {
+  designNeed,
+  type DesignNeed,
+} from "@/features/whatsapp-outreach/whatsappDesignBrief";
 import type {
   WhatsAppContact,
   WhatsAppDraft,
@@ -32,7 +36,14 @@ export type NeedsYouRow =
       item: GapNeedsYouItem;
       functionId: FunctionId | null;
     }
-  | { kind: "call_request"; id: string; contact: WhatsAppContact };
+  | { kind: "call_request"; id: string; contact: WhatsAppContact }
+  | {
+      kind: "design_request";
+      id: string;
+      contact: WhatsAppContact;
+      /** A design to approve, or a design or hosting job that failed. */
+      need: DesignNeed;
+    };
 
 export type NeedsYouGroup = {
   functionId: FunctionId | null;
@@ -115,7 +126,7 @@ export function describeNeedsYouAction(
     if (!operation) return null;
     return { kind: "capability_gap", item: row.item, operation };
   }
-  if (row.kind === "call_request") {
+  if (row.kind === "call_request" || row.kind === "design_request") {
     return approve ? { kind: "open", row } : null;
   }
   if (row.kind === "draft") {
@@ -243,6 +254,29 @@ export function buildNeedsYouRows(input: {
       })),
   );
 
+  // A design to approve comes before a design that failed, and both before the calls.
+  const designRows = input.whatsappContacts.flatMap<NeedsYouRow>((contact) => {
+    const need = designNeed(contact);
+    return need
+      ? [
+          {
+            kind: "design_request" as const,
+            id: `design:${contact.waId}`,
+            contact,
+            need,
+          },
+        ]
+      : [];
+  });
+  rows.push(
+    ...designRows.filter(
+      (row) => row.kind === "design_request" && row.need === "approve",
+    ),
+    ...designRows.filter(
+      (row) => row.kind === "design_request" && row.need !== "approve",
+    ),
+  );
+
   const seenCallIds = new Set<string>();
   for (const contact of input.whatsappContacts) {
     if (
@@ -271,6 +305,7 @@ export function needsYouRowFunctionId(row: NeedsYouRow): FunctionId | null {
     case "capability_gap":
       return row.functionId;
     case "call_request":
+    case "design_request":
       return "sales";
   }
 }
@@ -343,6 +378,26 @@ export function needsYouRowCopy(row: NeedsYouRow): NeedsYouRowCopy {
         ? "Ready to call. The brief is in Outreach."
         : "Asked for a call.",
       yesLabel: ready ? "Open chat" : "Pick a time",
+      noLabel: null,
+    };
+  }
+
+  if (row.kind === "design_request") {
+    const name = contactName(row.contact, "");
+    const reason =
+      row.need === "host_failed"
+        ? row.contact.designBrief?.hostFailedReason
+        : row.contact.designBrief?.failedReason;
+    return {
+      title:
+        row.need === "approve"
+          ? `Approve the design for ${name}`
+          : `Design for ${name}`,
+      subtitle:
+        row.need === "approve"
+          ? "Design ready. Approve it in Outreach."
+          : `Failed${reason ? `: ${reason}` : ""}`,
+      yesLabel: "Open chat",
       noLabel: null,
     };
   }
@@ -439,6 +494,7 @@ export function needsYouRowPreparer(row: NeedsYouRow): string | null {
     case "capability_gap":
       return row.item.proposedByPubkey;
     case "call_request":
+    case "design_request":
       return row.contact.ownerPubkey;
   }
 }

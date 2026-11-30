@@ -135,6 +135,7 @@ test("current desktop advertises every stage name it reads on every query", asyn
     capabilities: [
       "whatsapp-outreach-stage-queued",
       "whatsapp-outreach-stage-ready-to-call",
+      "whatsapp-outreach-stage-design",
     ],
   });
 });
@@ -284,6 +285,7 @@ test("thread review normalizes a phone locally and never sends an invalid waId",
       capabilities: [
         "whatsapp-outreach-stage-queued",
         "whatsapp-outreach-stage-ready-to-call",
+        "whatsapp-outreach-stage-design",
       ],
     },
   ]);

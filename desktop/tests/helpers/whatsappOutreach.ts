@@ -57,6 +57,23 @@ const E2E_SELF_PUBKEY = "deadbeef".repeat(8);
 /** A second person who can be given a call (an admin), beside the signed-in owner. */
 export const E2E_CALL_CLOSER_PUBKEY = "c0ffee11".repeat(8);
 export const E2E_CALL_CLOSER_NAME = "Zaina Ramadhani";
+/** The agent that designs in the design pipeline specs. */
+export const E2E_DESIGNER_PUBKEY = "d3516e51".repeat(8);
+export const E2E_DESIGNER_NAME = "Designer";
+/** A second agent in Outreach, so the picker has a real choice. */
+export const E2E_OTHER_DESIGNER_PUBKEY = "0ddc0de5".repeat(8);
+export const E2E_OTHER_DESIGNER_NAME = "Sketcher";
+export const E2E_CANVAS_URL =
+  "https://claude.ai/artifact/3kFW6r8q6B3i8ZeK7DT25F";
+export const E2E_SITE_URL = "https://red-fern.signalstory.co.za";
+export const WAITING_DESIGN_WA_ID = "27711110001";
+export const DESIGNING_WA_ID = "27711110002";
+export const FAILED_DESIGN_WA_ID = "27711110003";
+export const READY_DESIGN_WA_ID = "27711110004";
+export const HOSTING_DESIGN_WA_ID = "27711110005";
+export const HOST_FAILED_DESIGN_WA_ID = "27711110006";
+export const ONLINE_DESIGN_WA_ID = "27711110007";
+export const SHOWN_DESIGN_WA_ID = "27711110008";
 
 function deskCustomerRecordMock() {
   const companyRelaySecret = generateSecretKey();
@@ -101,6 +118,13 @@ type WhatsAppMockActor = {
   workspaceName?: string;
   /** Seed the approved desk states without changing legacy inbox fixtures. */
   deskFixture?: boolean;
+  /**
+   * Seed leads in the design pipeline. `core` is one lead each in Approved for Design, Design
+   * Ready, Ready to Show and Shown. `all` also holds every status line of the flow.
+   */
+  designFixture?: "core" | "all";
+  /** No agent is in the Outreach channel, so nobody can be picked to design. */
+  noDesigners?: boolean;
   /** Seed owner-only outreach safety and unknown-send recovery states. */
   outreachSafetyFixture?: boolean;
   /** Make optional safety queries behave like an older relay that has no endpoint. */
@@ -774,6 +798,159 @@ const deskFollowUpRows = [
   },
 ];
 
+function designContact(
+  waId: string,
+  name: string,
+  leadKey: keyof typeof REFERENCE_PROSPECT_IDS,
+  stage: string,
+  designBrief: Record<string, unknown> | null,
+) {
+  return {
+    waId,
+    e164: `+${waId}`,
+    displayName: name,
+    profileName: name,
+    businessName: name,
+    website: null,
+    label: null,
+    leadId: REFERENCE_PROSPECT_IDS[leadKey],
+    ownerPubkey: null,
+    threadRootEventId: `e2e-whatsapp-thread-${waId}`,
+    lastInboundAt: "2026-11-27T10:00:00+02:00",
+    lastContactedAt: "2026-11-26T09:00:00+02:00",
+    lastOutboundState: "read",
+    lastReplyAt: "2026-11-27T10:00:00+02:00",
+    stage,
+    stageSetBy: "deadbeef".repeat(8),
+    stageChangedAt: "2026-11-28T10:00:00+02:00",
+    windowOpen: false,
+    windowClosesAt: null,
+    optedOut: false,
+    paused: false,
+    pauseReason: null,
+    unanswered: false,
+    awaitingApproval: false,
+    designBrief,
+  };
+}
+
+function designBriefFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    note: "No website. Busy Facebook page, 4.8 stars on Google.",
+    links: ["https://facebook.com/redfernguesthouse"],
+    designer: E2E_DESIGNER_PUBKEY,
+    requestedAt: 1_795_000_000,
+    startedAt: null,
+    attempts: 0,
+    failedReason: null,
+    canvasUrl: null,
+    readyAt: null,
+    approvedAt: null,
+    approvedBy: null,
+    hostStartedAt: null,
+    hostAttempts: 0,
+    hostFailedReason: null,
+    siteUrl: null,
+    hostedAt: null,
+    ...overrides,
+  };
+}
+
+const designCoreContacts = [
+  designContact(
+    WAITING_DESIGN_WA_ID,
+    "Red Fern Guesthouse",
+    "red-fern-guesthouse",
+    "approved_for_design",
+    designBriefFixture(),
+  ),
+  designContact(
+    READY_DESIGN_WA_ID,
+    "Richmond Avenue B&B",
+    "richmond-avenue-bnb",
+    "design_ready",
+    designBriefFixture({
+      startedAt: null,
+      attempts: 1,
+      canvasUrl: E2E_CANVAS_URL,
+      readyAt: 1_795_000_900,
+    }),
+  ),
+  designContact(
+    ONLINE_DESIGN_WA_ID,
+    "Saxonwold Guest Lodge",
+    "saxonwold-guest-lodge",
+    "ready_to_show",
+    designBriefFixture({
+      canvasUrl: E2E_CANVAS_URL,
+      readyAt: 1_795_000_900,
+      approvedAt: 1_795_001_000,
+      approvedBy: "deadbeef".repeat(8),
+      siteUrl: E2E_SITE_URL,
+      hostedAt: 1_795_001_500,
+    }),
+  ),
+  designContact(
+    SHOWN_DESIGN_WA_ID,
+    "Houghton View Rooms",
+    "houghton-view-rooms",
+    "shown",
+    designBriefFixture({
+      canvasUrl: E2E_CANVAS_URL,
+      approvedAt: 1_795_001_000,
+      siteUrl: "https://houghton-view.signalstory.co.za",
+      hostedAt: 1_795_001_500,
+    }),
+  ),
+];
+
+const designExtraContacts = [
+  designContact(
+    DESIGNING_WA_ID,
+    "Garden Gate Rooms",
+    "garden-gate-rooms",
+    "approved_for_design",
+    designBriefFixture({ startedAt: 1_795_000_100, attempts: 1 }),
+  ),
+  designContact(
+    FAILED_DESIGN_WA_ID,
+    "Emmarentia Gardens",
+    "emmarentia-gardens",
+    "approved_for_design",
+    designBriefFixture({
+      startedAt: null,
+      attempts: 1,
+      failedReason: "Design was not available",
+    }),
+  ),
+  designContact(
+    HOSTING_DESIGN_WA_ID,
+    "Parkview Guest Rooms",
+    "parkview-guest-rooms",
+    "design_ready",
+    designBriefFixture({
+      canvasUrl: E2E_CANVAS_URL,
+      approvedAt: 1_795_001_000,
+      approvedBy: "deadbeef".repeat(8),
+      hostStartedAt: 1_795_001_100,
+      hostAttempts: 1,
+    }),
+  ),
+  designContact(
+    HOST_FAILED_DESIGN_WA_ID,
+    "Milpark House",
+    "milpark-house",
+    "design_ready",
+    designBriefFixture({
+      canvasUrl: E2E_CANVAS_URL,
+      approvedAt: 1_795_001_000,
+      approvedBy: "deadbeef".repeat(8),
+      hostAttempts: 1,
+      hostFailedReason: "Site name is taken",
+    }),
+  ),
+];
+
 const deskPipelineAdditionalContacts = [
   {
     waId: "27794441101",
@@ -1159,6 +1336,7 @@ export async function installWhatsAppRelayMock(
       const {
         selfPubkey,
         callClosers,
+        designers,
         canManageContacts,
         canManageSafety,
         activeLeadIds,
@@ -1179,6 +1357,7 @@ export async function installWhatsAppRelayMock(
         deskFirstBatchRows,
         deskFollowUpRows,
         deskPipelineAdditionalContacts,
+        designContacts,
         templates: templateSeed,
         initiallyConnected,
         paymentRetryCount,
@@ -1615,6 +1794,11 @@ export async function installWhatsAppRelayMock(
       for (const contact of deskContacts) {
         state.threads[contact.waId] = { contact: clone(contact), messages: [] };
       }
+      // Leads in the design pipeline come last so they never shift the older fixtures.
+      for (const contact of designContacts) {
+        state.contacts.push(clone(contact));
+        state.threads[contact.waId] = { contact: clone(contact), messages: [] };
+      }
       if (deskFixture) {
         state.threads[planeTreeWaId].contact = clone(baseContacts[0]);
         const cornerCottage = baseContacts.find(
@@ -1988,6 +2172,8 @@ export async function installWhatsAppRelayMock(
               return { contacts: clone(state.contacts) };
             case "call_closers":
               return { closers: clone(callClosers) };
+            case "designers":
+              return { designers: clone(designers) };
             case "suppressions":
               if (outreachSafetyUnsupported) return {};
               return {
@@ -2241,6 +2427,10 @@ export async function installWhatsAppRelayMock(
               "contacted",
               "replied",
               "wants_call",
+              "approved_for_design",
+              "design_ready",
+              "ready_to_show",
+              "shown",
               "ready_to_call",
               "call_booked",
               "quote_sent",
@@ -2288,10 +2478,83 @@ export async function installWhatsAppRelayMock(
                   "callBrief.assignee must be a person who can open Outreach",
               };
             }
+            // The design brief rides with the move to Approved for Design, in one request.
+            const designChange =
+              typeof body.designBrief === "object" && body.designBrief !== null
+                ? (body.designBrief as Record<string, unknown>)
+                : null;
+            if (body.stage === "approved_for_design" && !designChange) {
+              return { message: "approved_for_design needs a designBrief" };
+            }
+            if (designChange) {
+              if (
+                typeof designChange.designer !== "string" ||
+                !designers.some(
+                  (agent) => agent.pubkey === designChange.designer,
+                )
+              ) {
+                return {
+                  message:
+                    "designBrief.designer must be an agent in the Outreach channel",
+                };
+              }
+              if (
+                !Array.isArray(designChange.links) ||
+                designChange.links.length > 8
+              ) {
+                return { message: "designBrief.links takes at most 8 links" };
+              }
+            }
+            const priorDesign = (
+              contact as { designBrief?: Record<string, unknown> | null }
+            ).designBrief;
+            if (body.designApprove === true) {
+              if (
+                contact.stage !== "design_ready" ||
+                !priorDesign?.designer ||
+                !priorDesign?.canvasUrl
+              ) {
+                return {
+                  message: "design_approve needs a design that is ready",
+                };
+              }
+              if (priorDesign.approvedAt && !priorDesign.hostFailedReason) {
+                return { message: "this design is already approved" };
+              }
+              Object.assign(priorDesign, {
+                approvedAt: Math.floor(Date.now() / 1000),
+                approvedBy: selfPubkey,
+                hostStartedAt: null,
+                hostFailedReason: null,
+              });
+            }
             if (typeof body.stage === "string") {
               contact.stage = body.stage;
               contact.stageSetBy = selfPubkey;
               contact.stageChangedAt = new Date().toISOString();
+            }
+            if (designChange) {
+              // A new brief replaces the old one and starts the run again.
+              Object.assign(contact, {
+                designBrief: {
+                  note: designChange.note ?? null,
+                  links: designChange.links,
+                  designer: designChange.designer,
+                  requestedAt: Math.floor(Date.now() / 1000),
+                  startedAt: null,
+                  attempts: 0,
+                  failedReason: null,
+                  canvasUrl: null,
+                  readyAt: null,
+                  approvedAt: null,
+                  approvedBy: null,
+                  hostStartedAt: null,
+                  hostAttempts: 0,
+                  hostFailedReason: null,
+                  siteUrl: null,
+                  hostedAt: null,
+                },
+              });
             }
             if (briefChange) {
               const stored = (
@@ -2413,6 +2676,26 @@ export async function installWhatsAppRelayMock(
       ...fixture,
       initiallyConnected: actor.connected,
       selfPubkey: E2E_SELF_PUBKEY,
+      designers: actor.noDesigners
+        ? []
+        : [
+            {
+              pubkey: E2E_DESIGNER_PUBKEY,
+              role: "agent",
+              name: E2E_DESIGNER_NAME,
+            },
+            {
+              pubkey: E2E_OTHER_DESIGNER_PUBKEY,
+              role: "agent",
+              name: E2E_OTHER_DESIGNER_NAME,
+            },
+          ],
+      designContacts:
+        actor.designFixture === "all"
+          ? [...designCoreContacts, ...designExtraContacts]
+          : actor.designFixture === "core"
+            ? designCoreContacts
+            : [],
       callClosers: [
         { pubkey: E2E_SELF_PUBKEY, role: "owner", name: "Basheer Phiri" },
         {

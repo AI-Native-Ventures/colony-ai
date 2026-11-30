@@ -99,6 +99,15 @@ function ChannelCard({
   );
 }
 
+const DESIGN_NOTICE_TITLES: Readonly<Record<string, string>> = {
+  design_requested: "A design was requested",
+  design_ready: "A design is ready",
+  design_failed: "A design failed",
+  design_host_requested: "A site was approved",
+  site_live: "A site is live",
+  design_host_failed: "A site could not go online",
+};
+
 function NoticeCard({
   code,
   message,
@@ -110,20 +119,24 @@ function NoticeCard({
   const isCompleted = code === "batch_completed";
   // The relay mentions the person a lead was given to for its call.
   const isCallAssigned = code === "call_assigned";
+  // The design pipeline: the relay mentions the designer agent or the owners and admins.
+  const designTitle = DESIGN_NOTICE_TITLES[code];
   const title = isConnected
     ? "WhatsApp number connected"
     : isCompleted
       ? "Batch sent"
       : isCallAssigned
         ? "A call was handed over"
-        : "WhatsApp update";
+        : (designTitle ?? "WhatsApp update");
   const testId = isConnected
     ? "whatsapp-channel-connected"
     : isCompleted
       ? "whatsapp-channel-batch-sent"
       : isCallAssigned
         ? "whatsapp-channel-call-assigned"
-        : "whatsapp-channel-notice";
+        : designTitle
+          ? `whatsapp-channel-${code.replaceAll("_", "-")}`
+          : "whatsapp-channel-notice";
 
   return (
     <ChannelCard label={title} testId={testId}>

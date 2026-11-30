@@ -45,6 +45,12 @@ import {
   WhatsAppCallBriefDialog,
   WhatsAppCallBriefSummary,
 } from "./WhatsAppCallBriefDialog";
+import { NeedsDesignCard } from "./OutreachDeskDesignCard";
+import {
+  type DesignBriefDialogTarget,
+  useDesignerNames,
+  WhatsAppDesignBriefDialog,
+} from "./WhatsAppDesignBriefDialog";
 import { WhatsAppMessagePreview } from "./WhatsAppMessageMedia";
 import {
   getWhatsAppNeedsYouItems,
@@ -361,6 +367,16 @@ const NEEDS_CONTACT_SECTIONS: readonly {
   headingId: string;
 }[] = [
   {
+    section: "design-ready",
+    heading: "Design ready",
+    headingId: "outreach-design-ready-heading",
+  },
+  {
+    section: "design-failed",
+    heading: "Design failed",
+    headingId: "outreach-design-failed-heading",
+  },
+  {
     section: "ready-to-call",
     heading: "Ready to call",
     headingId: "outreach-ready-to-call-heading",
@@ -376,6 +392,13 @@ const NEEDS_CONTACT_SECTIONS: readonly {
     headingId: "outreach-wants-call-heading",
   },
 ];
+
+/** The lists shown above everything else on Needs you: work to finish for a client. */
+const TOP_NEEDS_SECTIONS: ReadonlySet<WhatsAppNeedsYouSection> = new Set([
+  "design-ready",
+  "design-failed",
+  "ready-to-call",
+]);
 
 function NeedsContactCard({
   assigneeName,
@@ -587,6 +610,8 @@ export function OutreachDeskNeedsYou({
   const [busyWaId, setBusyWaId] = React.useState<string | null>(null);
   const [callBriefTarget, setCallBriefTarget] =
     React.useState<CallBriefDialogTarget | null>(null);
+  const [designTarget, setDesignTarget] =
+    React.useState<DesignBriefDialogTarget | null>(null);
   const myPubkey = useMyPubkey();
   const role = membership.data?.membership?.role;
   const canManage =
@@ -610,6 +635,7 @@ export function OutreachDeskNeedsYou({
   const drafts = draftsQuery.data ?? [];
   const businessRecords = business.records;
   const assigneeNameFor = useCallAssigneeNames(contacts);
+  const designerNameFor = useDesignerNames(contacts);
   const items = getWhatsAppNeedsYouItems(contacts, drafts, myPubkey);
   const previewWaIds = new Set(
     items.slice(0, NEEDS_THREAD_PREVIEW_LIMIT).map((item) => item.contact.waId),
@@ -675,6 +701,17 @@ export function OutreachDeskNeedsYou({
     }
   }
 
+  function openDesignBrief(contact: WhatsAppContact) {
+    if (!canEdit) return;
+    setActionError("");
+    setDesignTarget({
+      contact,
+      mode: contact.stage === "design_ready" ? "redo" : "approve",
+      name: resolveOutreachContactIdentity(contact, businessRecords)
+        .displayName,
+    });
+  }
+
   function openCallBrief(contact: WhatsAppContact, mode: "ready" | "edit") {
     if (!canEdit) return;
     setActionError("");
@@ -723,34 +760,50 @@ export function OutreachDeskNeedsYou({
           <h2 id={headingId}>{heading}</h2>
           <span>{sectionItems.length}</span>
         </div>
-        {sectionItems.map((item) => (
-          <NeedsContactCard
-            assigneeName={assigneeNameFor(item.contact.callBrief)}
-            busy={
-              (section !== "waiting-for-reply" &&
-                busyWaId === item.contact.waId) ||
-              customerRecords.isPending ||
-              customerRecords.isError
-            }
-            canEdit={canEdit}
-            contact={item.contact}
-            draft={
-              drafts.find((draft) => draft.waId === item.contact.waId) ?? null
-            }
-            hasDraft={item.hasDraft}
-            identity={resolveOutreachContactIdentity(
-              item.contact,
-              businessRecords,
-            )}
-            key={item.contact.waId}
-            onApproveDraft={(draft) => void sendDraft(draft)}
-            onBookCall={(contact) => void bookCall(contact)}
-            onCallBrief={openCallBrief}
-            onOpenChat={onOpenChat}
-            previewEnabled={previewWaIds.has(item.contact.waId)}
-            section={section}
-          />
-        ))}
+        {sectionItems.map((item) =>
+          section === "design-ready" || section === "design-failed" ? (
+            <NeedsDesignCard
+              canApprove={canManage}
+              canEdit={canEdit}
+              contact={item.contact}
+              designerName={designerNameFor(item.contact.designBrief)}
+              identity={resolveOutreachContactIdentity(
+                item.contact,
+                businessRecords,
+              )}
+              key={item.contact.waId}
+              onOpenChat={onOpenChat}
+              onRedo={openDesignBrief}
+            />
+          ) : (
+            <NeedsContactCard
+              assigneeName={assigneeNameFor(item.contact.callBrief)}
+              busy={
+                (section !== "waiting-for-reply" &&
+                  busyWaId === item.contact.waId) ||
+                customerRecords.isPending ||
+                customerRecords.isError
+              }
+              canEdit={canEdit}
+              contact={item.contact}
+              draft={
+                drafts.find((draft) => draft.waId === item.contact.waId) ?? null
+              }
+              hasDraft={item.hasDraft}
+              identity={resolveOutreachContactIdentity(
+                item.contact,
+                businessRecords,
+              )}
+              key={item.contact.waId}
+              onApproveDraft={(draft) => void sendDraft(draft)}
+              onBookCall={(contact) => void bookCall(contact)}
+              onCallBrief={openCallBrief}
+              onOpenChat={onOpenChat}
+              previewEnabled={previewWaIds.has(item.contact.waId)}
+              section={section}
+            />
+          ),
+        )}
       </section>
     );
   };
@@ -857,8 +910,8 @@ export function OutreachDeskNeedsYou({
             </div>
           </section>
         ) : null}
-        {NEEDS_CONTACT_SECTIONS.filter(
-          ({ section }) => section === "ready-to-call",
+        {NEEDS_CONTACT_SECTIONS.filter(({ section }) =>
+          TOP_NEEDS_SECTIONS.has(section),
         ).map(contactSection)}
         {unknownSends.length > 0 ? (
           <section
@@ -912,7 +965,7 @@ export function OutreachDeskNeedsYou({
         ) : null}
 
         {NEEDS_CONTACT_SECTIONS.filter(
-          ({ section }) => section !== "ready-to-call",
+          ({ section }) => !TOP_NEEDS_SECTIONS.has(section),
         ).map(contactSection)}
 
         {statusQuery.isPending ||
@@ -941,6 +994,10 @@ export function OutreachDeskNeedsYou({
       <WhatsAppCallBriefDialog
         onClose={() => setCallBriefTarget(null)}
         target={callBriefTarget}
+      />
+      <WhatsAppDesignBriefDialog
+        onClose={() => setDesignTarget(null)}
+        target={designTarget}
       />
     </main>
   );
