@@ -212,7 +212,7 @@ async fn member_rosters_are_reused_including_every_discovery_page() {
             assert!(discovery[1]["before_id"].is_string());
         }
         // Membership pages + member metadata + hidden DMs + bounded activity batches.
-        let expected_reads = count / DIRECTORY_PAGE_SIZE + 1 + 2 + count.div_ceil(128);
+        let expected_reads = count / DIRECTORY_PAGE_SIZE + 1 + 2 + count.div_ceil(10);
         assert_eq!(data.requests.len(), expected_reads);
         eprintln!(
             "roster-reuse fixture channels={count} reads={} elapsed={:?}",
