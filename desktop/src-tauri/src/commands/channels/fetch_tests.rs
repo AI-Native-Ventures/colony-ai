@@ -5,6 +5,25 @@ use nostr::{Event, EventBuilder, Keys, Kind, Tag, Timestamp};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
+#[test]
+fn last_message_query_batches_fit_the_bridge_filter_limit() {
+    let filters: Vec<_> = (0..15)
+        .map(|index| last_message_filter(&format!("channel-{index}")))
+        .collect();
+
+    let batches = last_message_filter_batches(&filters);
+
+    assert_eq!(
+        batches.iter().map(|batch| batch.len()).collect::<Vec<_>>(),
+        vec![10, 5],
+    );
+    let flattened = batches
+        .iter()
+        .flat_map(|batch| batch.iter().cloned())
+        .collect::<Vec<_>>();
+    assert_eq!(flattened, filters);
+}
+
 #[derive(Default)]
 struct Fixture {
     events: Vec<Event>,
@@ -193,7 +212,7 @@ async fn member_rosters_are_reused_including_every_discovery_page() {
             assert!(discovery[1]["before_id"].is_string());
         }
         // Membership pages + member metadata + hidden DMs + bounded activity batches.
-        let expected_reads = count / DIRECTORY_PAGE_SIZE + 1 + 2 + count.div_ceil(128);
+        let expected_reads = count / DIRECTORY_PAGE_SIZE + 1 + 2 + count.div_ceil(10);
         assert_eq!(data.requests.len(), expected_reads);
         eprintln!(
             "roster-reuse fixture channels={count} reads={} elapsed={:?}",
