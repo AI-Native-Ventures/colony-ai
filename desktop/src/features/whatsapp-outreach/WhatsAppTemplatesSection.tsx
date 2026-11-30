@@ -3,11 +3,14 @@ import * as React from "react";
 import { SettingsOptionGroup } from "@/features/settings/ui/SettingsOptionGroup";
 import { Button } from "@/shared/ui/button";
 import { cn } from "@/shared/lib/cn";
+import { useWhatsAppNumberTemplatesQuery } from "./whatsappOutreachQueries";
+import { whatsappNumberState, type WhatsAppNumber } from "./whatsappNumbers";
 import {
   whatsappTemplateDisplayTitle,
   whatsappTemplateMetaName,
   type WhatsAppTemplate,
 } from "./whatsappOutreachModels";
+import "./whatsappNumbers.css";
 
 const TEMPLATE_GROUPS = ["Openers", "Follow-ups", "Payments", "Other"] as const;
 const TEMPLATE_ORDER = [
@@ -226,25 +229,59 @@ function TemplateRow({
   );
 }
 
-/** The Templates part of WhatsApp settings: Meta-approved templates and their Colony titles. */
+function numberOptionLabel(number: WhatsAppNumber): string {
+  const phone = number.displayPhoneNumber ?? "WhatsApp number";
+  return number.verifiedName ? `${phone} · ${number.verifiedName}` : phone;
+}
+
+/**
+ * The Templates part of WhatsApp settings: one number's templates and their status, picked with
+ * one control. A relay that cannot answer per number (no per-number status on its merged list)
+ * gets today's single merged list with no picker.
+ */
 export function WhatsAppTemplatesSection({
   busy,
   canManage,
+  mergedTemplates,
+  numbers,
+  numbersReported,
   onRename,
   onSync,
   syncing,
-  templates,
 }: {
   busy: boolean;
   canManage: boolean;
+  /** The company's merged list: what an older relay answers, and the capability signal. */
+  mergedTemplates: readonly WhatsAppTemplate[];
+  numbers: readonly WhatsAppNumber[];
+  numbersReported: boolean;
   onRename: (template: WhatsAppTemplate, title: string) => Promise<void>;
   onSync: () => void;
   syncing: boolean;
-  templates: readonly WhatsAppTemplate[];
 }) {
+  const perNumber =
+    numbersReported &&
+    numbers.length > 0 &&
+    mergedTemplates.some((template) => template.numbers !== null);
+  const [picked, setPicked] = React.useState<string | null>(null);
+  // Default: the first number that can send, else the first.
+  const defaultNumber =
+    numbers.find((number) => whatsappNumberState(number, false).sending) ??
+    numbers[0];
+  const selected =
+    numbers.find((number) => number.connectionId === picked) ?? defaultNumber;
+  const numberQuery = useWhatsAppNumberTemplatesQuery(
+    selected?.connectionId ?? null,
+    perNumber,
+  );
+  const templates = perNumber ? (numberQuery.data ?? []) : mergedTemplates;
+  const loading = perNumber && numberQuery.isPending;
   const orderedTemplates = React.useMemo(
     () => orderTemplates(templates),
     [templates],
+  );
+  const hasApproved = templates.some(
+    (template) => template.status.toLocaleUpperCase() === "APPROVED",
   );
   return (
     <section className="c3wa-templates-section" id="wa-templates">
@@ -267,7 +304,42 @@ export function WhatsAppTemplatesSection({
           </Button>
         ) : null}
       </header>
+      {perNumber && numbers.length > 1 ? (
+        <div className="c3wa-template-number">
+          <label htmlFor="wa-templates-number">Templates for</label>
+          <select
+            className="cs-input"
+            data-testid="whatsapp-templates-number"
+            id="wa-templates-number"
+            onChange={(event) => setPicked(event.currentTarget.value)}
+            value={selected?.connectionId ?? ""}
+          >
+            {numbers.map((number) => (
+              <option key={number.connectionId} value={number.connectionId}>
+                {numberOptionLabel(number)}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
       <div className="c3wa-templates">
+        {loading ? (
+          <p aria-busy="true" className="c3wa-empty" role="status">
+            Loading templates…
+          </p>
+        ) : null}
+        {perNumber && numberQuery.isError ? (
+          <p className="c3wa-empty" role="alert">
+            {numberQuery.error instanceof Error
+              ? numberQuery.error.message
+              : "This number's templates could not be loaded."}
+          </p>
+        ) : null}
+        {perNumber && !loading && !numberQuery.isError && !hasApproved ? (
+          <p className="c3wa-empty" data-testid="whatsapp-templates-none">
+            No approved templates on this number yet.
+          </p>
+        ) : null}
         {TEMPLATE_GROUPS.map((group) => {
           const grouped = orderedTemplates.filter(
             (template) => templateGroup(template) === group,
@@ -287,7 +359,7 @@ export function WhatsAppTemplatesSection({
                 {grouped.map((template) => (
                   <TemplateRow
                     canManage={canManage}
-                    key={`${template.name}:${template.language}`}
+                    key={`${selected?.connectionId ?? "all"}:${template.name}:${template.language}`}
                     onRename={onRename}
                     template={template}
                   />
@@ -296,7 +368,7 @@ export function WhatsAppTemplatesSection({
             </section>
           );
         })}
-        {templates.length === 0 ? (
+        {!perNumber && templates.length === 0 ? (
           <p className="c3wa-empty">No templates were returned by Meta.</p>
         ) : null}
       </div>

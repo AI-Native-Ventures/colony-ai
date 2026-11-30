@@ -22,10 +22,14 @@ import {
 } from "@/shared/ui/dropdown-menu";
 import { cn } from "@/shared/lib/cn";
 import { WhatsAppAddNumbersDialog } from "./WhatsAppAddNumbersDialog";
+import { WhatsAppNumberCapDialog } from "./WhatsAppNumberCapDialog";
 import { removeWhatsAppNumber } from "./whatsappNumbersApi";
 import {
+  whatsappCompanyNoticesApply,
+  whatsappHasPerNumberCaps,
   whatsappNumberChip,
   whatsappNumberState,
+  whatsappNumberTodayLabel,
   type WhatsAppNumber,
 } from "./whatsappNumbers";
 import type { WhatsAppStatus } from "./whatsappOutreachModels";
@@ -52,6 +56,7 @@ function NumberRow({
   canRemove,
   menuAvailable,
   number,
+  onCap,
   onPause,
   onRemove,
   ownerPaused,
@@ -61,6 +66,8 @@ function NumberRow({
   canRemove: boolean;
   menuAvailable: boolean;
   number: WhatsAppNumber;
+  /** Opens the daily cap dialog. Absent on a relay with one company cap. */
+  onCap: ((number: WhatsAppNumber) => void) | undefined;
   onPause: (number: WhatsAppNumber, paused: boolean) => void;
   onRemove: (number: WhatsAppNumber) => void;
   ownerPaused: boolean;
@@ -69,7 +76,10 @@ function NumberRow({
   const chip = whatsappNumberChip(state, number.templatesApproved);
   const pausedByOwner = number.pauseReason === "owner";
   const label = numberLabel(number);
-  const showToday = state.sending || number.newChatsSentToday > 0;
+  const showToday =
+    number.dailyNewChatCap !== null ||
+    state.sending ||
+    number.newChatsSentToday > 0;
   return (
     <li
       className="c3wa-number-row"
@@ -87,7 +97,7 @@ function NumberRow({
       </div>
       {showToday ? (
         <span className="c3wa-number-today">
-          {number.newChatsSentToday} today
+          {whatsappNumberTodayLabel(number)}
         </span>
       ) : null}
       <span
@@ -117,6 +127,14 @@ function NumberRow({
             >
               {pausedByOwner ? "Resume this number" : "Pause this number"}
             </DropdownMenuItem>
+            {onCap ? (
+              <DropdownMenuItem
+                data-testid={`whatsapp-number-cap-${number.connectionId}`}
+                onSelect={() => onCap(number)}
+              >
+                Daily cap
+              </DropdownMenuItem>
+            ) : null}
             {canRemove ? (
               <>
                 <DropdownMenuSeparator />
@@ -161,11 +179,13 @@ export function WhatsAppNumbersSection({
   const [removeBusy, setRemoveBusy] = React.useState(false);
   const [removeError, setRemoveError] = React.useState("");
   const [endpointMissing, setEndpointMissing] = React.useState(false);
+  const [capping, setCapping] = React.useState<WhatsAppNumber | null>(null);
 
   const numbers = status.numbers;
   const perNumberControls = status.numbersReported;
   const canAdd = canManage && perNumberControls && !endpointMissing;
   const canRemove = !endpointMissing && numbers.length > 1;
+  const perNumberCaps = whatsappHasPerNumberCaps(numbers, perNumberControls);
 
   async function pause(number: WhatsAppNumber, paused: boolean) {
     if (busyId) return;
@@ -246,6 +266,7 @@ export function WhatsAppNumbersSection({
               key={number.connectionId}
               menuAvailable={perNumberControls && !endpointMissing}
               number={number}
+              onCap={perNumberCaps ? setCapping : undefined}
               onPause={(target, paused) => void pause(target, paused)}
               onRemove={(target) => {
                 setRemoveError("");
@@ -255,7 +276,7 @@ export function WhatsAppNumbersSection({
             />
           ))}
         </ul>
-        {status.issues.length ? (
+        {status.issues.length && whatsappCompanyNoticesApply(status) ? (
           <div className="c3wa-issue-list" role="status">
             {status.issues.map((issue) => (
               <p key={`${issue.code}:${issue.at}`}>{issue.message}</p>
@@ -283,6 +304,14 @@ export function WhatsAppNumbersSection({
           <dd>WhatsApp Cloud API · verified business</dd>
         </dl>
       </SettingsOptionGroup>
+
+      {capping ? (
+        <WhatsAppNumberCapDialog
+          number={capping}
+          onClose={() => setCapping(null)}
+          onSaved={onSuccess}
+        />
+      ) : null}
 
       {adding ? (
         <WhatsAppAddNumbersDialog

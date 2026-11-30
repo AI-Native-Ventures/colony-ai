@@ -1050,6 +1050,10 @@ export function WhatsAppOutreachScreen({
             ) : null}
             {templatePickerOpen ? (
               <WhatsAppTemplatePicker
+                contactNumberId={
+                  selectedContactWithThreadIdentity?.numberId ?? null
+                }
+                numbers={status.numbers}
                 onClose={() => setTemplatePickerOpen(false)}
                 onSelect={chooseTemplate}
                 templates={templates}

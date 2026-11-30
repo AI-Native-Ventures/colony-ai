@@ -6,6 +6,7 @@ import {
   parseWhatsAppNumbers,
   parseWhatsAppQuality,
   type WhatsAppNumber,
+  type WhatsAppTemplateNumberStatus,
 } from "./whatsappNumbers";
 import { WHATSAPP_STAGES, type WhatsAppStage } from "./whatsappStageNames";
 
@@ -97,6 +98,11 @@ export type WhatsAppTemplate = Readonly<{
   body: string;
   slots: number;
   buttons: readonly WhatsAppTemplateButton[];
+  /**
+   * Its status on each number. Present on the merged list of a relay with several numbers;
+   * `null` from an older relay and on a list already read for one number.
+   */
+  numbers: readonly WhatsAppTemplateNumberStatus[] | null;
 }>;
 
 /** This view model intentionally contains no credential fields. */
@@ -370,6 +376,20 @@ function parseTemplateButton(value: unknown): WhatsAppTemplateButton {
   };
 }
 
+function parseTemplateNumbers(
+  value: unknown,
+): readonly WhatsAppTemplateNumberStatus[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.flatMap((entry) => {
+    const item = optionalRecord(entry);
+    return item &&
+      typeof item.connectionId === "string" &&
+      typeof item.status === "string"
+      ? [{ connectionId: item.connectionId, status: item.status }]
+      : [];
+  });
+}
+
 export function parseWhatsAppTemplate(value: unknown): WhatsAppTemplate {
   const template = record(value, "template");
   const buttons = Array.isArray(template.buttons) ? template.buttons : [];
@@ -384,6 +404,7 @@ export function parseWhatsAppTemplate(value: unknown): WhatsAppTemplate {
     body: stringValue(template.body, "template body"),
     slots: Math.max(0, finiteInteger(template.slots, "template slot count")),
     buttons: buttons.map(parseTemplateButton),
+    numbers: parseTemplateNumbers(template.numbers),
   };
 }
 

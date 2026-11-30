@@ -426,3 +426,36 @@
     flex-wrap: wrap;
   }
 }
+
+.c3wa-cap-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.c3wa-cap-dialog-note {
+  margin: 0;
+  color: var(--c3wa-ink2);
+  font-size: calc(14.5 * var(--colony-px));
+  line-height: 1.45;
+}
+
+.c3wa-template-number {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0 0.25rem;
+}
+
+.c3wa-template-number label {
+  color: var(--c3wa-ink2);
+  font-size: calc(14 * var(--colony-px));
+  font-weight: 800;
+}
+
+.c3wa-template-number select {
+  width: auto;
+  min-width: 16rem;
+  max-width: 100%;
+}
