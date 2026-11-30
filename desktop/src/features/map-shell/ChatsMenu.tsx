@@ -1,5 +1,5 @@
 import * as React from "react";
-import { BellOff, LockKeyhole } from "lucide-react";
+import { BellOff, LockKeyhole, Plus } from "lucide-react";
 
 import { useOpenDmMutation } from "@/features/channels/hooks";
 import { useFunctionSlotsQuery } from "@/features/cofounder/hooks";
@@ -51,6 +51,10 @@ export type ChatsMenuProps = {
   onOpenWhatsAppContact: (channelId: string, waId: string) => void;
   /** Mute, star and read state, shared with the rest of the app. */
   rowActions: ChannelRowActions;
+  /** The "+" beside Channels: the channel browser, which also creates. */
+  onBrowseChannels?: () => void;
+  /** The "+" beside Chats: the new-message page. */
+  onNewMessage?: () => void;
   /**
    * Take a direct chat out of the person's chats. Resolves `false` when it could not be done.
    * The chat's history is kept; it comes back when the other person writes again.
@@ -243,8 +247,49 @@ function ChatRow({
   );
 }
 
-function GroupHeading({ children }: { children: React.ReactNode }) {
-  return <h2 className="map-shell-group-heading">{children}</h2>;
+function GroupHeading({
+  action,
+  children,
+}: {
+  /** A control on the heading's own line, at the right edge. It adds no row. */
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const heading = <h2 className="map-shell-group-heading">{children}</h2>;
+  if (!action) return heading;
+  return (
+    <div className="map-shell-group-heading-row">
+      {heading}
+      {action}
+    </div>
+  );
+}
+
+/**
+ * The sidebar's "+" beside a section title: same icon, and its label is both
+ * the tooltip and the accessible name.
+ */
+export function HeadingPlusButton({
+  label,
+  onClick,
+  testId,
+}: {
+  label: string;
+  onClick: () => void;
+  testId: string;
+}) {
+  return (
+    <button
+      aria-label={label}
+      className="map-shell-heading-plus"
+      data-testid={testId}
+      onClick={onClick}
+      title={label}
+      type="button"
+    >
+      <Plus aria-hidden="true" />
+    </button>
+  );
 }
 
 function DirectMessageIcon({
@@ -428,6 +473,7 @@ export function ChatsMenuContent({
   onOpenChannel,
   onOpenWhatsAppContact,
   onRemoveChat,
+  onNewMessage,
   rowActions,
 }: ChatsMenuProps) {
   const { activeCommunity } = useCommunities();
@@ -660,7 +706,17 @@ export function ChatsMenuContent({
   return (
     <div className="map-shell-chats-list" ref={listRef} tabIndex={-1}>
       <section aria-labelledby="map-shell-team-heading">
-        <GroupHeading>
+        <GroupHeading
+          action={
+            onNewMessage ? (
+              <HeadingPlusButton
+                label="New message"
+                onClick={onNewMessage}
+                testId="map-shell-chats-plus"
+              />
+            ) : undefined
+          }
+        >
           <span id="map-shell-team-heading">Your team</span>
         </GroupHeading>
         {teamOnlyRows.map((row) => {
@@ -788,6 +844,7 @@ export function ChannelsMenuContent({
   channels,
   currentPubkey,
   hideDefaultGroupHeading = false,
+  onBrowseChannels,
   rowActions,
   unreadChannelIds,
   unreadChannelCounts,
@@ -796,6 +853,7 @@ export function ChannelsMenuContent({
   ChatsMenuProps,
   | "channels"
   | "currentPubkey"
+  | "onBrowseChannels"
   | "rowActions"
   | "unreadChannelIds"
   | "unreadChannelCounts"
@@ -817,7 +875,19 @@ export function ChannelsMenuContent({
         channelGroups.map((group) => (
           <section key={group.id}>
             {hideDefaultGroupHeading && group.id === "channels" ? null : (
-              <GroupHeading>{group.label}</GroupHeading>
+              <GroupHeading
+                action={
+                  group.id === "channels" && onBrowseChannels ? (
+                    <HeadingPlusButton
+                      label="Browse channels"
+                      onClick={onBrowseChannels}
+                      testId="map-shell-channels-plus"
+                    />
+                  ) : undefined
+                }
+              >
+                {group.label}
+              </GroupHeading>
             )}
             {group.items.map((channel) => {
               const unreadCount = unreadCountFor(
@@ -855,6 +925,7 @@ export function ChannelsMenuContent({
 export function ChannelsMenu({
   channels,
   currentPubkey,
+  onBrowseChannels,
   rowActions,
   unreadChannelIds,
   unreadChannelCounts,
@@ -1096,6 +1167,16 @@ export function ChannelsMenu({
               setOpen(false);
               onOpenChannel(channelId);
             }}
+            onBrowseChannels={
+              onBrowseChannels
+                ? () => {
+                    clearHoverTimers();
+                    openedByHoverRef.current = false;
+                    setOpen(false);
+                    onBrowseChannels();
+                  }
+                : undefined
+            }
             rowActions={rowActions}
             unreadChannelCounts={unreadChannelCounts}
             unreadChannelIds={unreadChannelIds}
@@ -1116,6 +1197,7 @@ export function ChatsMenu({
   onOpenChannel,
   onOpenWhatsAppContact,
   onRemoveChat,
+  onNewMessage,
   rowActions,
 }: ChatsMenuProps) {
   const [open, setOpen] = React.useState(false);
@@ -1171,6 +1253,14 @@ export function ChatsMenu({
             setOpen(false);
             onOpenChannel(channelId);
           }}
+          onNewMessage={
+            onNewMessage
+              ? () => {
+                  setOpen(false);
+                  onNewMessage();
+                }
+              : undefined
+          }
           onOpenWhatsAppContact={(channelId, waId) => {
             setOpen(false);
             onOpenWhatsAppContact(channelId, waId);

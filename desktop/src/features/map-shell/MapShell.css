@@ -419,6 +419,47 @@
   text-transform: uppercase;
 }
 
+/* A control on a group heading's own line: it floats at the right edge, centred on the
+   same line as the rows' "more" buttons below, and adds no row. */
+.map-shell-group-heading-row {
+  position: relative;
+}
+
+.map-shell-heading-plus {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: hsl(var(--colony-muted-fg));
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.map-shell-heading-plus > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.map-shell-heading-plus:hover,
+.map-shell-heading-plus:focus-visible {
+  background: hsl(var(--colony-hover));
+  color: hsl(var(--colony-fg));
+}
+
+/* In the phone sheet the control is a full finger wide. */
+.map-shell-mobile-sheet .map-shell-heading-plus {
+  right: 0;
+  width: 44px;
+  height: 44px;
+}
+
 .map-shell-chat-row {
   display: flex;
   box-sizing: border-box;

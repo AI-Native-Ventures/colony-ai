@@ -147,6 +147,7 @@
         "map-shell.spec.ts",
         "map-channels-menu.spec.ts",
         "map-row-menu.spec.ts",
+        "map-plus-buttons.spec.ts",
         "fullmap-slice1.spec.ts",
         "fullmap-slice2.spec.ts"
       ]
