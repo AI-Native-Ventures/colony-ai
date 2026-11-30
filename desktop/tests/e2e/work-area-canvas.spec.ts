@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 // The channel Canvas, hosted as a dock tab: opened from the channel's Canvas
 // label, same component as channel settings, and an unsaved edit survives the
@@ -17,7 +18,7 @@ async function boot(page: Page) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await installMockBridge(page);
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 }
 
@@ -56,9 +57,9 @@ test("an unsaved canvas edit survives closing and reopening the dock", async ({
   );
 
   // Switching to another channel and back keeps this channel's edit too.
-  await page.getByTestId("channel-random").click();
+  await openChannel(page, "random");
   await expect(page.getByTestId("chat-title")).toHaveText("random");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await expect(dock(page).getByTestId("channel-canvas-editor")).toHaveValue(
     "# Launch plan\n\nDraft that must not be lost",

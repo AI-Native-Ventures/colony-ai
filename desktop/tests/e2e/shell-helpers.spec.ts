@@ -8,7 +8,12 @@ import {
   openNewMessagePage,
 } from "../helpers/bridge";
 import { openProfileMenu, openSettings } from "../helpers/settings";
-import { activeShell, openChannel, type Shell } from "../helpers/shell";
+import {
+  activeShell,
+  openChannel,
+  requestedShell,
+  type Shell,
+} from "../helpers/shell";
 import { prepareMapShell } from "./mapShellTestSupport";
 
 /**
@@ -38,6 +43,12 @@ async function boot(page: Page, shell: Shell) {
 
 for (const shell of ["sidebar", "map"] as const) {
   test.describe(`helpers in the ${shell} shell`, () => {
+    // The sidebar block pins the legacy shell, which COLONY_E2E_SHELL=map
+    // (rightly) refuses; CI runs it without the variable.
+    test.skip(
+      shell === "sidebar" && requestedShell() === "map",
+      "pins the legacy shell",
+    );
     test.beforeEach(async ({ page }) => {
       await boot(page, shell);
     });

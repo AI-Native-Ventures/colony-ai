@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installMockBridge } from "../helpers/bridge";
+import { appReady } from "../helpers/shell";
 
 type NostrBindPayload = {
   action: string;
@@ -59,7 +60,7 @@ async function openNostrBind(
   await page.goto("/");
   // The IPC bridge is installed before React mounts the consent listener.
   // Wait for the rendered app before emitting a native deep-link event.
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await emitNostrBind(page, payload);
   await expect(page.getByTestId("nostr-bind-page")).toBeVisible();
 }

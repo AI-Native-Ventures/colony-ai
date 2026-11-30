@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const FIRST_PASS_PREPEND_DRIFT_PX = 20;
 const LATE_REFLOW_DRIFT_PX = 4;
@@ -227,7 +228,7 @@ test("timeline does not recompute row estimates during ordinary scroll", async (
     }
   });
 
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   const timeline = page.getByTestId("message-timeline");
   await expect(timeline).toContainText("estimate memo row 119");
@@ -362,7 +363,7 @@ test("timeline reserves mixed-media rows before fast scrollback", async ({
     }
   }, noDimImageUrl);
 
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   const timeline = page.getByTestId("message-timeline");
   await expect(timeline.locator("[data-message-id]").first()).toBeVisible();
@@ -459,7 +460,7 @@ test("timeline prepend plus late row reflow keeps the reading row stable", async
   await waitForMockTimelineBridge(page);
   await seedNoShiftTimeline(page);
 
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   const timeline = page.getByTestId("message-timeline");
@@ -637,7 +638,7 @@ test("thread panel late row reflow keeps the reading reply stable", async ({
     return root.id;
   });
 
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   const timeline = page.getByTestId("message-timeline");
@@ -734,7 +735,7 @@ test("thread panel stays put while replies stream in mid-scroll", async ({
     return root.id;
   });
 
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   const timeline = page.getByTestId("message-timeline");
