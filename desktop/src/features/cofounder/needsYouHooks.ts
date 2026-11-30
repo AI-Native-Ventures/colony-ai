@@ -17,6 +17,7 @@ import { buildNeedsYou } from "./needsYou";
 import { useNumbersQuery } from "./numbersHooks";
 import { usePlansQuery } from "./planHooks";
 import { usePlaybooksQuery } from "./playbookHooks";
+import { isFirstLoad } from "./queryStatus";
 
 /**
  * The Needs you list for Today. Asks and the WhatsApp outreach queue show as
@@ -110,7 +111,8 @@ export function useNeedsYouQuery() {
     myPubkey,
     whatsappDrafts: drafts.data ?? [],
     whatsappSummaryIsPending: whatsappPending,
-    isPending: needsMe.isPending || plans.isPending || playbooks.isPending,
+    isPending:
+      needsMe.isPending || isFirstLoad(plans) || isFirstLoad(playbooks),
     error: needsMe.asksError ?? plans.error ?? playbooks.error ?? null,
     summaryError:
       needsMe.asksError ??

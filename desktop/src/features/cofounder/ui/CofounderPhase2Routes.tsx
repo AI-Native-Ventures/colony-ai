@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
@@ -15,6 +15,7 @@ import {
 import type { GapNeedsYouItem } from "@/features/cofounder/accessRecords";
 import { useCofounderSettingsQuery } from "@/features/cofounder/hooks";
 import { useNeedsYouQuery } from "@/features/cofounder/needsYouHooks";
+import { isFirstLoad } from "@/features/cofounder/queryStatus";
 import { useNeedsYouSummary } from "@/features/cofounder/needsYouSummary";
 import {
   useMoneyRailsActions,
@@ -48,17 +49,15 @@ import {
 } from "./needsYou/needsYouRows";
 import "./cofounderPhase2.css";
 
-function CofounderModeGate({ children }: { children: ReactNode }) {
-  const navigate = useNavigate();
+/**
+ * Needs you does not need co-founder mode: asks, WhatsApp items, payment
+ * links and access gaps are listed either way, and plans, playbooks and goals
+ * are left out while the mode is off (see `useNeedsYouQuery`). This only waits
+ * for the settings, so the page does not flash before it knows which it is.
+ */
+function NeedsYouSettingsGate({ children }: { children: ReactNode }) {
   const { activeCommunity } = useCommunities();
   const settingsQuery = useCofounderSettingsQuery(activeCommunity?.id ?? null);
-  const enabled = settingsQuery.data?.settings.enabled === true;
-
-  useEffect(() => {
-    if (settingsQuery.data && !settingsQuery.data.settings.enabled) {
-      void navigate({ to: "/", replace: true });
-    }
-  }, [navigate, settingsQuery.data]);
 
   if (settingsQuery.isError) {
     return (
@@ -67,7 +66,7 @@ function CofounderModeGate({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  if (!enabled) return null;
+  if (isFirstLoad(settingsQuery)) return <Phase2Unavailable />;
   return children;
 }
 
@@ -88,8 +87,10 @@ export function CofounderNeedsYouRoute() {
   const { activeCommunity } = useCommunities();
   const settings = useCofounderSettingsQuery(activeCommunity?.id ?? null);
   const cofounderOn = settings.data?.settings.enabled === true;
-  const communityId = cofounderOn ? (activeCommunity?.id ?? null) : null;
-  const plansQuery = usePlansQuery(cofounderOn);
+  // Access gaps are counted by the top bar in either mode, so list them in
+  // either mode.
+  const communityId = activeCommunity?.id ?? null;
+  const plansQuery = usePlansQuery(settings.data?.exists === true);
   const needsYouQuery = useNeedsYouQuery();
   const companyAccessQuery = useCompanyAccessQuery(communityId);
   const summary = useNeedsYouSummary();
@@ -340,10 +341,10 @@ export function CofounderNeedsYouRoute() {
   }
 
   return (
-    <CofounderModeGate>
+    <NeedsYouSettingsGate>
       {needsYouQuery.isPending ||
-      plansQuery.isPending ||
-      companyAccessQuery.isPending ||
+      isFirstLoad(plansQuery) ||
+      isFirstLoad(companyAccessQuery) ||
       needsYouQuery.whatsappSummaryIsPending ||
       summary.isPending ? (
         <Phase2Unavailable />
@@ -368,7 +369,7 @@ export function CofounderNeedsYouRoute() {
           onOpenRow={openNeedsYouRow}
         />
       )}
-    </CofounderModeGate>
+    </NeedsYouSettingsGate>
   );
 }
 
