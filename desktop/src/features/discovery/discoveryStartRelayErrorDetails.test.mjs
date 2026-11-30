@@ -26,5 +26,5 @@ test("campaign start copy details bound relay response text", () => {
 
   assert.ok(details);
   assert.ok(details.length < 540);
-  assert.ok(details.endsWith("...\""));
+  assert.ok(details.endsWith('..."'));
 });
