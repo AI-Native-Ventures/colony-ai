@@ -570,6 +570,12 @@ async fn owner_admin_mentions(state: &Arc<AppState>, community: CommunityId) -> 
     }
 }
 
+/// Microseconds since 1970 of a stored time, 0 when unset: part of what makes one notice
+/// different from the next.
+fn micros(at: Option<DateTime<Utc>>) -> i64 {
+    at.map_or(0, |at| at.timestamp_micros())
+}
+
 /// Post the notice that tells the designer to make the design (or to host it).
 async fn post_mention(
     state: &Arc<AppState>,
@@ -589,11 +595,20 @@ async fn post_mention(
         return false;
     };
     let business = loaded.business();
-    let (name, text) = match kind {
-        DesignMentionKind::Design => ("design_requested", requested_text(&business, &e164(wa_id))),
-        DesignMentionKind::Host => ("design_host_requested", host_requested_text(&business)),
+    let run = &loaded.facts.design;
+    let (name, text, try_id) = match kind {
+        DesignMentionKind::Design => (
+            "design_requested",
+            requested_text(&business, &e164(wa_id)),
+            format!("{}-{}", micros(run.requested_at), run.mentions),
+        ),
+        DesignMentionKind::Host => (
+            "design_host_requested",
+            host_requested_text(&business),
+            format!("{}-{}", micros(run.approved_at), run.host_mentions),
+        ),
     };
-    channel::post_design_notice(state, tenant, name, wa_id, &[designer], &text).await
+    channel::post_design_notice(state, tenant, name, wa_id, &[designer], &try_id, &text).await
 }
 
 /// Post one queued result notice to the owners and admins. Clears it once posted.
@@ -633,8 +648,11 @@ async fn post_pending(
         }
     };
     let mentions = owner_admin_mentions(state, community).await;
-    let posted =
-        channel::post_design_notice(state, tenant, &due.kind, &due.wa_id, &mentions, &text).await;
+    let try_id = format!("{}-{}", micros(run.requested_at), micros(run.approved_at));
+    let posted = channel::post_design_notice(
+        state, tenant, &due.kind, &due.wa_id, &mentions, &try_id, &text,
+    )
+    .await;
     if posted {
         if let Err(error) = state
             .db
