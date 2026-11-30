@@ -2179,6 +2179,7 @@ async fn handle_unknown_send_recovery(
 
 /// Append the change to the tamper-evident audit log. A failure is returned, not logged away:
 /// the command is safe to retry because setting the same stage or label twice changes nothing.
+#[allow(clippy::too_many_arguments)]
 async fn audit_contact_update(
     state: &Arc<AppState>,
     tenant: &TenantContext,
