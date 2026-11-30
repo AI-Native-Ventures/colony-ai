@@ -161,15 +161,53 @@ export function designBriefDraftFor(
 }
 
 /**
- * The brief a person filled in, as the relay wants it. A link typed without `https://` gets it.
- * Empty rows are dropped. Refuses a missing designer, a link that is not a web address, more
- * than eight links, and a note that is too long.
+ * One link as the relay stores it: trimmed, with `https://` added when no scheme was typed. The
+ * relay refuses anything that is not `http` or `https`, so a pasted `facebook.com/acme` must
+ * be completed here. An empty field is `null`. A value that is still not a web address is an
+ * error with plain words.
  */
-export function designBriefChange(
-  draft: DesignBriefDraft,
-):
+export function normalizeDesignLink(
+  raw: string,
+): { ok: true; link: string | null } | { ok: false; reason: string } {
+  const typed = raw.trim();
+  if (typed.length === 0) return { ok: true, link: null };
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//iu.test(typed)
+    ? typed
+    : /^[a-z][a-z0-9+.-]*:/iu.test(typed)
+      ? typed
+      : `https://${typed}`;
+  const link = safeCallLink(withScheme);
+  const host = link ? new URL(link).hostname : "";
+  if (!link || (!host.includes(".") && host !== "localhost")) {
+    return {
+      ok: false,
+      reason: `"${typed.slice(0, 40)}" is not a full web address.`,
+    };
+  }
+  if (link.length > DESIGN_LINK_MAX_CHARS) {
+    return {
+      ok: false,
+      reason: `The link is longer than ${DESIGN_LINK_MAX_CHARS} characters.`,
+    };
+  }
+  return { ok: true, link };
+}
+
+/**
+ * The brief a person filled in, as the relay wants it. Every link goes through
+ * `normalizeDesignLink`; empty rows are dropped. Refuses a missing designer, a link that is
+ * not a web address (with the row it is in, so the form can say so on that row), more than
+ * eight links, and a note that is too long.
+ */
+export function designBriefChange(draft: DesignBriefDraft):
   | { ok: true; change: DesignBriefChange }
-  | { ok: false; reason: string; field: "designer" | "note" | "links" } {
+  | {
+      ok: false;
+      reason: string;
+      field: "designer" | "note" | "links";
+      /** For a link that is refused: its position in the form. */
+      row?: number;
+    } {
   const designer = pubkey(draft.designer);
   if (!designer) {
     return { ok: false, field: "designer", reason: "Pick who designs it." };
@@ -183,29 +221,12 @@ export function designBriefChange(
     };
   }
   const links: string[] = [];
-  for (const raw of draft.links) {
-    const typed = raw.trim();
-    if (typed.length === 0) continue;
-    const withScheme = /^[a-z][a-z0-9+.-]*:/iu.test(typed)
-      ? typed
-      : `https://${typed}`;
-    const link = safeCallLink(withScheme);
-    const host = link ? new URL(link).hostname : "";
-    if (!link || (!host.includes(".") && host !== "localhost")) {
-      return {
-        ok: false,
-        field: "links",
-        reason: `"${typed.slice(0, 40)}" is not a full web address.`,
-      };
+  for (const [row, raw] of draft.links.entries()) {
+    const result = normalizeDesignLink(raw);
+    if (!result.ok) {
+      return { ok: false, field: "links", reason: result.reason, row };
     }
-    if (link.length > DESIGN_LINK_MAX_CHARS) {
-      return {
-        ok: false,
-        field: "links",
-        reason: `A link is longer than ${DESIGN_LINK_MAX_CHARS} characters.`,
-      };
-    }
-    if (!links.includes(link)) links.push(link);
+    if (result.link && !links.includes(result.link)) links.push(result.link);
   }
   if (links.length > DESIGN_MAX_LINKS) {
     return {

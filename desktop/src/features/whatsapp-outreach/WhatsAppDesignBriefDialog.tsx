@@ -18,6 +18,7 @@ import {
   DESIGN_NOTE_MAX_CHARS,
   designBriefChange,
   designBriefDraftFor,
+  normalizeDesignLink,
   designCardState,
   designerLabel,
   storedDesignBriefChange,
@@ -273,6 +274,11 @@ function DesignBriefForm({
   );
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+  // A link that is not a web address is told on its own row, not at the top of the form.
+  const [linkError, setLinkError] = React.useState<{
+    row: number;
+    reason: string;
+  } | null>(null);
   const fieldId = React.useId();
   const redo = target.mode === "redo";
   const designers: readonly WhatsAppDesigner[] = designersQuery.data ?? [];
@@ -301,6 +307,7 @@ function DesignBriefForm({
       links: rows.map((row) => row.value),
     }));
     setError("");
+    setLinkError(null);
   }
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
@@ -308,7 +315,12 @@ function DesignBriefForm({
     if (busy) return;
     const result = designBriefChange(draft);
     if (!result.ok) {
-      setError(result.reason);
+      if (result.field === "links" && result.row !== undefined) {
+        setLinkError({ row: result.row, reason: result.reason });
+        setError("");
+      } else {
+        setError(result.reason);
+      }
       return;
     }
     setBusy(true);
@@ -417,45 +429,74 @@ function DesignBriefForm({
       <fieldset className="c3wa-call-brief-field c3wa-design-links">
         <legend>Links</legend>
         {linkRows.map((row, index) => (
-          <div className="c3wa-design-link-row" key={row.id}>
-            <input
-              aria-label={`Link ${index + 1}`}
-              autoCapitalize="none"
-              autoCorrect="off"
-              data-testid={`whatsapp-design-brief-link-${index}`}
-              inputMode="url"
-              maxLength={DESIGN_LINK_MAX_CHARS}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                setLinks(
-                  linkRows.map((other) =>
-                    other.id === row.id ? { ...other, value } : other,
-                  ),
-                );
-              }}
-              placeholder="Facebook, Instagram, TikTok or their site"
-              spellCheck={false}
-              type="text"
-              value={row.value}
-            />
-            {linkRows.length > 1 || row.value ? (
-              <Button
-                aria-label={`Remove link ${index + 1}`}
-                onClick={() =>
-                  setLinks(
-                    linkRows.length > 1
-                      ? linkRows.filter((other) => other.id !== row.id)
-                      : [newRow("")],
-                  )
+          <React.Fragment key={row.id}>
+            <div className="c3wa-design-link-row">
+              <input
+                aria-label={`Link ${index + 1}`}
+                autoCapitalize="none"
+                autoCorrect="off"
+                data-testid={`whatsapp-design-brief-link-${index}`}
+                aria-describedby={
+                  linkError?.row === index
+                    ? `${fieldId}-link-error-${row.id}`
+                    : undefined
                 }
-                size="sm"
-                type="button"
-                variant="ghost"
+                aria-invalid={linkError?.row === index ? true : undefined}
+                inputMode="url"
+                maxLength={DESIGN_LINK_MAX_CHARS}
+                onBlur={(event) => {
+                  // Show the address the way it will be sent, with https:// added.
+                  const result = normalizeDesignLink(event.currentTarget.value);
+                  if (result.ok && result.link && result.link !== row.value) {
+                    const link = result.link;
+                    setLinks(
+                      linkRows.map((other) =>
+                        other.id === row.id ? { ...other, value: link } : other,
+                      ),
+                    );
+                  }
+                }}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setLinks(
+                    linkRows.map((other) =>
+                      other.id === row.id ? { ...other, value } : other,
+                    ),
+                  );
+                }}
+                placeholder="Facebook, Instagram, TikTok or their site"
+                spellCheck={false}
+                type="text"
+                value={row.value}
+              />
+              {linkRows.length > 1 || row.value ? (
+                <Button
+                  aria-label={`Remove link ${index + 1}`}
+                  onClick={() =>
+                    setLinks(
+                      linkRows.length > 1
+                        ? linkRows.filter((other) => other.id !== row.id)
+                        : [newRow("")],
+                    )
+                  }
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <X aria-hidden="true" size={14} />
+                </Button>
+              ) : null}
+            </div>
+            {linkError?.row === index ? (
+              <p
+                className="c3wa-design-link-error"
+                id={`${fieldId}-link-error-${row.id}`}
+                role="alert"
               >
-                <X aria-hidden="true" size={14} />
-              </Button>
+                {linkError.reason}
+              </p>
             ) : null}
-          </div>
+          </React.Fragment>
         ))}
         {linkRows.length < DESIGN_MAX_LINKS ? (
           <Button

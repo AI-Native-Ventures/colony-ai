@@ -4008,6 +4008,12 @@
   flex: 1;
 }
 
+.c3wa-design-links > .c3wa-design-link-error {
+  margin: 0;
+  color: var(--c3wa-need);
+  font-size: calc(11.5 * var(--colony-px));
+}
+
 .c3wa-design-add-link {
   justify-self: start;
 }

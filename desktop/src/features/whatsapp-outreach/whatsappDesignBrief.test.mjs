@@ -7,6 +7,7 @@ import {
   designCardState,
   designNeed,
   designerLabel,
+  normalizeDesignLink,
   parseWhatsAppDesignBrief,
   parseWhatsAppDesigners,
   storedDesignBriefChange,
@@ -378,4 +379,64 @@ test("Needs you asks for a design to approve, then for a design or hosting job t
   ]) {
     assert.equal(designNeed(contact), null, contact.stage);
   }
+});
+
+test("a pasted address without a scheme gets https:// before it is sent", () => {
+  // GUARD: `normalizeDesignLink` in `designBriefChange`. The relay refuses any link that is
+  // not http or https, so without it the owner's usual paste fails the whole move.
+  for (const [typed, sent] of [
+    ["facebook.com/cornercottage", "https://facebook.com/cornercottage"],
+    ["  www.instagram.com/acme  ", "https://www.instagram.com/acme"],
+    ["http://old-site.example/page", "http://old-site.example/page"],
+    ["HTTPS://Acme.example", "HTTPS://Acme.example"],
+  ]) {
+    assert.deepEqual(
+      normalizeDesignLink(typed),
+      { ok: true, link: sent },
+      typed,
+    );
+    const built = designBriefChange({
+      designer: AGENT,
+      note: "",
+      links: [typed],
+    });
+    assert.equal(built.ok, true, typed);
+    assert.deepEqual(built.change.links, [sent], typed);
+  }
+  assert.deepEqual(normalizeDesignLink("   "), { ok: true, link: null });
+  // Not an address even with https:// added: refused, with the row it is in.
+  for (const bad of [
+    "my page",
+    "preview",
+    "javascript:alert(1)",
+    "ftp://x.example",
+  ]) {
+    assert.equal(normalizeDesignLink(bad).ok, false, bad);
+  }
+  const refused = designBriefChange({
+    designer: AGENT,
+    note: "",
+    links: ["facebook.com/acme", "", "my page"],
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.field, "links");
+  assert.equal(refused.row, 2, "the error is told on the row that is wrong");
+  // Empty rows are dropped and the limits hold after normalizing.
+  assert.deepEqual(
+    designBriefChange({
+      designer: AGENT,
+      note: "",
+      links: ["", "a.example", "  ", "a.example"],
+    }).change.links,
+    ["https://a.example"],
+  );
+  assert.equal(
+    designBriefChange({
+      designer: AGENT,
+      note: "",
+      links: [`${"a".repeat(494)}.co`],
+    }).ok,
+    false,
+    "https:// plus the address is over 500 characters",
+  );
 });

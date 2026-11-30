@@ -199,6 +199,10 @@ test.describe("Design pipeline", () => {
       .getByLabel("Link 1", { exact: true })
       .fill("facebook.com/cornercottage");
     await dialog.getByRole("button", { name: "Add a link" }).click();
+    // Leaving the field shows the address the way it will be sent.
+    await expect(dialog.getByLabel("Link 1", { exact: true })).toHaveValue(
+      "https://facebook.com/cornercottage",
+    );
     await dialog.getByLabel("Link 2", { exact: true }).fill("my page");
     await dialog.getByRole("button", { name: "Approve for design" }).click();
     await expect(dialog.getByRole("alert")).toContainText(
