@@ -47,8 +47,8 @@ import {
   ChannelsMenuContent,
   ChatsMenu,
   ChatsMenuContent,
-  HeadingPlusButton,
 } from "./ChatsMenu";
+import { HeadingPlusButton } from "./ChatMenuParts";
 import type { ChannelRowActions } from "./ChatRowMenu";
 import { MapShellUpdateButton } from "./MapShellUpdateButton";
 import "./MapShell.css";
