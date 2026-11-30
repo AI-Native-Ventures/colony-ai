@@ -145,12 +145,6 @@ export function CustomerRecordScreen({ partyId }: { partyId: string }) {
     [business.records?.prospects, partyId],
   );
 
-  useEffect(() => {
-    if (settings.data && !settings.data.settings.enabled) {
-      void navigate({ to: "/clients", replace: true });
-    }
-  }, [navigate, settings.data]);
-
   const record = recordQuery.record;
   const moneyRails = useMoneyRailsSnapshot(partyId);
   const name =
@@ -290,8 +284,6 @@ export function CustomerRecordScreen({ partyId }: { partyId: string }) {
       </ClientWorkspace>
     );
   }
-  if (!settings.data.settings.enabled) return null;
-
   if (recordQuery.isPending) {
     return (
       <ClientWorkspace title={name}>

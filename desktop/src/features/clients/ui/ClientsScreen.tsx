@@ -57,7 +57,9 @@ export function ClientsScreen() {
   const cofounderMode = useCofounderMode();
   const cofounderOn = cofounderMode.enabled;
   const clientsQuery = workQuery.directoryQuery;
-  const customerRecordsQuery = useCustomerRecords(cofounderOn);
+  // Customer records are read from the relay whatever the mode: a record that
+  // exists is listed with the mode off too.
+  const customerRecordsQuery = useCustomerRecords();
   const records = React.useMemo<ClientDirectoryRow[]>(() => {
     const byPartyId = new Map<string, ClientDirectoryRow>();
     for (const { event, value } of clientsQuery.data ?? []) {
@@ -71,23 +73,25 @@ export function ClientsScreen() {
         },
       });
     }
-    if (cofounderOn) {
-      for (const record of customerRecordsQuery.data ?? []) {
-        if (record.stage !== "client") continue;
-        const existing = byPartyId.get(record.partyId);
-        byPartyId.set(record.partyId, {
-          event: { id: existing?.event.id ?? record.eventId },
-          value: {
-            partyId: record.partyId,
-            clientId: existing?.value.clientId ?? record.clientId,
-            displayName: record.displayName,
-            status: record.clientStatus ?? existing?.value.status ?? "active",
-          },
-        });
-      }
+    for (const record of customerRecordsQuery.data ?? []) {
+      if (record.stage !== "client") continue;
+      const existing = byPartyId.get(record.partyId);
+      byPartyId.set(record.partyId, {
+        event: { id: existing?.event.id ?? record.eventId },
+        value: {
+          partyId: record.partyId,
+          clientId: existing?.value.clientId ?? record.clientId,
+          displayName: record.displayName,
+          status: record.clientStatus ?? existing?.value.status ?? "active",
+        },
+      });
     }
     return [...byPartyId.values()];
-  }, [clientsQuery.data, cofounderOn, customerRecordsQuery.data]);
+  }, [clientsQuery.data, customerRecordsQuery.data]);
+  const recordPartyIds = React.useMemo(
+    () => new Set((customerRecordsQuery.data ?? []).map((r) => r.partyId)),
+    [customerRecordsQuery.data],
+  );
   const work = workQuery.data;
   const prospectByPartyId = React.useMemo(
     () =>
@@ -159,7 +163,9 @@ export function ClientsScreen() {
         <RecordMessage kind="loading">Loading clients</RecordMessage>
       ) : null}
       {clientsQuery.isSuccess &&
-      (!cofounderOn || customerRecordsQuery.isSuccess) &&
+      (cofounderOn
+        ? customerRecordsQuery.isSuccess
+        : !customerRecordsQuery.isPending) &&
       records.length === 0 ? (
         <RecordMessage>
           No client records are available in this business.
@@ -202,7 +208,7 @@ export function ClientsScreen() {
                     key={event.id}
                     onClick={(clickEvent) => {
                       if (!(clickEvent.target as Element).closest("a")) {
-                        if (cofounderOn) {
+                        if (cofounderOn || recordPartyIds.has(value.partyId)) {
                           void navigate({
                             to: "/clients/record/$partyId",
                             params: { partyId: value.partyId },
@@ -228,7 +234,9 @@ export function ClientsScreen() {
                           website={prospect?.website}
                         />
                         <span className="b3-stack">
-                          {cofounderOn || !value.clientId ? (
+                          {cofounderOn ||
+                          recordPartyIds.has(value.partyId) ||
+                          !value.clientId ? (
                             <Link
                               className="b3-name"
                               params={{ partyId: value.partyId }}

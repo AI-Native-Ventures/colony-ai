@@ -2369,13 +2369,61 @@ test.describe("Co-founder mode Phase 2", () => {
     }
   });
 
-  test("Phase 2 surfaces disappear when co-founder mode is off", async ({
+  test("Needs you opens with co-founder mode off and lists only what does not need the mode", async ({
     page,
   }) => {
     await boot(page, { enabled: false });
     await page.goto("/#/today/needs-you");
-    await expect(page.getByTestId("cofounder-needs-you-screen")).toHaveCount(0);
-    await expect(page).toHaveURL(/#\/$/u);
+    // It stays on its own address instead of bouncing to the home.
+    await expect(page.getByTestId("cofounder-needs-you-screen")).toBeVisible();
+    await expect(page).toHaveURL(/#\/today\/needs-you$/u);
+    await expect(page.getByTestId("cofounder-phase2-loading")).toHaveCount(0);
+    // Plans of the proposed kind need the mode, so none is listed.
+    await expect(
+      page.getByText("Get 5 Horizon Labs clients in November"),
+    ).toHaveCount(0);
+    // What does not need the mode (WhatsApp items, access gaps) is listed, and
+    // the count above the list agrees with the rows.
+    const rows = page.getByTestId("needs-you-row");
+    await expect(rows.first()).toBeVisible();
+    const total = page.getByTestId("needs-you-shared-total");
+    await expect(total).toHaveAttribute(
+      "data-row-count",
+      String(await rows.count()),
+    );
+    await expect(total).toHaveAttribute(
+      "data-summary-total",
+      String(await rows.count()),
+    );
+  });
+
+  test("Needs you with co-founder mode off shows its empty line when nothing waits", async ({
+    page,
+  }) => {
+    await boot(page, { enabled: false, emptyNeedsYou: true });
+    await page.goto("/#/today/needs-you");
+    await expect(page.getByTestId("needs-you-empty")).toHaveText(
+      "Nothing needs you right now.",
+    );
+    await expect(page).toHaveURL(/#\/today\/needs-you$/u);
+  });
+
+  test("Needs you opens in a workspace that never switched the mode on", async ({
+    page,
+  }) => {
+    await boot(page, { enabled: false, emptyNeedsYou: true });
+    // No co-founder settings record exists at all.
+    await page.addInitScript(() => {
+      const config = (window as unknown as { __BUZZ_E2E__?: { mock?: object } })
+        .__BUZZ_E2E__;
+      if (config?.mock) {
+        delete (config.mock as { cofounderSettings?: unknown })
+          .cofounderSettings;
+      }
+    });
+    await page.goto("/#/today/needs-you");
+    await expect(page.getByTestId("needs-you-empty")).toBeVisible();
+    await expect(page.getByTestId("cofounder-phase2-loading")).toHaveCount(0);
   });
 
   test("captures each approved surface at desktop and mobile sizes in light and dark", async ({

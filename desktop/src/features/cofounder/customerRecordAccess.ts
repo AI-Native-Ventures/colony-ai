@@ -51,7 +51,10 @@ export function useCustomerRecordCapabilities() {
   return {
     enabled,
     settings,
-    canWrite: ownerOrAdmin || salesLead || customerSuccessLead || isScout,
-    canConvert: ownerOrAdmin || salesLead,
+    // The relay refuses every customer record change while the mode is off, so
+    // a record is read only then.
+    canWrite:
+      enabled && (ownerOrAdmin || salesLead || customerSuccessLead || isScout),
+    canConvert: enabled && (ownerOrAdmin || salesLead),
   };
 }

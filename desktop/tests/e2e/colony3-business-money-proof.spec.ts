@@ -183,9 +183,9 @@ test("ClientDetail board", async ({ page }) => {
     .soft(page.getByRole("heading", { name: "The Olive House" }))
     .toBeVisible();
   await expect.soft(page.getByText("Working on this client")).toBeVisible();
-  await expect
-    .soft(page.getByText("Social Media Manager").first())
-    .toBeVisible();
+  // The shared work names who is on it; the page shows "AI employee", not a
+  // job title, for an agent.
+  await expect.soft(page.getByText("Mina · AI employee").first()).toBeVisible();
   await shot(page, {
     name: "ClientDetail",
     board: "ClientDetail",

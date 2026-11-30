@@ -673,9 +673,56 @@ test.describe("co-founder customer records", () => {
       0,
     );
 
+    // A record opens with the mode off; it is read only (see below).
     await page.goto(`/#/clients/record/${PLANE_TREE_PARTY_ID}`);
-    await expect(page).toHaveURL(/\/clients$/);
-    await expect(page.getByTestId("customer-record-screen")).toHaveCount(0);
+    await expect(page.getByTestId("customer-record-screen")).toBeVisible();
+    await expect(page).toHaveURL(
+      new RegExp(`/clients/record/${PLANE_TREE_PARTY_ID}$`),
+    );
+  });
+
+  test("with the mode off a customer record is shown read only", async ({
+    page,
+  }) => {
+    await installMockBridge(page, customerFixture({ enabled: false }));
+    await page.goto(`/#/clients/record/${PLANE_TREE_PARTY_ID}`);
+    const screen = page.getByTestId("customer-record-screen");
+    await expect(screen).toBeVisible();
+    await expect(
+      page.getByText("Plane Tree Guesthouse", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(screen.getByText("From lead to client")).toBeVisible();
+    // The relay refuses every change while the mode is off, so none is offered.
+    for (const name of ["Record milestone", "Attach file", "Make client"]) {
+      await expect(screen.getByRole("button", { name })).toHaveCount(0);
+    }
+  });
+
+  test("with the mode off a business without a record has an empty state and no way to create one", async ({
+    page,
+  }) => {
+    await installMockBridge(page, customerFixture({ enabled: false }));
+    await page.goto(`/#/clients/record/${EMPTY_PARTY_ID}`);
+    await expect(page.getByTestId("customer-record-empty")).toContainText(
+      "No customer record yet",
+    );
+    await expect(
+      page.getByRole("button", { name: "Create record" }),
+    ).toHaveCount(0);
+  });
+
+  test("with the mode off the clients list still lists clients that have a record", async ({
+    page,
+  }) => {
+    await installMockBridge(page, customerFixture({ enabled: false }));
+    await page.goto("/#/clients");
+    const table = page.getByRole("table", { name: "Clients" });
+    await expect(table).toBeVisible();
+    await expect(
+      table.getByRole("link", { name: "Plane Tree Guesthouse" }),
+    ).toBeVisible();
+    await table.getByRole("link", { name: "Plane Tree Guesthouse" }).click();
+    await expect(page.getByTestId("customer-record-screen")).toBeVisible();
   });
 
   test("missing customer records have an empty state", async ({ page }) => {
