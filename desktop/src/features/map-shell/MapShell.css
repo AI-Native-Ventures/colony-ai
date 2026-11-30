@@ -700,6 +700,12 @@
 }
 
 /* Muted, as the sidebar shows it: a bell-off mark, and a quieter row unless unread. */
+/* The sidebar's cloud mark on a chat with an agent that runs elsewhere. It sits
+   with the other row marks, after the name and before any count. */
+.map-shell-provenance-mark {
+  color: hsl(var(--colony-muted-fg));
+}
+
 .map-shell-muted-mark {
   width: 16px;
   height: 16px;

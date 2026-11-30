@@ -728,6 +728,7 @@ export function AppShell() {
       presenceStatus={presenceSession.currentStatus}
       isPresencePending={presenceSession.isPending}
       profile={profileQuery.data}
+      scopeSearchFocusRequest={scopeSearchFocusRequest}
       searchFocusRequest={searchFocusRequest}
       selfUserStatus={
         deferredPubkey
@@ -1068,6 +1069,7 @@ export function AppShell() {
                       card={relayConnectionCard}
                       errorMessage={channelsErrorDisplay}
                       hasCommunityRail={hasCommunityRail}
+                      placement={mapShellEnabled ? "top" : "sidebar"}
                     />
                   </div>
                 )}

@@ -183,6 +183,7 @@ export default defineConfig({
         "**/strip-to-core.spec.ts",
         "**/map-row-menu.spec.ts",
         "**/map-plus-buttons.spec.ts",
+        "**/map-shell-parity.spec.ts",
         "**/map-workspace-unread.spec.ts",
         "**/shell-helpers.spec.ts",
         "**/map-channels-menu.spec.ts",

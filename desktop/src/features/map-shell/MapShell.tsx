@@ -96,6 +96,8 @@ type MapShellProps = {
   isPresencePending: boolean;
   profile?: Profile;
   searchFocusRequest: number;
+  /** Bumped by Cmd/Ctrl+F: opens search scoped to the current channel. */
+  scopeSearchFocusRequest: number;
   selfUserStatus?: UserStatus;
   unreadChannelIds: ReadonlySet<string>;
   unreadChannelCounts: ReadonlyMap<string, number>;
@@ -343,6 +345,7 @@ export function MapShell({
   isPresencePending,
   profile,
   searchFocusRequest,
+  scopeSearchFocusRequest,
   selfUserStatus,
   unreadChannelIds,
   unreadChannelCounts,
@@ -529,6 +532,7 @@ export function MapShell({
             currentChannelId={currentChannelId}
             currentPubkey={currentPubkey}
             focusRequest={searchFocusRequest}
+            scopeFocusRequest={scopeSearchFocusRequest}
             onBrowseChannels={onBrowseChannels}
             onCreateAgent={onCreateAgent}
             onCreateChannel={onCreateChannel}
