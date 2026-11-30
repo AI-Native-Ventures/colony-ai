@@ -63,6 +63,11 @@ export const E2E_DESIGNER_NAME = "Designer";
 /** A second agent in Outreach, so the picker has a real choice. */
 export const E2E_OTHER_DESIGNER_PUBKEY = "0ddc0de5".repeat(8);
 export const E2E_OTHER_DESIGNER_NAME = "Sketcher";
+/** Company agents on this Mac for the out-of-the-box designer proofs. */
+export const E2E_BRAND_HEAD_PUBKEY = "b2a4d0e1".repeat(8);
+export const E2E_BRAND_HEAD_NAME = "Head of Brand";
+export const E2E_CODEX_AGENT_PUBKEY = "c0dec0de".repeat(8);
+export const E2E_CODEX_AGENT_NAME = "Codex helper";
 export const E2E_CANVAS_URL =
   "https://claude.ai/artifact/3kFW6r8q6B3i8ZeK7DT25F";
 export const E2E_SITE_URL = "https://red-fern.signalstory.co.za";
@@ -125,6 +130,13 @@ export type WhatsAppMockActor = {
   designFixture?: "core" | "all";
   /** No agent is in the Outreach channel, so nobody can be picked to design. */
   noDesigners?: boolean;
+  /**
+   * The company's own agents on this Mac: a Head of Brand (Claude, not in Outreach), a Codex
+   * helper (not in Outreach) and Sketcher (Claude, already in Outreach). Replaces the Outreach
+   * designers list, which then holds only Sketcher. The relay accepts the Head of Brand as a
+   * designer once an agent has been added to the Outreach channel.
+   */
+  designAgents?: boolean;
   /** This many extra contacts in Contacted, so the Pipeline is proved with a long column. */
   bulkContacted?: number;
   /** Every mock relay call (query and command) waits this long, like a real round trip. */
@@ -862,6 +874,44 @@ function designBriefFixture(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function designAgentsMock() {
+  const personaId = "persona-head-of-brand";
+  return {
+    personas: [
+      {
+        id: personaId,
+        displayName: "Head of Brand",
+        systemPrompt: "You are Head of Brand.",
+        runtime: "claude",
+      },
+    ],
+    managedAgents: [
+      {
+        pubkey: E2E_BRAND_HEAD_PUBKEY,
+        name: E2E_BRAND_HEAD_NAME,
+        personaId,
+        runtime: "claude",
+        agentCommand: "claude-agent-acp",
+        status: "running" as const,
+      },
+      {
+        pubkey: E2E_CODEX_AGENT_PUBKEY,
+        name: E2E_CODEX_AGENT_NAME,
+        runtime: "codex",
+        agentCommand: "codex-acp",
+        status: "running" as const,
+      },
+      {
+        pubkey: E2E_OTHER_DESIGNER_PUBKEY,
+        name: E2E_OTHER_DESIGNER_NAME,
+        runtime: "claude",
+        agentCommand: "claude-agent-acp",
+        status: "running" as const,
+      },
+    ],
+  };
+}
+
 /** `count` contacts in Contacted, linked to the reference leads so each one resolves a business. */
 function bulkContactedFixture(count: number) {
   const leadKeys = Object.keys(
@@ -1283,6 +1333,7 @@ export async function installWhatsAppMockBridge(
     aiPlanUsage: actor.aiPlanUsage,
     aiPlanReservePreference: actor.aiPlanReservePreference,
     ...(actor.deskFixture ? deskCustomerRecordMock() : {}),
+    ...(actor.designAgents ? designAgentsMock() : {}),
     colony3Extras: {
       profiles: [
         {
@@ -1362,6 +1413,7 @@ export async function installWhatsAppRelayMock(
         selfPubkey,
         callClosers,
         designers,
+        designerCandidates,
         canManageContacts,
         canManageSafety,
         activeLeadIds,
@@ -2168,6 +2220,16 @@ export async function installWhatsAppRelayMock(
         __BUZZ_E2E_WHATSAPP_STATE__?: typeof state;
       };
       globalWindow.__BUZZ_E2E_WHATSAPP_STATE__ = state;
+      // The agents in the Outreach channel. A candidate agent joins once the app has added an
+      // agent to the channel (`add_channel_members`), as the relay would list it.
+      const outreachAgents = () => {
+        const log =
+          (window as Window & { __BUZZ_E2E_COMMANDS__?: string[] })
+            .__BUZZ_E2E_COMMANDS__ ?? [];
+        return log.includes("add_channel_members")
+          ? [...designers, ...designerCandidates]
+          : designers;
+      };
       window.__BUZZ_E2E_WHATSAPP__ = async (request) => {
         if (relayLatencyMs > 0) {
           await new Promise<void>((resolve) =>
@@ -2207,7 +2269,7 @@ export async function installWhatsAppRelayMock(
             case "call_closers":
               return { closers: clone(callClosers) };
             case "designers":
-              return { designers: clone(designers) };
+              return { designers: clone(outreachAgents()) };
             case "suppressions":
               if (outreachSafetyUnsupported) return {};
               return {
@@ -2530,7 +2592,7 @@ export async function installWhatsAppRelayMock(
             if (designChange) {
               if (
                 typeof designChange.designer !== "string" ||
-                !designers.some(
+                !outreachAgents().some(
                   (agent) => agent.pubkey === designChange.designer,
                 )
               ) {
@@ -2717,20 +2779,37 @@ export async function installWhatsAppRelayMock(
       ...fixture,
       initiallyConnected: actor.connected,
       selfPubkey: E2E_SELF_PUBKEY,
+      designerCandidates: actor.designAgents
+        ? [
+            {
+              pubkey: E2E_BRAND_HEAD_PUBKEY,
+              role: "agent",
+              name: E2E_BRAND_HEAD_NAME,
+            },
+          ]
+        : [],
       designers: actor.noDesigners
         ? []
-        : [
-            {
-              pubkey: E2E_DESIGNER_PUBKEY,
-              role: "agent",
-              name: E2E_DESIGNER_NAME,
-            },
-            {
-              pubkey: E2E_OTHER_DESIGNER_PUBKEY,
-              role: "agent",
-              name: E2E_OTHER_DESIGNER_NAME,
-            },
-          ],
+        : actor.designAgents
+          ? [
+              {
+                pubkey: E2E_OTHER_DESIGNER_PUBKEY,
+                role: "agent",
+                name: E2E_OTHER_DESIGNER_NAME,
+              },
+            ]
+          : [
+              {
+                pubkey: E2E_DESIGNER_PUBKEY,
+                role: "agent",
+                name: E2E_DESIGNER_NAME,
+              },
+              {
+                pubkey: E2E_OTHER_DESIGNER_PUBKEY,
+                role: "agent",
+                name: E2E_OTHER_DESIGNER_NAME,
+              },
+            ],
       designContacts:
         actor.designFixture === "all"
           ? [...designCoreContacts, ...designExtraContacts]

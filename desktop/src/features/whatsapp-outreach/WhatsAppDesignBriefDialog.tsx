@@ -1,6 +1,8 @@
 import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Palette, Plus, X } from "lucide-react";
 
+import { useManagedAgentsQuery } from "@/features/agents/hooks";
 import { useCommunities } from "@/features/communities/useCommunities";
 import { Button } from "@/shared/ui/button";
 import {
@@ -23,14 +25,22 @@ import {
   storedDesignBriefChange,
   type DesignAction,
   type DesignBriefDraft,
-  type WhatsAppDesigner,
   type WhatsAppDesignBrief,
 } from "./whatsappDesignBrief";
 import { readLastDesigner, writeLastDesigner } from "./whatsappDesignerPick";
 import type { WhatsAppContactUpdate } from "./whatsappContactOptimistic";
 import type { WhatsAppContact } from "./whatsappOutreachModels";
+import { attachManagedAgentToChannel } from "@/features/agents/channelAgents";
 import { useWhatsAppContactUpdate } from "./whatsappContactUpdate";
-import { useWhatsAppDesignersQuery } from "./whatsappOutreachQueries";
+import {
+  useWhatsAppDesignersQuery,
+  useWhatsAppRelayUrl,
+  whatsappOutreachQueryKeys,
+} from "./whatsappOutreachQueries";
+import {
+  useDesignerOptions,
+  WhatsAppDesignerField,
+} from "./WhatsAppDesignerField";
 
 export type DesignBriefDialogTarget = Readonly<{
   contact: WhatsAppContact;
@@ -51,14 +61,21 @@ function linkLabel(link: string): string {
 export function useDesignerNames(contacts: readonly WhatsAppContact[]) {
   const anyDesigner = contacts.some((contact) => contact.designBrief?.designer);
   const designers = useWhatsAppDesignersQuery(anyDesigner).data;
+  const agents = useManagedAgentsQuery({ enabled: anyDesigner }).data;
   return React.useCallback(
     (brief: WhatsAppDesignBrief | null | undefined): string | null => {
       const designer = brief?.designer;
       if (!designer) return null;
       const match = designers?.find((row) => row.pubkey === designer);
+      if (match?.name) return designerLabel(match);
+      // The agent is on this Mac but not in the list the relay gave: use its own name.
+      const local = agents?.find(
+        (row) => row.pubkey.toLowerCase() === designer,
+      );
+      if (local?.name.trim()) return local.name.trim();
       return match ? designerLabel(match) : "the designer";
     },
-    [designers],
+    [agents, designers],
   );
 }
 
@@ -261,11 +278,18 @@ function DesignBriefForm({
   const updateContact = useWhatsAppContactUpdate();
   const { activeCommunity } = useCommunities();
   const communityId = activeCommunity?.id ?? null;
-  const designersQuery = useWhatsAppDesignersQuery(true);
+  const queryClient = useQueryClient();
+  const relayUrl = useWhatsAppRelayUrl();
+  const designerOptionsState = useDesignerOptions();
   const stored = target.contact.designBrief;
+  const remembered = readLastDesigner(communityId);
   const [draft, setDraft] = React.useState<DesignBriefDraft>(() =>
-    designBriefDraftFor(stored, readLastDesigner(communityId)),
+    designBriefDraftFor(stored, remembered),
   );
+  const pickDesigner = React.useCallback((designer: string) => {
+    setDraft((current) => ({ ...current, designer }));
+    setError("");
+  }, []);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   // A link that is not a web address is told on its own row, not at the top of the form.
@@ -275,13 +299,6 @@ function DesignBriefForm({
   } | null>(null);
   const fieldId = React.useId();
   const redo = target.mode === "redo";
-  const designers: readonly WhatsAppDesigner[] = designersQuery.data ?? [];
-  const noAgents = designersQuery.isSuccess && designers.length === 0;
-  // A remembered or stored designer stays selectable even when the list does not name them
-  // (still loading, failed, or the agent left Outreach), so saving never drops them by accident.
-  const picked = draft.designer;
-  const pickedIsListed =
-    picked !== "" && designers.some((designer) => designer.pubkey === picked);
   // Each link row keeps its own id, so removing one never moves what is typed in another.
   const nextRowId = React.useRef(0);
   const newRow = React.useCallback(
@@ -320,6 +337,23 @@ function DesignBriefForm({
     setBusy(true);
     setError("");
     try {
+      // An agent that is not in Outreach yet is added first, so the relay accepts it as the
+      // designer. Nobody has to set the agent up by hand.
+      const chosen = designerOptionsState.options.find(
+        (option) => option.pubkey === result.change.designer,
+      );
+      if (chosen && !chosen.inOutreach && chosen.agent) {
+        if (!designerOptionsState.outreachChannelId) {
+          throw new Error("Outreach is not ready yet. Try again in a moment.");
+        }
+        await attachManagedAgentToChannel(
+          designerOptionsState.outreachChannelId,
+          { agent: chosen.agent, role: "bot" },
+        );
+        void queryClient.invalidateQueries({
+          queryKey: whatsappOutreachQueryKeys.designers(relayUrl),
+        });
+      }
       // The stage and the whole brief are one request, so the lead never moves without them.
       await updateContact(target.contact.waId, {
         stage: "approved_for_design",
@@ -353,55 +387,16 @@ function DesignBriefForm({
             : `What the designer needs to make a site for ${target.name}.`}
         </DialogDescription>
       </DialogHeader>
-      <div className="c3wa-call-brief-field">
-        <label htmlFor={`${fieldId}-designer`}>Designer</label>
-        <select
-          aria-describedby={
-            noAgents || designersQuery.isError
-              ? `${fieldId}-designer-hint`
-              : undefined
-          }
-          aria-required="true"
-          data-testid="whatsapp-design-brief-designer"
-          id={`${fieldId}-designer`}
-          onChange={(event) => {
-            const designer = event.currentTarget.value;
-            setDraft((current) => ({ ...current, designer }));
-            setError("");
-          }}
-          value={draft.designer}
-        >
-          <option value="">Pick a designer</option>
-          {picked && !pickedIsListed ? (
-            <option value={picked}>The designer</option>
-          ) : null}
-          {designers.map((designer) => (
-            <option key={designer.pubkey} value={designer.pubkey}>
-              {designerLabel(designer)}
-            </option>
-          ))}
-        </select>
-        {designersQuery.isPending ? (
-          <p role="status">Loading designers…</p>
-        ) : null}
-        {noAgents ? (
-          <p id={`${fieldId}-designer-hint`}>
-            Add an agent to Outreach to design
-          </p>
-        ) : null}
-        {designersQuery.isError ? (
-          <p id={`${fieldId}-designer-hint`}>
-            Designers could not be loaded.{" "}
-            <button
-              className="c3wa-call-brief-retry"
-              onClick={() => void designersQuery.refetch()}
-              type="button"
-            >
-              Try again
-            </button>
-          </p>
-        ) : null}
-      </div>
+      <WhatsAppDesignerField
+        failed={designerOptionsState.failed}
+        fieldId={fieldId}
+        onPick={pickDesigner}
+        options={designerOptionsState.options}
+        picked={draft.designer}
+        ready={designerOptionsState.ready}
+        remembered={remembered}
+        retry={designerOptionsState.retry}
+      />
       <div className="c3wa-call-brief-field">
         <label htmlFor={`${fieldId}-note`}>What you found</label>
         <textarea
@@ -520,7 +515,11 @@ function DesignBriefForm({
         </Button>
         <Button
           data-testid="whatsapp-design-brief-save"
-          disabled={busy || noAgents}
+          disabled={
+            busy ||
+            (designerOptionsState.ready &&
+              designerOptionsState.options.length === 0)
+          }
           type="submit"
         >
           {busy ? "Saving…" : redo ? "Redo design" : "Approve for design"}
