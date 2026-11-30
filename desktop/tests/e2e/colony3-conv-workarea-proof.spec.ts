@@ -43,7 +43,7 @@ test("ChannelWorkArea board", async ({ page }) => {
     await page.clock.setFixedTime(new Date(COLONY3_NOW));
     await installWorkspaceFileHost(page, root);
     await installMockBridge(page, colony3WorkAreaBridgeOptions());
-    await page.goto("/#/today");
+    await page.goto("/#/");
     await seedColony3Activity(page);
     await expect(page.getByTestId("app-sidebar")).toBeVisible();
     await page.getByTestId("channel-The Olive House").click();

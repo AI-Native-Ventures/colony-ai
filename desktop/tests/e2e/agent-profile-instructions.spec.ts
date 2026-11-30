@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
-import { openAgentsDirectoryView } from "../helpers/agentWorkspace";
+import { installTeamBridge } from "../helpers/agentWorkspace";
+import { TEST_IDENTITIES } from "../helpers/bridge";
 
 async function readStoredPrompt(page: import("@playwright/test").Page) {
   return page.evaluate(async () => {
@@ -22,7 +22,7 @@ test("profile instructions cancel and save through the managed config path", asy
 }) => {
   const initialPrompt = "Initial agent instructions.";
   const savedPrompt = "Updated agent instructions from the profile editor.";
-  await installMockBridge(page, {
+  await installTeamBridge(page, {
     managedAgents: [
       {
         pubkey: TEST_IDENTITIES.alice.pubkey,
@@ -32,11 +32,9 @@ test("profile instructions cancel and save through the managed config path", asy
       },
     ],
   });
-  await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openAgentsDirectoryView(page);
-  await page
-    .getByRole("button", { name: "Open Profile editor agent profile" })
-    .click();
+  await page.goto(`/#/team/detail/${TEST_IDENTITIES.alice.pubkey}`, {
+    waitUntil: "domcontentloaded",
+  });
   await expect(page.getByTestId("agent-profile")).toBeVisible();
 
   // The agent page shows its instructions without a tab to open first.

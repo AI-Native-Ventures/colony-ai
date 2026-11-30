@@ -232,7 +232,7 @@ test("the profile has a Where Scout works section that moves the agent", async (
   page,
 }) => {
   await openScoutDm(page);
-  await page.goto(`/#/agents?agent=${SCOUT}`);
+  await page.goto(`/#/team/detail/${SCOUT}`);
   await page.getByTestId("agent-edit-configuration").click();
   const dialog = page.getByTestId("edit-agent-dialog");
   await expect(dialog).toBeVisible();
@@ -268,7 +268,7 @@ async function openScoutProfile(
   options: Parameters<typeof openScoutDm>[1] = {},
 ) {
   await openScoutDm(page, { agentStatus: "stopped", ...options });
-  await page.goto(`/#/agents?agent=${SCOUT}`);
+  await page.goto(`/#/team/detail/${SCOUT}`);
   await expect(page.getByTestId("agent-profile-content")).toBeVisible();
 }
 

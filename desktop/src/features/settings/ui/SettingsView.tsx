@@ -162,9 +162,9 @@ export function SettingsView({
   const { activeCommunity } = useCommunities();
   const { goTeam } = useAppNavigation();
   const routeBack = useRouteBack({
-    to: "/today",
+    to: "/",
     label: "Workspace",
-    breadcrumbs: ["Today"],
+    breadcrumbs: ["Home"],
   });
   const handleSettingsBack = () =>
     routeBack.origin || !canGoBack ? routeBack.goBack() : onGoBack();

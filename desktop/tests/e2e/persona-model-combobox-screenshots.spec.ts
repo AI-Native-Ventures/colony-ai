@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
-import { openAgentsDirectoryView } from "../helpers/agentWorkspace";
+import { openCreateAgentDialog } from "../helpers/agentWorkspace";
 import { waitForAnimations } from "../helpers/animations";
 
 const SHOTS = "test-results/persona-model-combobox";
@@ -31,9 +31,7 @@ async function openNewPersonaDialog(page: import("@playwright/test").Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await waitForInvokeBridge(page);
 
-  await openAgentsDirectoryView(page);
-
-  await page.getByTestId("agent-add-button").click();
+  await openCreateAgentDialog(page);
 
   const dialog = page.getByTestId("persona-dialog");
   await expect(dialog).toBeVisible({ timeout: 8_000 });

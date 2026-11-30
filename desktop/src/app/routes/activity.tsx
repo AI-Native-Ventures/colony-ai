@@ -1,16 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import {
-  HomeFeedRouteContent,
-  validateHomeSearch,
-} from "@/features/map-shell/HomeFeedRouteContent";
+import { redirectToMapHome } from "@/app/navigation/cutScreenRedirect";
 
 export const Route = createFileRoute("/activity")({
-  validateSearch: validateHomeSearch,
-  component: ActivityRouteComponent,
+  beforeLoad: redirectToMapHome,
 });
-
-function ActivityRouteComponent() {
-  const { filter } = Route.useSearch();
-  return <HomeFeedRouteContent filter={filter} />;
-}

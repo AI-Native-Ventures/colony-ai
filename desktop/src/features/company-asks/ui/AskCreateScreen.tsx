@@ -118,7 +118,7 @@ export function AskCreateScreen({
   const profilesQuery = useUsersBatchQuery(profilePubkeys, {
     enabled: profilePubkeys.length > 0,
   });
-  const { goChannel, goToday, goHireRoles, goPower } = useAppNavigation();
+  const { goChannel, goHome } = useAppNavigation();
   const [draft, setDraft] = React.useState(() => ({
     ...EMPTY_ASK_COMPOSER_DRAFT,
     ...(initialType ? { type: initialType } : {}),
@@ -368,7 +368,7 @@ export function AskCreateScreen({
   const locked = isSending || pendingEvent !== null;
   const returnedToThread = React.useCallback(() => {
     if (!selectedChannelId) {
-      void goToday();
+      void goHome();
       return;
     }
     if (selectedThreadRootId) {
@@ -380,11 +380,11 @@ export function AskCreateScreen({
     } else {
       void goChannel(selectedChannelId);
     }
-  }, [goChannel, goToday, selectedChannelId, selectedThreadRootId]);
+  }, [goChannel, goHome, selectedChannelId, selectedThreadRootId]);
 
-  const returnedToPower = React.useCallback(() => {
-    void goPower();
-  }, [goPower]);
+  const returnedToMapHome = React.useCallback(() => {
+    void goHome();
+  }, [goHome]);
 
   const updateDraft = React.useCallback(
     <K extends keyof AskComposerDraft>(key: K, value: AskComposerDraft[K]) => {
@@ -861,7 +861,7 @@ export function AskCreateScreen({
           disabled={locked}
           onClick={
             isMoneyProposal
-              ? returnedToPower
+              ? returnedToMapHome
               : isHireProposal
                 ? leaveHireProposal
                 : returnedToThread
@@ -891,7 +891,6 @@ export function AskCreateScreen({
       locked={locked}
       onChangeChannel={changeChannel}
       onChangeThread={changeHireThread}
-      onOpenRoleCatalog={() => void goHireRoles()}
       onRetryRoleOptions={() => void personasQuery.refetch()}
       onRetryThreads={retryThreads}
       onUpdateDraft={updateDraft}

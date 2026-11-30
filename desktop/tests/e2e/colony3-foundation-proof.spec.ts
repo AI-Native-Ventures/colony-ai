@@ -47,7 +47,7 @@ async function openLerato(
     windowFullscreen: true,
   });
   if (options.rail) await seedColony3Communities(page);
-  await page.goto(options.route ?? "/#/today");
+  await page.goto(options.route ?? "/#/");
   await seedColony3Activity(page);
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
   await page.waitForTimeout(1200);

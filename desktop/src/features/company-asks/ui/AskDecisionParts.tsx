@@ -1,5 +1,4 @@
 import type * as React from "react";
-import { Link } from "@tanstack/react-router";
 
 import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
 import { cn } from "@/shared/lib/cn";
@@ -306,15 +305,6 @@ export function DecisionContext({
                 </span>
                 {linkedWork.meta ? <span>{linkedWork.meta}</span> : null}
               </span>
-              <Link
-                aria-label={`Open work item ${linkedWork.title}`}
-                className="colony-decision-open-work"
-                params={{ workId: linkedWork.workItemId }}
-                search={{ client: linkedWork.clientId }}
-                to="/work/$workId"
-              >
-                Open work
-              </Link>
             </dd>
           </div>
         ) : null}

@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { expect, type Page, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
-import { BUILT_IN_ROLES } from "../../src/features/company-hiring/builtInRoles";
 import {
   COLONY3_AGENT_PUBKEYS,
   installColony3Agents,
@@ -105,7 +104,7 @@ async function captureBoth(page: Page, name: string, board: string) {
   }
 }
 
-async function expectAgentsListFits390(page: Page) {
+async function _expectAgentsListFits390(page: Page) {
   await page.setViewportSize({ width: 390, height: 844 });
   const table = await page
     .getByTestId("agent-directory-table-scroll")
@@ -139,97 +138,10 @@ function decodeAvatarSource(source: string) {
     : decodeURIComponent(source);
 }
 
-test("simple Agents list and profile send new hires to the map and keep owner-safe AI", async ({
-  page,
-}) => {
-  await openAgents(page, "/#/agents?rows=10");
-  const directory = page.getByTestId("agent-directory");
-  await expect(directory).toBeVisible();
-  await expect(page.locator("tbody tr")).toHaveCount(7);
-  await expect(directory.getByText("[MODEL]", { exact: true })).toHaveCount(0);
-  await expect(
-    directory.getByText("Not reported", { exact: true }).first(),
-  ).toBeVisible();
-
-  const ayaRow = page.getByTestId(`managed-agent-${COLONY3_AGENT_PUBKEYS.aya}`);
-  await expect(ayaRow.getByText("GPT-4o", { exact: true })).toBeVisible();
-  await expect(ayaRow.getByText("Codex", { exact: true })).toBeVisible();
-  await expect(ayaRow.getByText("OpenAI")).toHaveCount(0);
-  const ayaAvatar = ayaRow.locator('img[alt="Aya avatar"]');
-  await expect(ayaAvatar).toHaveAttribute("src", /^data:image\/svg\+xml/);
-  await captureBoth(page, "AgentsList", "AgentsListSimple");
-
-  await page.goto(`/#/agents?agent=${COLONY3_AGENT_PUBKEYS.aya}`);
-  const profile = page.getByTestId("agent-profile");
-  await expect(profile).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Aya", level: 1 }),
-  ).toBeVisible();
-  const ai = page.getByTestId("agent-model-selection");
-  const aiSummary = ai.locator(":scope > dl");
-  await expect(aiSummary.locator("dd").nth(0)).toHaveText("GPT-4o");
-  await expect(aiSummary.locator("dd").nth(1)).toHaveText("Codex");
-  await expect(aiSummary.getByText("OpenAI", { exact: true })).toHaveCount(0);
-  await expect(ai.getByTestId("agent-subscription-usage")).toHaveCount(0);
-  await expect(page.getByTestId("agent-technical-details")).not.toHaveAttribute(
-    "open",
-    "",
-  );
-  await captureBoth(page, "AgentPage", "AgentPageSimple");
-
-  await page.goto(`/#/agents?agent=${COLONY3_AGENT_PUBKEYS.scout}`);
-  const scoutProfile = page.getByTestId("agent-profile");
-  await expect(scoutProfile).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Scout", level: 1 }),
-  ).toBeVisible();
-  const scoutAi = page.getByTestId("agent-model-selection");
-  await expect(scoutAi.locator("dd").nth(0)).toHaveText(
-    "Nemotron 3 Ultra 550B A55B",
-  );
-  await expect(scoutAi.locator("dd").nth(1)).toHaveText("Colony Agent");
-  await expect(
-    scoutAi.getByText("Colony free AI", { exact: true }),
-  ).toBeVisible();
-  const scoutEffort = scoutAi
-    .locator(":scope > dl dt")
-    .filter({ hasText: "Effort" })
-    .locator("xpath=following-sibling::dd[1]");
-  await expect(scoutEffort).toHaveText("high");
-  await expect(page.getByTestId("agent-subscription-usage")).toHaveCount(0);
-  await captureBoth(page, "ScoutAgentPage", "AgentPageSimple");
-
-  await page.goto("/#/agents?rows=10");
-  await expect(page.getByTestId("agent-hire-button")).toBeVisible();
-  await page.getByTestId("agent-hire-button").click();
-  await expect(page).toHaveURL(/#\/company\/map$/);
-
-  await page.goto("/#/team");
-  await expect(page.getByTestId("company-team-screen")).toBeVisible();
-  await page.getByTestId("team-hire-button").click();
-  await expect(page).toHaveURL(/#\/company\/map$/);
-});
-
-test("Scout's live AI appears in the Agents directory", async ({ page }) => {
-  await openAgents(page, "/#/agents?rows=10");
-  const scoutAi = page.getByTestId(`agent-ai-${COLONY3_AGENT_PUBKEYS.scout}`);
-  await expect(
-    scoutAi.getByText("Nemotron 3 Ultra 550B A55B", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    scoutAi.getByText("Colony Agent", { exact: true }),
-  ).toBeVisible();
-});
-
-test("Agents directory has no horizontal scroll at 390px", async ({ page }) => {
-  await openAgents(page, "/#/agents?rows=10");
-  await expectAgentsListFits390(page);
-});
-
 test("Scout profile displays the configured Colony Agent effort", async ({
   page,
 }) => {
-  await openAgents(page, `/#/agents?agent=${COLONY3_AGENT_PUBKEYS.scout}`);
+  await openAgents(page, `/#/team/detail/${COLONY3_AGENT_PUBKEYS.scout}`);
   const scoutAi = page.getByTestId("agent-model-selection");
   await expect(
     scoutAi.getByText("Nemotron 3 Ultra 550B A55B", { exact: true }),
@@ -248,7 +160,7 @@ test("agent edit saves a relay-listed free model and the custom ant avatar", asy
   page,
 }) => {
   await installFreeModelCapabilities(page);
-  await openAgents(page, `/#/agents?agent=${COLONY3_AGENT_PUBKEYS.aya}`, {
+  await openAgents(page, `/#/team/detail/${COLONY3_AGENT_PUBKEYS.aya}`, {
     ayaFreeAi: true,
   });
   const ai = page.getByTestId("agent-model-selection");
@@ -328,91 +240,6 @@ test("Scout's ant picture can be recoloured with the full custom picker", async 
   expect(decodeAvatarSource(previewUrl ?? "")).toContain("#D35A9B");
   await captureBoth(page, "AgentPicturePicker", "AgentPicturePicker");
 });
-
-test("hire catalog removes Chief of Staff, offers direct role packs, and retains Scout's hire ask", async ({
-  page,
-}) => {
-  await installHireFixture(page, "roles-empty", {
-    managedAgents: [
-      {
-        pubkey: HIRE_IDS.scout,
-        name: "Scout",
-        personaId: "builtin:fizz",
-        runtime: "buzz-agent",
-        status: "stopped",
-        channelNames: ["Marketing"],
-      },
-    ],
-  });
-  await page.goto(HIRE_ROUTES.roles);
-  await expectProofTheme(page);
-  await expect(page.getByTestId("hire-roles")).toBeVisible();
-  const customRole = page.getByTestId("hire-custom-role");
-  const catalog = page.locator('[aria-label="Role catalog"]');
-  await expect(customRole).toBeVisible();
-  await expect(
-    catalog.getByRole("heading", { name: "Chief of Staff" }),
-  ).toHaveCount(0);
-  await expect(
-    catalog.getByTestId(`hire-role-${HIRE_IDS.builtInHospitality}`),
-  ).toBeVisible();
-  await expect(page.getByTestId("hire-create-role")).toBeVisible();
-  await expect(page.getByTestId("hire-create-role-entry")).toBeVisible();
-  await expect(customRole).toHaveAttribute("aria-label", "Ask Scout to draft");
-  await captureBoth(page, "HireRoleCatalog", "HireRoleCatalogSimple");
-
-  const description = page.getByTestId("hire-custom-role-description");
-  await expect(description).toBeEnabled();
-  await description.fill(
-    "Reconcile invoices, match payments, and flag any amount that does not match.",
-  );
-  await captureBoth(page, "HireCustomRole", "HireCustomRole");
-  await page.getByTestId("hire-custom-role-submit").click();
-
-  await expect.poll(async () => page.url()).toContain("/channels/");
-  const sentMessage = await page.evaluate(() => {
-    const testWindow = window as Window & {
-      __BUZZ_E2E_RELAY_FRAMES__?: Array<{ frame: unknown[] }>;
-    };
-    return (testWindow.__BUZZ_E2E_RELAY_FRAMES__ ?? [])
-      .map(({ frame }) =>
-        frame[0] === "EVENT"
-          ? (frame[1] as { content?: string; tags?: string[][] })
-          : null,
-      )
-      .find((event) => event?.content?.includes("Reconcile invoices"));
-  });
-  expect(sentMessage).toBeDefined();
-  const content = sentMessage?.content ?? "";
-  expect(content).toContain("@Scout");
-  expect(content).toContain("HireRolePack");
-  expect(content).toContain("buzz asks propose-hire");
-  expect(content).toContain("I will review and approve the hire ask first");
-});
-
-for (const role of BUILT_IN_ROLES) {
-  test(`built-in role ${role.displayName} opens Configure`, async ({
-    page,
-  }) => {
-    await installHireFixture(page, "roles-empty");
-    await page.goto(HIRE_ROUTES.roles);
-    await expectProofTheme(page);
-
-    const card = page.getByTestId(`hire-role-${role.id}`);
-    await expect(card).toBeVisible();
-    await card.getByRole("button", { name: "Configure this role" }).click();
-
-    await expect(page.getByTestId("hire-configure")).toBeVisible();
-    await expect(page.getByTestId("hire-configure-form")).toBeVisible();
-    await expect(page.getByTestId("hire-configure-state")).toHaveCount(0);
-
-    await page
-      .getByTestId("hire-configure-form")
-      .getByRole("button", { name: "Cancel", exact: true })
-      .click();
-    await expect(page.getByTestId("hire-roles")).toBeVisible();
-  });
-}
 
 test("Configure reads relay free models and carries the selected model into Review", async ({
   page,

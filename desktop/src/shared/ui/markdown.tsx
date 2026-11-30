@@ -1658,7 +1658,7 @@ function MarkdownInner({
 }: MarkdownProps) {
   const { channels: rawChannels } = useChannelNavigation();
   const channels = useStableArray(rawChannels);
-  const { goChannel, goAgents } = useAppNavigation();
+  const { goChannel } = useAppNavigation();
   const onOpenChannel = React.useCallback(
     (channelId: string) => {
       void goChannel(channelId);
@@ -1711,7 +1711,6 @@ function MarkdownInner({
         snapshotKind: "agent" | "team",
       ) => {
         requestOpenSnapshotImport({ fileBytes, fileName, snapshotKind });
-        void goAgents();
       },
     }),
     [
@@ -1727,7 +1726,6 @@ function MarkdownInner({
       onOpenMessageLink,
       relayOrigin,
       snapshotSharedBy,
-      goAgents,
     ],
   );
 

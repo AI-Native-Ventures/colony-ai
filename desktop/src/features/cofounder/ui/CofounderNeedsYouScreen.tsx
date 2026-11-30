@@ -9,6 +9,7 @@ import "./cofounderPhase2.css";
 import {
   groupNeedsYouRows,
   needsYouRowCopy,
+  needsYouRowHasDetail,
   needsYouRowOpenLabel,
   needsYouRowPreparer,
 } from "./needsYou/needsYouRows";
@@ -98,20 +99,33 @@ function NeedsYouRowCard({
       }
       data-testid="needs-you-row"
     >
-      <button
-        aria-label={needsYouRowOpenLabel(row)}
-        className="needs-you-row-main"
-        data-testid={`needs-you-open-${row.id}`}
-        disabled={pending !== null}
-        onClick={() => void run("open")}
-        type="button"
-      >
-        {rowAvatar(row, "needs-you-row-avatar", selfPubkey, selfProfile)}
-        <span className="needs-you-row-copy">
-          <strong>{copy.title}</strong>
-          <small>{copy.subtitle}</small>
-        </span>
-      </button>
+      {needsYouRowHasDetail(row) ? (
+        <button
+          aria-label={needsYouRowOpenLabel(row)}
+          className="needs-you-row-main"
+          data-testid={`needs-you-open-${row.id}`}
+          disabled={pending !== null}
+          onClick={() => void run("open")}
+          type="button"
+        >
+          {rowAvatar(row, "needs-you-row-avatar", selfPubkey, selfProfile)}
+          <span className="needs-you-row-copy">
+            <strong>{copy.title}</strong>
+            <small>{copy.subtitle}</small>
+          </span>
+        </button>
+      ) : (
+        <div
+          className="needs-you-row-main"
+          data-testid={`needs-you-static-${row.id}`}
+        >
+          {rowAvatar(row, "needs-you-row-avatar", selfPubkey, selfProfile)}
+          <span className="needs-you-row-copy">
+            <strong>{copy.title}</strong>
+            <small>{copy.subtitle}</small>
+          </span>
+        </div>
+      )}
       <fieldset className="needs-you-row-actions">
         <legend className="sr-only">Actions for {copy.title}</legend>
         <button
@@ -180,8 +194,6 @@ export function CofounderNeedsYouScreen({
     >
       <AppTopChromePortal>
         <nav aria-label="Breadcrumb" className="cf2-breadcrumb">
-          <a href="#/today">Today</a>
-          <span aria-hidden="true">/</span>
           <span aria-current="page">Needs you</span>
         </nav>
       </AppTopChromePortal>

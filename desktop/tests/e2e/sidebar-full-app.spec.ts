@@ -10,16 +10,12 @@ test("full app sidebar follows the approved navigation hierarchy", async ({
   page,
 }) => {
   // Activity ("/") draws its own header per the design, so the shell's top
-  // chrome is checked on Today.
-  await page.goto("/#/today");
+  // chrome is checked on Team, further down.
+  await page.goto("/#/");
 
   const sidebar = page.getByTestId("app-sidebar");
   await expect(sidebar).toHaveAttribute("data-colony-full-app-shell", "true");
-  await expect(page.getByTestId("app-top-chrome")).toBeVisible();
   await expect(sidebar.locator('[data-sidebar="trigger"]')).toBeVisible();
-  await expect(
-    page.locator('[data-testid="app-top-chrome"] [data-sidebar="trigger"]'),
-  ).toBeHidden();
   await expect(page.getByTestId("sidebar-business-switcher")).toBeVisible();
   await expect(page.getByTestId("open-search")).toContainText("Find anything");
   await expect(page.getByTestId("sidebar-activity-button")).toContainText(
@@ -66,13 +62,20 @@ test("full app sidebar follows the approved navigation hierarchy", async ({
   await expect(page.getByTestId("sidebar-company-team")).toBeHidden();
   await company.click();
   await expect(company).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByTestId("sidebar-company-team")).toBeVisible();
+  // Work, Access, Money and AI spend are cut: the sidebar has no row for them.
   for (const id of [
     "sidebar-company-work",
-    "sidebar-company-team",
     "sidebar-company-agents",
+    "sidebar-company-access",
+    "sidebar-business-money",
+    "sidebar-ai-spend-power",
+    "sidebar-collapsed-today",
   ])
-    await expect(page.getByTestId(id)).toBeVisible();
-  await expect(page.getByTestId("sidebar-ai-spend-power")).toBeVisible();
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Today", exact: true }),
+  ).toHaveCount(0);
   await expect(page.getByTestId("sidebar-settings")).toBeVisible();
   await expect(page.getByTestId("sidebar-profile-name")).toBeVisible();
 
@@ -97,6 +100,11 @@ test("full app sidebar follows the approved navigation hierarchy", async ({
     "data-active",
     "true",
   );
+  // Team draws the shell's top chrome.
+  await expect(page.getByTestId("app-top-chrome")).toBeVisible();
+  await expect(
+    page.locator('[data-testid="app-top-chrome"] [data-sidebar="trigger"]'),
+  ).toBeHidden();
 
   for (const label of [
     "Discovery",
@@ -112,19 +120,9 @@ test("full app sidebar follows the approved navigation hierarchy", async ({
   }
 });
 
-test("Company Work and Business destinations open existing routes", async ({
-  page,
-}) => {
+test("Business destinations open existing routes", async ({ page }) => {
   await page.goto("/");
 
-  await page.getByTestId("sidebar-nav-company-toggle").click();
-  await page.getByTestId("sidebar-company-work").click();
-  await expect(page).toHaveURL(/#\/work$/);
-  await expect(
-    page.getByRole("heading", { name: "Work", exact: true }),
-  ).toBeVisible();
-
-  await page.getByTestId("sidebar-activity-button").click();
   await page.getByTestId("sidebar-nav-business-toggle").click();
   const discovery = page.getByTestId("sidebar-business-discovery");
   await expect(discovery).toBeVisible();
@@ -144,12 +142,7 @@ test("Company Work and Business destinations open existing routes", async ({
     page.getByRole("heading", { name: "Clients", exact: true }),
   ).toBeVisible();
 
-  const money = page.getByTestId("sidebar-business-money");
-  await expect(money).toBeVisible();
-  await money.click();
-  await expect(page).toHaveURL(/#\/money$/);
-  await expect(page.getByTestId("money-overview")).toBeVisible();
-  await expect(money).toHaveAttribute("data-active", "true");
+  await expect(page.getByTestId("sidebar-business-money")).toHaveCount(0);
 
   await page.goto("/#/clients");
   await expect(page.getByTestId("sidebar-nav-business-toggle")).toHaveAttribute(

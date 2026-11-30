@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
-import { openPersonaProfilePanel } from "../helpers/agentWorkspace";
+import { profilePanel } from "../helpers/agentWorkspace";
 
 const REMOTE = TEST_IDENTITIES.charlie.pubkey;
 const LOCAL = "d".repeat(64);
@@ -42,8 +42,8 @@ for (const hasSibling of [false, true]) {
         },
       ],
     });
-    await page.goto(`/#/agents?profile=${REMOTE}`);
-    const panel = page.getByTestId("user-profile-panel");
+    await page.goto(`/#/?profile=${REMOTE}`);
+    const panel = profilePanel(page);
     await expect(panel).toBeVisible();
     await expect(page.getByTestId("user-profile-name-row")).toContainText(
       "Relay agent A",
@@ -62,21 +62,6 @@ for (const hasSibling of [false, true]) {
     await waitForAnimations(page);
     await panel.screenshot({
       path: testInfo.outputPath("exact-relay-identity.png"),
-    });
-
-    // Persona-only navigation remains legitimate and intentionally different.
-    await page.getByTestId("auxiliary-panel-close").click();
-    await openPersonaProfilePanel(page, PERSONA);
-    await expect(
-      page.getByTestId(
-        hasSibling
-          ? "user-profile-agent-primary-action"
-          : "user-profile-start-agent",
-      ),
-    ).toBeVisible();
-    await waitForAnimations(page);
-    await panel.screenshot({
-      path: testInfo.outputPath("explicit-persona.png"),
     });
   });
 }
@@ -113,8 +98,8 @@ for (const allArchived of [false, true]) {
         },
       ],
     });
-    await page.goto(`/#/agents?profile=${REMOTE}`);
-    await expect(page.getByTestId("user-profile-panel")).toBeVisible();
+    await page.goto(`/#/?profile=${REMOTE}`);
+    await expect(profilePanel(page)).toBeVisible();
     await expect(page.getByTestId("user-profile-archived-flair")).toBeVisible();
     await expect(
       page.getByTestId("user-profile-agent-primary-action"),
@@ -122,18 +107,5 @@ for (const allArchived of [false, true]) {
     await expect(page.getByTestId("user-profile-name-row")).toContainText(
       "Archived A",
     );
-    // Persona navigation still excludes archived representatives.
-    await page.getByTestId("auxiliary-panel-close").click();
-    await openPersonaProfilePanel(page, PERSONA);
-    if (allArchived) {
-      await expect(page.getByTestId("user-profile-start-agent")).toBeVisible();
-      await expect(
-        page.getByTestId("user-profile-agent-primary-action"),
-      ).toHaveCount(0);
-    } else {
-      await expect(
-        page.getByTestId("user-profile-agent-primary-action"),
-      ).toHaveAttribute("aria-label", "Stop");
-    }
   });
 }

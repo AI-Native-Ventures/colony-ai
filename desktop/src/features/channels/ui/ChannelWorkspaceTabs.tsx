@@ -13,14 +13,7 @@ const TAB_CLASS =
   "c3c-tab flex h-[calc(42*var(--colony-px))] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-[2.5px] border-transparent px-3.5 text-colony-fg-secondary transition-colors hover:text-colony-fg focus-visible:outline-2 focus-visible:outline-ring";
 
 /** The channel's views, as in the Colony 3.0 header: Discussion is this screen. */
-export type OutreachDeskTab =
-  | "needs-you"
-  | "pipeline"
-  | "chats"
-  | "discussion"
-  | "knowledge"
-  | "canvas"
-  | "files";
+export type OutreachDeskTab = "needs-you" | "pipeline" | "chats" | "discussion";
 
 type ChannelWorkspaceTabsProps = {
   isOutreach?: boolean;
@@ -113,39 +106,6 @@ export function ChannelWorkspaceTabs({
           selected={current("discussion")}
           testId="discussion"
         />
-        <button
-          className={TAB_CLASS}
-          data-testid="channel-view-tab-knowledge"
-          onClick={() => {
-            select("discussion");
-            requestWorkAreaTab("knowledge");
-          }}
-          type="button"
-        >
-          Knowledge
-        </button>
-        <button
-          className={TAB_CLASS}
-          data-testid="channel-view-tab-canvas"
-          onClick={() => {
-            select("discussion");
-            requestWorkAreaTab("canvas");
-          }}
-          type="button"
-        >
-          Canvas
-        </button>
-        <button
-          className={TAB_CLASS}
-          data-testid="channel-view-tab-files"
-          onClick={() => {
-            select("discussion");
-            showWorkspaceFiles();
-          }}
-          type="button"
-        >
-          Files
-        </button>
       </nav>
     );
   }

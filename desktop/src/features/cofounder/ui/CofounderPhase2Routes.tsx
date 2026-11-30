@@ -56,7 +56,7 @@ function CofounderModeGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (settingsQuery.data && !settingsQuery.data.settings.enabled) {
-      void navigate({ to: "/today", replace: true });
+      void navigate({ to: "/", replace: true });
     }
   }, [navigate, settingsQuery.data]);
 
@@ -133,7 +133,7 @@ export function CofounderNeedsYouRoute() {
       needsYouQuery.whatsappDrafts,
     ],
   );
-  const { goAskDetail, goChannel } = useAppNavigation();
+  const { goAskDetail, goChannel, goSettings } = useAppNavigation();
 
   async function openBrowser(url: string, channelId?: string) {
     const refreshedChannels = channelId ? null : await channelsQuery.refetch();
@@ -184,7 +184,7 @@ export function CofounderNeedsYouRoute() {
         await openBrowser(row.item.pageUrl);
         return;
       }
-      await navigate({ to: "/company/access" });
+      await goSettings("access");
       return;
     }
     const { item } = row;
@@ -199,26 +199,12 @@ export function CofounderNeedsYouRoute() {
         });
         return;
       case "review_decision":
-        await navigate({ to: "/company/weekly-review" });
-        return;
       case "playbook":
       case "playbook_job":
-        await navigate({
-          to: "/company/function/$function",
-          params: { function: "operations" },
-        });
-        return;
       case "plan":
       case "goal":
-        if (item.functionId) {
-          await navigate({
-            to: "/company/function/$function",
-            params: { function: item.functionId },
-          });
-        } else {
-          await navigate({ to: "/company/map" });
-        }
-        return;
+        // These had pages that no longer exist; the row answers them in place.
+        throw new Error("This item has no page to open.");
       case "whatsapp_drafts":
         throw new Error("This reply is no longer available.");
     }
@@ -386,14 +372,17 @@ export function CofounderNeedsYouRoute() {
   );
 }
 
-export function CofounderAccessRoute() {
+/**
+ * The tools and accounts agents can use, with Revoke. It lives in Settings
+ * (the Access section), so it never depends on co-founder mode being on:
+ * access that was granted can always be revoked.
+ */
+export function CofounderAccessSettingsPanel() {
   const { activeCommunity } = useCommunities();
-  const settings = useCofounderSettingsQuery(activeCommunity?.id ?? null);
-  const cofounderOn = settings.data?.settings.enabled === true;
-  const communityId = cofounderOn ? (activeCommunity?.id ?? null) : null;
+  const communityId = activeCommunity?.id ?? null;
   const accessQuery = useCompanyAccessQuery(communityId);
   const accessAction = usePublishAccessAction();
-  const channelsQuery = useChannelsQuery({ enabled: cofounderOn });
+  const channelsQuery = useChannelsQuery({ enabled: communityId !== null });
   const scoutChannel = channelsQuery.data?.find(
     (channel) =>
       channel.channelType === "dm" &&
@@ -445,29 +434,28 @@ export function CofounderAccessRoute() {
     if (op === "gap_approve") await openGapBrowser(item);
   }
 
+  if (accessQuery.isPending) return <Phase2Unavailable />;
+  if (accessQuery.error) {
+    return (
+      <div className="cf2-page" role="alert">
+        Access could not be loaded. Try again.
+      </div>
+    );
+  }
   return (
-    <CofounderModeGate>
-      {accessQuery.isPending ? (
-        <Phase2Unavailable />
-      ) : accessQuery.error ? (
-        <div className="cf2-page" role="alert">
-          Access could not be loaded. Try again.
-        </div>
-      ) : (
-        <CofounderAccessScreen
-          entries={entries}
-          onApproveGap={(item) => applyGapAction(item, "gap_approve")}
-          onDeclineGap={(item) => applyGapAction(item, "gap_decline")}
-          onRevoke={async (entry) => {
-            await accessAction.mutateAsync({
-              op: "revoke",
-              accessId: entry.accessId,
-              expectedHeadEventId: entry.headEventId,
-            });
-          }}
-          pendingGaps={pendingGaps}
-        />
-      )}
-    </CofounderModeGate>
+    <CofounderAccessScreen
+      embedded
+      entries={entries}
+      onApproveGap={(item) => applyGapAction(item, "gap_approve")}
+      onDeclineGap={(item) => applyGapAction(item, "gap_decline")}
+      onRevoke={async (entry) => {
+        await accessAction.mutateAsync({
+          op: "revoke",
+          accessId: entry.accessId,
+          expectedHeadEventId: entry.headEventId,
+        });
+      }}
+      pendingGaps={pendingGaps}
+    />
   );
 }

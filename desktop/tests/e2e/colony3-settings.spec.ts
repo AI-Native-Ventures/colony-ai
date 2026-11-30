@@ -29,15 +29,14 @@ test.describe("Colony 3.0 Settings", () => {
       "business",
       "agents-group",
       "whatsapp-channel",
-      "blocks-templates",
       "app-devices",
     ]) {
       await expect(page.getByTestId(`settings-group-${group}`)).toBeVisible();
     }
     await expect(page.locator('[data-testid^="settings-group-"]')).toHaveCount(
-      8,
+      7,
     );
-    for (const cut of ["administration", "storage-group"]) {
+    for (const cut of ["administration", "storage-group", "blocks-templates"]) {
       await expect(page.getByTestId(`settings-group-${cut}`)).toHaveCount(0);
     }
 

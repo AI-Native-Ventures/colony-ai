@@ -93,7 +93,6 @@ type HireProposalComposerProps = {
   onChangeThread: (threadRootId: string) => void;
   onRetryThreads: () => void;
   onRetryRoleOptions: () => void;
-  onOpenRoleCatalog: () => void;
 };
 
 function FieldError({ id, message }: { id: string; message?: string }) {
@@ -131,7 +130,6 @@ export function HireProposalComposer({
   onChangeThread,
   onRetryThreads,
   onRetryRoleOptions,
-  onOpenRoleCatalog,
 }: HireProposalComposerProps) {
   if (hireProposalReview && selectedHireRole) {
     return (
@@ -300,18 +298,7 @@ export function HireProposalComposer({
               Retry role packs
             </button>
           </div>
-        ) : (
-          <span className="ask3-hint">
-            No role available?{" "}
-            <button
-              className="ask3-link-button"
-              onClick={() => void onOpenRoleCatalog()}
-              type="button"
-            >
-              Open catalog
-            </button>
-          </span>
-        )}
+        ) : null}
         <FieldError id="hire-role-pack-error" message={errors.hireRolePackId} />
       </div>
 

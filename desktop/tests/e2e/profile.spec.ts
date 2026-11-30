@@ -9,11 +9,7 @@ import {
   openSettings,
   selectSettingsSection,
 } from "../helpers/settings";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-  openPersonaProfilePanel,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel } from "../helpers/agentWorkspace";
 
 async function expectHomeView(page: import("@playwright/test").Page) {
   await expect(page.getByTestId("home-inbox-list")).toBeVisible();
@@ -309,7 +305,7 @@ test("profile panel shows communication actions as a button row", async ({
   await expect(page.getByTestId("message-wave-attachment")).toBeVisible();
 });
 
-test("owned agent profile stays in parity between Agents and its DM", async ({
+test("owned agent profile stays in parity between its profile panel and its DM", async ({
   page,
 }) => {
   await installMockBridge(page, {
@@ -324,7 +320,6 @@ test("owned agent profile stays in parity between Agents and its DM", async ({
     "Keep every profile entry point in sync.",
   );
 
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, agentPubkey);
   await page.getByTestId("user-profile-message").click();
   await expect(page.getByTestId("chat-header-dm-avatar")).toBeVisible();
@@ -363,7 +358,6 @@ test("owned agent profile stays in parity between Agents and its DM", async ({
     { dmChannelId, pubkey: agentPubkey },
   );
 
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, agentPubkey);
   const agentsSurface = await readOwnedAgentProfileContract(page);
 
@@ -1107,7 +1101,7 @@ test("renders the agent profile panel from the Playwright mock bridge", async ({
   await expect(page.getByTestId("user-profile-info-sections")).toBeVisible();
 });
 
-test("an older agent message stays exact while persona navigation selects the live instance", async ({
+test("an older agent message stays exact beside a live instance of the same agent", async ({
   page,
 }, testInfo) => {
   const personaId = "profile-parity-agent";
@@ -1142,13 +1136,6 @@ test("an older agent message stays exact while persona navigation selects the li
   });
   await page.goto("/");
 
-  await openAgentsDirectoryView(page);
-  await openPersonaProfilePanel(page, personaId);
-  await expect(
-    page.getByTestId("user-profile-agent-primary-action"),
-  ).toHaveAttribute("aria-label", "Stop");
-
-  await page.getByTestId("auxiliary-panel-close").click();
   await page.getByTestId("channel-agents").click();
   const historicalMessage = page
     .getByTestId("message-row")
@@ -1380,7 +1367,6 @@ test("renders the six settings pages with one tab bar", async ({ page }) => {
     "settings-group-preferences",
     "settings-group-business",
     "settings-group-agents-group",
-    "settings-group-blocks-templates",
     "settings-group-app-devices",
   ]) {
     await expect(page.getByTestId(group)).toBeVisible();
@@ -1389,6 +1375,7 @@ test("renders the six settings pages with one tab bar", async ({ page }) => {
   for (const group of [
     "settings-group-administration",
     "settings-group-storage-group",
+    "settings-group-blocks-templates",
   ]) {
     await expect(page.getByTestId(group)).toHaveCount(0);
   }
@@ -1790,7 +1777,6 @@ test("every settings page runs its line under the title in one secondary colour"
     "preferences",
     "business",
     "agents-group",
-    "blocks-templates",
     "app-devices",
   ]) {
     await page.getByTestId(`settings-group-${group}`).click();

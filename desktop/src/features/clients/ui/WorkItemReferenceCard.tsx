@@ -1,6 +1,5 @@
 import * as React from "react";
-import { ArrowRight, BriefcaseBusiness } from "lucide-react";
-import { Link } from "@tanstack/react-router";
+import { BriefcaseBusiness } from "lucide-react";
 
 import { parseWorkItemReferenceCoordinate } from "@/features/clients/lib/businessRecords";
 import { WorkItemReferenceContext } from "@/features/clients/ui/WorkItemReferenceContext";
@@ -67,13 +66,7 @@ export function WorkItemReferenceCard({
   const status = record.value.status;
 
   return (
-    <Link
-      aria-label={`Open work item ${record.value.title}`}
-      className="my-3 flex max-w-[30rem] items-center gap-[1.125rem] rounded-[10px] border border-border/70 bg-card p-5 transition-colors hover:bg-muted/50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-      params={{ workId: record.value.workItemId }}
-      search={{ client: record.value.clientId }}
-      to="/work/$workId"
-    >
+    <div className="my-3 flex max-w-[30rem] items-center gap-[1.125rem] rounded-[10px] border border-border/70 bg-card p-5">
       <BriefcaseBusiness
         aria-hidden="true"
         className="h-5 w-5 shrink-0 text-muted-foreground"
@@ -89,10 +82,6 @@ export function WorkItemReferenceCard({
           {record.value.deliverables.length} deliverables · {status}
         </span>
       </span>
-      <ArrowRight
-        aria-hidden="true"
-        className="h-4 w-4 shrink-0 text-muted-foreground"
-      />
-    </Link>
+    </div>
   );
 }

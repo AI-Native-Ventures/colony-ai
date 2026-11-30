@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
+import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 import { openR17ConnectionSetup, r17Runtime } from "../helpers/onboarding";
 import { waitForAnimations } from "../helpers/animations";
@@ -32,6 +33,12 @@ for (const viewport of [
   }) => {
     await page.setViewportSize(viewport);
     await openR17ConnectionSetup(page, {
+      // The Team page reads the company membership snapshot; the signed-in
+      // person (the mock identity) owns the company.
+      mock: {
+        relaySelf: getPublicKey(generateSecretKey()),
+        relayMembers: [{ pubkey: "deadbeef".repeat(8), role: "owner" }],
+      },
       runtimes: [r17Runtime("codex", "available", { status: "logged_in" })],
     });
     await page.getByTestId("onboarding-test-connection").click();
@@ -64,26 +71,14 @@ for (const viewport of [
     await page.getByTestId("channel-Welcome").click();
     await expect(page.getByTestId("message-timeline")).toContainText("Scout");
     await page.evaluate(() => {
-      window.location.hash = "/agents";
+      window.location.hash = "/team";
     });
-    await expect(page.getByTestId("agents-page-content")).toBeVisible();
-    const profileButton = page.getByRole("button", {
-      name: "Open Scout profile",
-      exact: true,
-    });
-    await expect
-      .poll(() =>
-        profileButton.evaluate(
-          (button) =>
-            button.getBoundingClientRect().width <=
-            button.closest("td")!.getBoundingClientRect().width,
-        ),
-      )
-      .toBe(true);
-    await page
-      .getByRole("button", { name: "Open Scout profile", exact: true })
-      .getByText("Scout", { exact: true })
-      .click();
+    const scoutRow = page.getByTestId(
+      `company-team-member-${agents[0].pubkey}`,
+    );
+    await expect(scoutRow).toBeVisible();
+    await expect(scoutRow).toContainText("Scout");
+    await scoutRow.click();
     await expect(page.getByTestId("agent-profile")).toBeVisible();
     const instructions = page.getByTestId("agent-instructions");
     await expect(instructions).toContainText("Chief of Staff");
@@ -135,12 +130,14 @@ for (const viewport of [
     );
     await capture(page, `upgrade-picker-${viewport.width}`);
     await page.evaluate(() => {
-      window.location.hash = "/agents";
+      window.location.hash = "/team";
     });
-    await expect(page.getByTestId("agents-page-content")).toBeVisible();
-    for (const name of ["Fizz", "Honey", "Pollen"])
+    await expect(
+      page.getByTestId(`company-team-member-${scout}`),
+    ).toBeVisible();
+    for (const pubkey of legacyKeys)
       await expect(
-        page.getByRole("button", { name: `Open ${name} profile`, exact: true }),
+        page.getByTestId(`company-team-member-${pubkey}`),
       ).toHaveCount(0);
   });
 }

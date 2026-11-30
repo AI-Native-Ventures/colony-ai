@@ -1,12 +1,9 @@
 import { expect, test } from "@playwright/test";
-
-import { colony3TodayMockOptions } from "../helpers/colony3HomeFixture";
 import { r17Runtime } from "../helpers/onboarding";
 import {
   dumpTexts,
   openLerato,
   shot,
-  waitForShell,
   writeCaptures,
 } from "../helpers/colony3Proof";
 
@@ -21,23 +18,6 @@ test.describe.configure({ mode: "serial", timeout: 120_000 });
 
 test.afterAll(() => {
   writeCaptures();
-});
-
-test("Today board", async ({ page }) => {
-  await openLerato(page, {
-    route: "/#/today",
-    mock: colony3TodayMockOptions(),
-  });
-  await waitForShell(page);
-  await expect(page.getByTestId("needs-me-show-more")).toBeVisible({
-    timeout: 20_000,
-  });
-  await dumpTexts(page, "Today", '[data-testid="today-screen"]');
-  await shot(page, {
-    name: "Today",
-    board: "Today",
-    title: "Today: Needs me and Moving forward",
-  });
 });
 
 for (const [section, board, title] of [

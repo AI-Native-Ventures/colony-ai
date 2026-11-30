@@ -17,10 +17,7 @@
 
 import { expect, test } from "@playwright/test";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel } from "../helpers/agentWorkspace";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -43,7 +40,6 @@ async function openEditAgentDialog(
   agentPubkey: string,
 ) {
   await page.goto("/");
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, agentPubkey);
   await page.getByTestId("user-profile-edit-agent").click();
   await expect(page.getByTestId("edit-agent-dialog")).toBeVisible({
@@ -202,7 +198,6 @@ test("goose_per_agent_advanced_max_tokens_shows_inherited_global_placeholder", a
   // agent. We use the app's Back link rather than page.goto("/") to preserve
   // the in-memory mock state (page.goto causes a full reload that resets it).
   await page.getByTestId("settings-back-to-app").click();
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, TEST_IDENTITIES.tyler.pubkey);
   await page.getByTestId("user-profile-edit-agent").click();
   await expect(page.getByTestId("edit-agent-dialog")).toBeVisible({

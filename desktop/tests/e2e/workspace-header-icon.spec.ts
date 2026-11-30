@@ -459,7 +459,7 @@ test("header icon matches the workspace menu and remains in the collapsed sideba
 }) => {
   await seedWorkspace(page, { icon: COMMUNITY_ICON });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openSidebar(page);
 
   const brandMark = page
@@ -490,7 +490,7 @@ test("header keeps the letter tile when the community has no icon", async ({
   page,
 }) => {
   await seedWorkspace(page);
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openSidebar(page);
 
   const brandMark = page
@@ -511,7 +511,7 @@ test("header falls back to the saved business logo when the community icon fails
     route.abort(),
   );
   await seedWorkspace(page, { icon: brokenIcon, logoUrl: BUSINESS_LOGO });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openSidebar(page);
 
   const brandMark = page
@@ -801,7 +801,7 @@ for (const view of captureViews) {
       icon: COMMUNITY_ICON,
       theme: view.theme,
     });
-    await page.goto("/#/today");
+    await page.goto("/#/");
     await openSidebar(page);
 
     await setDesktopSidebarCollapsed(

@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { TodayScreen } from "@/features/home/ui/TodayScreen";
+import { redirectToMapHome } from "@/app/navigation/cutScreenRedirect";
 
 export const Route = createFileRoute("/today")({
-  component: TodayScreen,
+  beforeLoad: redirectToMapHome,
 });

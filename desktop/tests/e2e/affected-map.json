@@ -37,7 +37,6 @@
       "overflow-audit.spec.ts",
       "smoke.spec.ts",
       "navigation.spec.ts",
-      "colony3-today.spec.ts",
       "colony3-home-proof.spec.ts",
       "colony3-team-proof.spec.ts",
       "colony3-hire-proof.spec.ts",
@@ -48,9 +47,6 @@
       "hire-speed.spec.ts",
       "fullmap-slice1.spec.ts",
       "fullmap-slice2.spec.ts",
-      "fullmap-slice3a.spec.ts",
-      "fullmap-slice3b.spec.ts",
-      "fullmap-slice4.spec.ts",
       "map-panzoom.spec.ts",
       "map-home-launch.spec.ts",
       "map-shell.spec.ts",
@@ -67,7 +63,6 @@
       "colony3-lead-reference.spec.ts",
       "colony3-lead-logo-everywhere.spec.ts",
       "colony3-sales-setup.spec.ts",
-      "money.spec.ts",
       "money-rails-pay-ui.spec.ts",
       "cofounder-phase2.spec.ts",
       "cofounder-customer-record.spec.ts",
@@ -133,14 +128,10 @@
       "paths": ["desktop/src/features/cofounder/**"],
       "specs": [
         "cofounder-phase2.spec.ts",
-        "cofounder-playbooks.spec.ts",
         "cofounder-map.spec.ts",
         "hire-speed.spec.ts",
         "fullmap-slice1.spec.ts",
         "fullmap-slice2.spec.ts",
-        "fullmap-slice3a.spec.ts",
-        "fullmap-slice3b.spec.ts",
-        "fullmap-slice4.spec.ts",
         "map-panzoom.spec.ts",
         "workspace-header-icon.spec.ts",
         "cofounder-customer-record.spec.ts",
@@ -150,20 +141,13 @@
       ]
     },
     {
-      "paths": ["desktop/src/features/home/**"],
-      "specs": ["cofounder-playbooks.spec.ts"]
-    },
-    {
       "paths": ["desktop/src/features/map-shell/**"],
       "specs": [
         "map-home-launch.spec.ts",
         "map-shell.spec.ts",
         "map-channels-menu.spec.ts",
         "fullmap-slice1.spec.ts",
-        "fullmap-slice2.spec.ts",
-        "fullmap-slice3a.spec.ts",
-        "fullmap-slice3b.spec.ts",
-        "fullmap-slice4.spec.ts"
+        "fullmap-slice2.spec.ts"
       ]
     },
     {
@@ -294,16 +278,13 @@
         "company-team-design.spec.ts",
         "company-team-scout.spec.ts",
         "colony3-team-proof.spec.ts",
-        "team-mentions.spec.ts"
+        "team-mentions.spec.ts",
+        "w07-agents-smoke.spec.ts"
       ]
     },
     {
       "paths": ["desktop/src/features/credits/**"],
-      "specs": [
-        "stripe-credits.spec.ts",
-        "credits-gateway-option.spec.ts",
-        "start-free-gateway.spec.ts"
-      ]
+      "specs": ["credits-gateway-option.spec.ts", "start-free-gateway.spec.ts"]
     },
     {
       "paths": ["desktop/src/features/custom-emoji/**"],
@@ -343,7 +324,6 @@
       "specs": [
         "colony3-home-proof.spec.ts",
         "colony3-home-proof-activity.spec.ts",
-        "colony3-today.spec.ts",
         "home-collapsed-top-chrome.spec.ts",
         "inbox-edit.spec.ts",
         "inbox-live-update.spec.ts",
@@ -422,7 +402,6 @@
     {
       "paths": ["desktop/src/features/money/**"],
       "specs": [
-        "money.spec.ts",
         "colony3-business-money-proof.spec.ts",
         "colony3-lead-logo-everywhere.spec.ts"
       ]
@@ -451,10 +430,6 @@
     {
       "paths": ["desktop/src/features/pins/**"],
       "specs": ["work-area-pins.spec.ts"]
-    },
-    {
-      "paths": ["desktop/src/features/power/**"],
-      "specs": ["colony3-home-proof-power.spec.ts"]
     },
     {
       "paths": ["desktop/src/features/profile/**"],

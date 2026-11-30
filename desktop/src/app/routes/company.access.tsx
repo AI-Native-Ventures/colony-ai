@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { CofounderAccessRoute } from "@/features/cofounder/ui/CofounderPhase2Routes";
+import { redirectToMapHome } from "@/app/navigation/cutScreenRedirect";
 
 export const Route = createFileRoute("/company/access")({
-  component: CofounderAccessRoute,
+  beforeLoad: redirectToMapHome,
 });

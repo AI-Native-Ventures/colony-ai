@@ -4,7 +4,7 @@ import type {
 } from "@/features/notifications/hooks";
 import type { SoundName, SoundSlot } from "@/features/notifications/lib/sound";
 import { CommunityMembersSettingsCard } from "@/features/community-members/ui/CommunityMembersSettingsCard";
-import { CustomEmojiSettingsCard } from "@/features/custom-emoji/ui/CustomEmojiSettingsCard";
+import { CofounderAccessSettingsPanel } from "@/features/cofounder/ui/CofounderPhase2Routes";
 import { ExperimentalFeaturesCard } from "./ExperimentalFeaturesCard";
 import { KeyboardShortcutsCard } from "./KeyboardShortcutsCard";
 import { MobilePairingCard } from "./MobilePairingCard";
@@ -15,7 +15,6 @@ import { UpdateChecker } from "../UpdateChecker";
 import {
   AccountIcon,
   AppearanceIcon,
-  BlocksIcon,
   DeviceIcon,
   PreferencesIcon,
   SettingsAgentsIcon,
@@ -27,7 +26,6 @@ import { AgentDefaultsSettingsCard } from "./AgentDefaultsSettingsCard";
 import { AccessibilitySettingsPanel } from "./AccessibilitySettingsPanel";
 import { BusinessProfileSettingsPanel } from "./BusinessProfileSettingsPanel";
 import { WhatsAppSettingsPanel } from "@/features/whatsapp-outreach/WhatsAppSettingsPanel";
-import { MoneyRailsSettingsPanel } from "@/features/cofounder/ui/MoneyRailsSettingsPanel";
 import {
   AppPreferencesSettingsPanel,
   FeedbackSettingsPanel,
@@ -46,11 +44,10 @@ export type SettingsSection =
   | "appearance"
   | "accessibility"
   | "business-profile"
-  | "money-calendar"
+  | "access"
   | "people"
   | "shortcuts"
   | "community-members"
-  | "custom-emoji"
   | "whatsapp"
   | "app"
   | "mobile"
@@ -66,7 +63,6 @@ export type SettingsGroupId =
   | "business"
   | "whatsapp-channel"
   | "agents-group"
-  | "blocks-templates"
   | "app-devices";
 
 export type SettingsInnerSection = {
@@ -87,8 +83,9 @@ export type SettingsGroupDescriptor = {
 
 /**
  * The Settings groups, one long page each (`Settings*.dc.html`). Storage,
- * administration (reports) and channel templates are cut from the lean build,
- * so they have no row; their code stays and nothing links to it.
+ * administration (reports), channel templates, custom emoji and the money and
+ * calendar page are cut from the lean build, so they have no row; their code
+ * stays and nothing links to it.
  */
 export const settingsGroups: SettingsGroupDescriptor[] = [
   {
@@ -132,8 +129,8 @@ export const settingsGroups: SettingsGroupDescriptor[] = [
     subtitle: "{business}\u2019s profile, and who can get in.",
     sections: [
       { value: "business-profile", label: "Profile" },
-      { value: "money-calendar", label: "Money and calendar" },
       { value: "people", label: "People & access" },
+      { value: "access", label: "Access" },
     ],
   },
   {
@@ -156,15 +153,6 @@ export const settingsGroups: SettingsGroupDescriptor[] = [
     subtitle:
       "Agents message new leads from your business number. Every reply comes back to #Outreach.",
     sections: [{ value: "whatsapp", label: "WhatsApp" }],
-  },
-  {
-    // "Blocks & templates" without the templates (cut): custom emoji stays.
-    id: "blocks-templates",
-    label: "Custom emoji",
-    icon: BlocksIcon,
-    title: "Custom emoji",
-    subtitle: "Emoji your business adds for everyone to use.",
-    sections: [{ value: "custom-emoji", label: "Custom emoji" }],
   },
   {
     id: "app-devices",
@@ -199,13 +187,8 @@ export function settingsNavCategory(
     {
       label: businessName,
       groups: canManageWhatsApp
-        ? byId(
-            "business",
-            "agents-group",
-            "whatsapp-channel",
-            "blocks-templates",
-          )
-        : byId("business", "agents-group", "blocks-templates"),
+        ? byId("business", "agents-group", "whatsapp-channel")
+        : byId("business", "agents-group"),
     },
     { label: "This device", groups: byId("app-devices") },
   ];
@@ -235,11 +218,10 @@ const SETTINGS_SECTION_VALUES: readonly SettingsSection[] = [
   "appearance",
   "accessibility",
   "business-profile",
-  "money-calendar",
+  "access",
   "people",
   "shortcuts",
   "community-members",
-  "custom-emoji",
   "whatsapp",
   "app",
   "mobile",
@@ -327,8 +309,8 @@ export function renderSettingsSection(
       return <AccessibilitySettingsPanel />;
     case "business-profile":
       return <BusinessProfileSettingsPanel />;
-    case "money-calendar":
-      return <MoneyRailsSettingsPanel />;
+    case "access":
+      return <CofounderAccessSettingsPanel />;
     case "people":
       return (
         <CommunityMembersSettingsCard
@@ -346,8 +328,6 @@ export function renderSettingsSection(
           onBack={() => props.onSectionChange?.("business-profile")}
         />
       );
-    case "custom-emoji":
-      return <CustomEmojiSettingsCard />;
     case "whatsapp":
       return <WhatsAppSettingsPanel />;
     case "app":

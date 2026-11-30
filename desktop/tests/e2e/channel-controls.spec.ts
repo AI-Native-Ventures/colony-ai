@@ -359,7 +359,7 @@ test.describe("channel controls", () => {
     await openManagementSheet(page);
     await openEditDialog(page);
 
-    const permissions = page.getByTestId("channel-management-permissions");
+    const _permissions = page.getByTestId("channel-management-permissions");
     await page
       .getByTestId("channel-management-permissions-option-private")
       .click();

@@ -8,11 +8,11 @@ import { useBestie } from "./useBestie";
 
 export function BestieSidebarEntry() {
   const bestie = useBestie();
-  const { goAgents } = useAppNavigation();
+  const { goTeam } = useAppNavigation();
 
   const handleClick = () => {
     if (!bestie.assignedAgent) {
-      void goAgents();
+      void goTeam();
       return;
     }
     void bestie.openConversation().catch((error) => {

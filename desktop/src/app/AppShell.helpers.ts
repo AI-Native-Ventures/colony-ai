@@ -259,13 +259,6 @@ export function deriveShellRoute(pathname: string): {
     };
   }
 
-  if (pathname === "/agents") {
-    return {
-      selectedChannelId: null,
-      selectedView: "agents",
-    };
-  }
-
   if (pathname === "/power") {
     return {
       selectedChannelId: null,
