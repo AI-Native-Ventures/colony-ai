@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 // =============================================================================
 // Regression — a live broadcast reply must enter the authoritative channel
@@ -111,7 +112,7 @@ test("a live broadcast depth-1 reply enters the authoritative channel window sto
   const now = Math.floor(Date.now() / 1000);
   const root = await emit(page, { content: "timeline root", createdAt: now });
 
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText(CHANNEL);
   await expect(
     page.getByTestId("message-timeline").getByText("timeline root"),

@@ -169,7 +169,7 @@ export function CofounderNeedsYouRoute() {
       await openWhatsAppChat(contactWaId);
       return;
     }
-    if (row.kind === "call_request") {
+    if (row.kind === "call_request" || row.kind === "design_request") {
       await openWhatsAppChat(row.contact.waId);
       return;
     }

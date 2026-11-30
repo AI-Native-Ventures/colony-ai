@@ -28,6 +28,7 @@ import type {
 import type { MockCompanyAccessRecord } from "../../src/testing/mockCompanyAccess";
 import type { MockCustomerRecord } from "../../src/testing/mockCustomerRecords";
 import { MOCK_TENANT_COMMUNITY_ID } from "../../src/testing/e2eTenant";
+import { activeShell, openMapMenu, requestedShell } from "./shell";
 import {
   FEATURE_OVERRIDES_STORAGE_KEY,
   PREVIEW_FEATURE_DEFAULT_OFF_IDS,
@@ -1074,6 +1075,38 @@ async function seedDefaultCommunity(
   );
 }
 
+/**
+ * COLONY_E2E_SHELL=map (see helpers/shell.ts): the map shell shows when
+ * `map_home` is on AND the co-founder setting is on. The setting normally
+ * comes from signed relay records that a generic mock does not carry, so this
+ * seeds the launch gate's remembered "enabled" flag for the active community,
+ * the same flag a real second launch reads. A spec whose mock publishes
+ * co-founder settings still decides for itself (published settings win over
+ * the remembered flag). Runs after the community seed, so it reads the
+ * community that seed stored.
+ */
+async function seedMapShellRemembered(page: Page) {
+  await page.addInitScript(() => {
+    try {
+      const raw = window.localStorage.getItem("buzz-communities");
+      const activeId = window.localStorage.getItem("buzz-active-community-id");
+      if (!raw || !activeId) return;
+      const communities = JSON.parse(raw) as Array<{
+        id: string;
+        relayUrl: string;
+      }>;
+      const active = communities.find((community) => community.id === activeId);
+      if (!active) return;
+      window.localStorage.setItem(
+        `buzz-map-shell-cofounder-enabled.v1:${encodeURIComponent(active.id)}:${encodeURIComponent(active.relayUrl)}`,
+        "true",
+      );
+    } catch {
+      // Storage unavailable: the spec runs in whichever shell it gets.
+    }
+  });
+}
+
 async function seedPreviewFeaturesEnabled(
   page: Page,
   featureOverrides: Record<string, boolean> = {},
@@ -1156,6 +1189,7 @@ export async function installBridge(page: Page, options: BridgeOptions) {
     options,
     identity?.pubkey ?? DEFAULT_MOCK_PUBKEY,
   );
+  if (requestedShell() === "map") await seedMapShellRemembered(page);
   if (!options.skipOnboardingSeed) {
     await seedOnboardingCompletionForKnownIdentities(
       page,
@@ -1168,7 +1202,7 @@ export async function installBridge(page: Page, options: BridgeOptions) {
   // that exercise manifest defaults pass `seedPreviewFeatures: false`.
   if (options.seedPreviewFeatures !== false) {
     await seedPreviewFeaturesEnabled(page, {
-      map_home: false,
+      map_home: requestedShell() === "map",
       ...options.previewFeatureOverrides,
     });
   }
@@ -1439,8 +1473,14 @@ export async function installRelayBridge(
 
 // The sidebar no longer renders a "browse channels" icon button; the channel
 // browser is opened via the primary-modifier + Shift + O keyboard shortcut.
+// In the map shell it is the "+" on the Channels menu heading.
 export async function openChannelBrowser(page: Page) {
-  await page.getByTestId("app-sidebar").waitFor({ state: "visible" });
+  if ((await activeShell(page)) === "map") {
+    const channels = await openMapMenu(page, "channels");
+    await channels.getByTestId("map-shell-channels-plus").click();
+    await page.getByTestId("channel-browser-dialog").waitFor();
+    return;
+  }
   const isMacBrowser = await page.evaluate(() =>
     /mac|iphone|ipad|ipod/i.test(navigator.platform),
   );
@@ -1471,7 +1511,8 @@ async function openSectionMenu(page: Page, actionsTestId: string) {
 // standalone create dialog is reached via the primary-modifier + Shift + N
 // keyboard shortcut (the "New channel" menu item was removed as redundant).
 export async function openCreateChannelDialog(page: Page) {
-  await page.getByTestId("app-sidebar").waitFor({ state: "visible" });
+  // The shortcut is the same in both shells; this waits for whichever is up.
+  await activeShell(page);
   const isMacBrowser = await page.evaluate(() =>
     /mac|iphone|ipad|ipod/i.test(navigator.platform),
   );
@@ -1491,6 +1532,12 @@ export async function openCreateChannelDialog(page: Page) {
 }
 
 export async function openNewMessagePage(page: Page) {
+  if ((await activeShell(page)) === "map") {
+    const chats = await openMapMenu(page, "chats");
+    await chats.getByTestId("map-shell-chats-plus").click();
+    await page.getByTestId("new-message-page").waitFor({ state: "visible" });
+    return;
+  }
   await openSectionMenu(page, "section-actions-dms");
   await page.getByRole("menuitem", { name: "New message" }).click();
   await page.getByTestId("new-message-page").waitFor({ state: "visible" });

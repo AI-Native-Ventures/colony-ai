@@ -11,6 +11,7 @@ import type { FunctionId } from "./cofounderRecords";
 import type { NeedsYouItem, NeedsYouModel } from "./needsYou";
 import { useNeedsYouQuery } from "./needsYouHooks";
 import { contactAwaitsCallFrom } from "@/features/whatsapp-outreach/whatsappCallBrief";
+import { designNeed } from "@/features/whatsapp-outreach/whatsappDesignBrief";
 import type { WhatsAppContact } from "@/features/whatsapp-outreach/whatsappOutreachModels";
 
 export type NeedsYouSummary = {
@@ -173,6 +174,11 @@ export function buildNeedsYouSummary(
       functionId: capabilityGapFunctionId(gap),
       jobName: null,
     });
+  }
+
+  for (const contact of sources.whatsappContacts ?? []) {
+    if (designNeed(contact))
+      addItem(summary, { functionId: "sales", jobName: null });
   }
 
   const callIds = new Set<string>();

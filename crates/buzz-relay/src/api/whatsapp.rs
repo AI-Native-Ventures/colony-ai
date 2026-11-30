@@ -26,6 +26,7 @@ use buzz_db::whatsapp::{
 use super::{api_error, api_error_with_code, gifs, internal_error};
 use crate::state::AppState;
 use crate::whatsapp::connect::{self, ConnectError};
+use crate::whatsapp::design;
 use crate::whatsapp::desk;
 use crate::whatsapp::inbound::process_payload;
 use crate::whatsapp::numbers;
@@ -62,6 +63,9 @@ pub(crate) const QUEUED_STAGE_CAPABILITY: &str = "whatsapp-outreach-stage-queued
 /// A client that knows the `ready_to_call` stage sends this marker. Without it the relay
 /// answers `wants_call` for such a contact, which every installed desktop can show.
 pub(crate) const READY_TO_CALL_STAGE_CAPABILITY: &str = "whatsapp-outreach-stage-ready-to-call";
+/// A client that knows the four design stages (`approved_for_design`, `design_ready`,
+/// `ready_to_show`, `shown`) sends this marker. Without it the relay answers `wants_call`.
+pub(crate) const DESIGN_STAGE_CAPABILITY: &str = "whatsapp-outreach-stage-design";
 /// Most people one `call_closers` answer lists.
 const MAX_CALL_CLOSERS: i64 = 200;
 
@@ -320,6 +324,7 @@ fn stage_support(request: &QueryRequest) -> desk::StageSupport {
     desk::StageSupport {
         queued: advertised(QUEUED_STAGE_CAPABILITY),
         ready_to_call: advertised(READY_TO_CALL_STAGE_CAPABILITY),
+        design: advertised(DESIGN_STAGE_CAPABILITY),
     }
 }
 
@@ -1127,6 +1132,47 @@ pub async fn query(
                 .map_err(db_error)?;
             Ok(Json(call_closers_view(&closers)))
         }
+        "designers" => {
+            private(access)?;
+            let settings = state
+                .db
+                .whatsapp_ensure_settings(community)
+                .await
+                .map_err(db_error)?;
+            let designers = state
+                .db
+                .whatsapp_list_designers(
+                    community,
+                    settings.outreach_channel_id,
+                    design::MAX_DESIGNERS,
+                )
+                .await
+                .map_err(db_error)?;
+            Ok(Json(design::designers_view(&designers)))
+        }
+        // `design next` and `design host-next` claim the oldest waiting contact of the caller
+        // and return it in the same step, so the claim and the answer cannot come apart. Only
+        // the designer a contact was given to ever gets it.
+        "design_next" | "design_host_next" => {
+            private(access)?;
+            let kind = if request.what == "design_next" {
+                design::ClaimKind::Design
+            } else {
+                design::ClaimKind::Host
+            };
+            design::claim_next(&state, &tenant, &pubkey, kind, now)
+                .await
+                .map(Json)
+                .map_err(|error| match error {
+                    design::DesignError::Invalid(reason) => {
+                        api_error(StatusCode::BAD_REQUEST, &reason)
+                    }
+                    design::DesignError::Restricted(reason) => {
+                        api_error(StatusCode::FORBIDDEN, &reason)
+                    }
+                    design::DesignError::Internal(reason) => internal_error(&reason),
+                })
+        }
         "queue" => {
             private(access)?;
             let batch_id = match request.batch_id.as_deref() {
@@ -1451,12 +1497,17 @@ mod tests {
             desk::StageSupport {
                 queued: true,
                 ready_to_call: false,
+                design: false,
             }
         );
 
         let current: QueryRequest = serde_json::from_value(serde_json::json!({
             "what": "contacts",
-            "capabilities": [QUEUED_STAGE_CAPABILITY, READY_TO_CALL_STAGE_CAPABILITY]
+            "capabilities": [
+                QUEUED_STAGE_CAPABILITY,
+                READY_TO_CALL_STAGE_CAPABILITY,
+                DESIGN_STAGE_CAPABILITY
+            ]
         }))
         .expect("query parses");
         assert_eq!(stage_support(&current), desk::StageSupport::CURRENT);
@@ -1472,6 +1523,34 @@ mod tests {
             desk::StageSupport {
                 queued: false,
                 ready_to_call: true,
+                design: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_design_stages_are_only_named_to_a_caller_that_asked_for_them() {
+        // GUARD (R11): knowing `queued` and `ready_to_call` must not imply knowing the design
+        // stages. The marker is the request seam that feeds the contact, inbox, thread and
+        // count projections.
+        assert_eq!(DESIGN_STAGE_CAPABILITY, "whatsapp-outreach-stage-design");
+        let earlier: QueryRequest = serde_json::from_value(serde_json::json!({
+            "what": "contacts",
+            "capabilities": [QUEUED_STAGE_CAPABILITY, READY_TO_CALL_STAGE_CAPABILITY]
+        }))
+        .expect("query parses");
+        assert!(!stage_support(&earlier).design);
+        let design_only: QueryRequest = serde_json::from_value(serde_json::json!({
+            "what": "contacts",
+            "capabilities": [DESIGN_STAGE_CAPABILITY]
+        }))
+        .expect("query parses");
+        assert_eq!(
+            stage_support(&design_only),
+            desk::StageSupport {
+                queued: false,
+                ready_to_call: false,
+                design: true,
             }
         );
     }

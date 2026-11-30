@@ -21,6 +21,10 @@ import {
   type WhatsAppCallCloser,
 } from "./whatsappCallBrief";
 import {
+  parseWhatsAppDesigners,
+  type WhatsAppDesigner,
+} from "./whatsappDesignBrief";
+import {
   parseWhatsAppBatchDetail,
   parseWhatsAppBatchSummary,
   parseWhatsAppContact,
@@ -52,13 +56,15 @@ const QUERY_PATH = "/api/whatsapp/query";
 const CONNECT_PATH = "/api/whatsapp/connect";
 const DISCONNECT_PATH = "/api/whatsapp/disconnect";
 /**
- * Opt in to the stage names introduced after desktop-v3.0.37 (`queued`) and after
- * desktop-v3.0.78 (`ready_to_call`). Older apps omit a marker and are answered with a stage
- * they can show.
+ * Opt in to the stage names introduced after desktop-v3.0.37 (`queued`), after desktop-v3.0.78
+ * (`ready_to_call`) and with the design pipeline (`approved_for_design`, `design_ready`,
+ * `ready_to_show`, `shown`). Older apps omit a marker and are answered with a stage they can
+ * show.
  */
 const RELAY_CAPABILITIES = [
   "whatsapp-outreach-stage-queued",
   "whatsapp-outreach-stage-ready-to-call",
+  "whatsapp-outreach-stage-design",
 ] as const;
 /** Current relay query cap. The drafting runtime has its own, separate context boundary. */
 export const WHATSAPP_THREAD_VISIBLE_LIMIT = 200;
@@ -95,6 +101,7 @@ type WhatsAppQuery =
   | { what: "contacts"; limit?: number; before?: string; counts?: boolean }
   | { what: "inbox"; limit?: number }
   | { what: "call_closers" }
+  | { what: "designers" }
   | { what: "suppressions"; limit?: number }
   | { what: "unknown_sends"; limit?: number }
   | { what: "thread"; waId: string; limit?: number };
@@ -467,6 +474,16 @@ export async function loadWhatsAppCallClosers(
 ): Promise<WhatsAppCallCloser[]> {
   return parseWhatsAppCallClosers(
     await queryWhatsApp(relayUrl, { what: "call_closers" }, dependencies),
+  );
+}
+
+/** The agents a lead can be given to for its design. Never a person. */
+export async function loadWhatsAppDesigners(
+  relayUrl: string,
+  dependencies?: ApiDependencies,
+): Promise<WhatsAppDesigner[]> {
+  return parseWhatsAppDesigners(
+    await queryWhatsApp(relayUrl, { what: "designers" }, dependencies),
   );
 }
 

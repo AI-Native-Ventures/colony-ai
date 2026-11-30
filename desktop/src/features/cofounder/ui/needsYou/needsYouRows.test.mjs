@@ -6,6 +6,7 @@ import {
   describeNeedsYouAction,
   groupNeedsYouRows,
   needsYouRowCopy,
+  needsYouRowFunctionId,
   needsYouRowHasDetail,
 } from "./needsYouRows.ts";
 
@@ -132,6 +133,79 @@ test("a lead that is ready to call is a row for the person it was given to", () 
   assert.equal(copy.noLabel, null);
   // Given to someone else: not a row for this person.
   assert.deepEqual(rowsFor(basheer), []);
+});
+
+test("a design to approve and a failed design are rows, approvals first", () => {
+  // GUARD: `designNeed` in `buildNeedsYouRows`. Without it a finished design waits unseen on
+  // Home and a failed one is never noticed.
+  const designer = "ab".repeat(32);
+  const base = {
+    e164: "+27821230001",
+    displayName: "Thandeka",
+    profileName: null,
+    businessName: "Plane Tree Guesthouse",
+    ownerPubkey: null,
+  };
+  const failed = {
+    ...base,
+    waId: "wa-failed",
+    stage: "approved_for_design",
+    designBrief: { designer, failedReason: "Design was not available" },
+  };
+  const ready = {
+    ...base,
+    waId: "wa-ready",
+    stage: "design_ready",
+    designBrief: { designer, canvasUrl: "https://claude.ai/artifact/abc" },
+  };
+  const hostFailed = {
+    ...base,
+    waId: "wa-host",
+    stage: "design_ready",
+    designBrief: {
+      designer,
+      canvasUrl: "https://claude.ai/artifact/abc",
+      approvedAt: 1_700_000_300,
+      hostFailedReason: "Site name is taken",
+    },
+  };
+  const hosting = {
+    ...base,
+    waId: "wa-hosting",
+    stage: "design_ready",
+    designBrief: { designer, approvedAt: 1_700_000_300 },
+  };
+  const rows = buildNeedsYouRows({
+    model: { approve: [], do: [], decide: [], total: 0 },
+    paymentLinks: [],
+    capabilityGaps: [],
+    capabilityGapHeads: [],
+    whatsappContacts: [failed, hosting, hostFailed, ready],
+    whatsappDrafts: [],
+  });
+  assert.deepEqual(
+    rows.map((row) => [row.kind, row.contact.waId, row.need]),
+    [
+      ["design_request", "wa-ready", "approve"],
+      ["design_request", "wa-failed", "design_failed"],
+      ["design_request", "wa-host", "host_failed"],
+    ],
+  );
+  const copy = rows.map((row) => needsYouRowCopy(row));
+  assert.equal(
+    copy[0].title,
+    "Approve the design for Thandeka at Plane Tree Guesthouse",
+  );
+  assert.equal(copy[0].yesLabel, "Open chat");
+  assert.equal(copy[0].noLabel, null);
+  assert.equal(copy[1].subtitle, "Failed: Design was not available");
+  assert.equal(copy[2].subtitle, "Failed: Site name is taken");
+  assert.deepEqual(describeNeedsYouAction(rows[0], "yes"), {
+    kind: "open",
+    row: rows[0],
+  });
+  assert.equal(describeNeedsYouAction(rows[0], "no"), null);
+  assert.equal(needsYouRowFunctionId(rows[0]), "sales");
 });
 
 test("copy names each board action and preserves plain source details", () => {

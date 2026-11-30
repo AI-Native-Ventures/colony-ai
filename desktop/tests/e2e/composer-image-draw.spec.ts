@@ -2,6 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const ORIGINAL_SHA = "a".repeat(64);
 const EDITED_SHA = "b".repeat(64);
@@ -71,7 +72,7 @@ test.beforeEach(async ({ page }) => {
 
 test("image annotation overlay and editor controls", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await page.getByRole("button", { name: "Attach file" }).click();
 
   const composer = page.getByTestId("message-composer");
@@ -100,7 +101,7 @@ test("draw on an uploaded image, save replaces it, revert restores in place", as
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   // Attach the original image via the mocked paperclip flow.
@@ -187,7 +188,7 @@ test("draw on an uploaded image, save replaces it, revert restores in place", as
 
 test("spoiler marking survives drawing on the attachment", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   await page.getByRole("button", { name: "Attach file" }).click();

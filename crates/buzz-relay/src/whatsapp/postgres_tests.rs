@@ -8725,3 +8725,1313 @@ async fn templates_can_be_read_per_number_and_the_merged_list_says_which_numbers
     .expect_err("unknown number");
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+// ── Design pipeline ────────────────────────────────────────────────────────────────────────
+//
+// A lead is approved for a website design, an agent (the designer) claims it and reports the
+// canvas, an owner approves it, the designer claims the hosting and reports the site. Every
+// test below fails when the rule it names is removed.
+
+/// A company with an owner, an admin, a plain Outreach member and two agents of the owner that
+/// sit in the Outreach channel: `designer` (Dana) and `other_agent` (Rex).
+struct DesignWorld {
+    fx: Fixture,
+    admin: Keys,
+    member: Keys,
+    designer: Keys,
+    other_agent: Keys,
+}
+
+impl DesignWorld {
+    fn designer_hex(&self) -> String {
+        self.designer.public_key().to_hex()
+    }
+
+    fn owner_hex(&self) -> String {
+        self.fx.owner.public_key().to_hex()
+    }
+
+    fn admin_hex(&self) -> String {
+        self.admin.public_key().to_hex()
+    }
+}
+
+/// An agent of the owner that is a member of the Outreach channel, with a profile name.
+async fn agent_in_outreach(fx: &Fixture, name: &str) -> Keys {
+    let agent = Keys::generate();
+    own_agent(fx, &agent, &fx.owner).await;
+    name_user(fx, &agent, name).await;
+    let channel = fx.outreach_channel().await;
+    fx.state
+        .db
+        .add_member(
+            fx.community(),
+            channel,
+            &agent.public_key().to_bytes(),
+            MemberRole::Member,
+            Some(&fx.owner.public_key().to_bytes()),
+        )
+        .await
+        .expect("agent in the Outreach channel");
+    agent
+}
+
+async fn design_world() -> DesignWorld {
+    let fx = fixture().await;
+    let channel = fx.outreach_channel().await;
+    let owner_hex = fx.owner.public_key().to_hex();
+    let owner_bytes = fx.owner.public_key().to_bytes();
+    name_user(&fx, &fx.owner, "Basheer").await;
+    let admin = Keys::generate();
+    fx.state
+        .db
+        .add_relay_member(
+            fx.community(),
+            &admin.public_key().to_hex(),
+            "admin",
+            Some(&owner_hex),
+        )
+        .await
+        .expect("admin");
+    name_user(&fx, &admin, "Zaina").await;
+    let member = Keys::generate();
+    fx.state
+        .db
+        .add_member(
+            fx.community(),
+            channel,
+            &member.public_key().to_bytes(),
+            MemberRole::Member,
+            Some(&owner_bytes),
+        )
+        .await
+        .expect("plain Outreach member");
+    name_user(&fx, &member, "Lebo").await;
+    let designer = agent_in_outreach(&fx, "Dana").await;
+    let other_agent = agent_in_outreach(&fx, "Rex").await;
+    DesignWorld {
+        fx,
+        admin,
+        member,
+        designer,
+        other_agent,
+    }
+}
+
+/// A delivered opener and a linked lead, so the business has a name and a website.
+async fn design_lead(w: &DesignWorld, wa: &str, business: &str) {
+    seed_opener(&w.fx, wa, &format!("wamid.OUT-{wa}"), "delivered", None).await;
+    let lead = seed_prospect_head(&w.fx, wa, business, "active").await;
+    w.fx.state
+        .db
+        .whatsapp_set_lead(w.fx.community(), wa, &lead)
+        .await
+        .expect("link the lead");
+}
+
+/// The owner moves `wa` to `approved_for_design` for `designer`.
+async fn request_design(
+    w: &DesignWorld,
+    wa: &str,
+    designer: &Keys,
+    note: &str,
+) -> Result<IngestResult, IngestError> {
+    w.fx.command(
+        &w.fx.owner,
+        KIND_WHATSAPP_CONTACT_UPDATE,
+        update(
+            wa,
+            json!({
+                "stage": "approved_for_design",
+                "designBrief": {
+                    "note": note,
+                    "links": ["https://facebook.com/acme"],
+                    "designer": designer.public_key().to_hex(),
+                },
+            }),
+        ),
+    )
+    .await
+}
+
+/// One design step sent by `keys` (designReady, designFailed, designApprove ...).
+async fn design_step(
+    w: &DesignWorld,
+    keys: &Keys,
+    wa: &str,
+    body: Value,
+) -> Result<IngestResult, IngestError> {
+    w.fx.command(keys, KIND_WHATSAPP_CONTACT_UPDATE, update(wa, body))
+        .await
+}
+
+/// `design next` (or `design host-next`) as `keys` at `now`.
+async fn claim(
+    w: &DesignWorld,
+    keys: &Keys,
+    kind: super::design::ClaimKind,
+    now: DateTime<Utc>,
+) -> Value {
+    super::design::claim_next(&w.fx.state, &w.fx.tenant, &keys.public_key(), kind, now)
+        .await
+        .expect("claim")
+}
+
+/// The design notices of one name in the Outreach channel, oldest first. Notices posted within
+/// one second have no order among themselves, so a test never asserts on an index.
+async fn design_notices(fx: &Fixture, name: &str) -> Vec<(String, Value)> {
+    let channel = fx.outreach_channel().await;
+    sqlx::query_as::<_, (String, Value)>(
+        "SELECT content, tags FROM events \
+         WHERE community_id = $1 AND channel_id = $2 AND kind = 9 \
+           AND tags @> jsonb_build_array(jsonb_build_array('wa-notice', $3::text)) \
+         ORDER BY created_at, id",
+    )
+    .bind(fx.community().as_uuid())
+    .bind(channel)
+    .bind(name)
+    .fetch_all(&fx.pool)
+    .await
+    .expect("design notices")
+}
+
+/// The notice mentions `pubkey` (a `p` tag).
+fn mentions(tags: &Value, pubkey: &str) -> bool {
+    tags.as_array()
+        .expect("tags")
+        .iter()
+        .any(|tag| tag == &json!(["p", pubkey]))
+}
+
+/// The notice names the contact (`wa-design` tag).
+fn names_contact(tags: &Value, wa: &str) -> bool {
+    tags.as_array()
+        .expect("tags")
+        .iter()
+        .any(|tag| tag == &json!(["wa-design", wa]))
+}
+
+/// The design brief of `wa` as the current desktop reads it.
+async fn design_brief(fx: &Fixture, wa: &str) -> Value {
+    contact_json_current_desktop(fx, wa).await["designBrief"].clone()
+}
+
+async fn stage_of(fx: &Fixture, wa: &str) -> String {
+    contact_json_current_desktop(fx, wa).await["stage"]
+        .as_str()
+        .expect("stage")
+        .to_owned()
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_lead_moves_to_approved_for_design_with_its_brief_and_the_designer_is_told() {
+    // GUARD: R2 and R3 and R11.
+    // 1. `require_designer` in `handle_contact_update`: the designer is an agent that sits in
+    //    the Outreach channel. Without it the person, the outside agent and the stranger below
+    //    are accepted.
+    // 2. The single `whatsapp_set_contact_desk` write: a refused brief moves no stage.
+    // 3. `announce` after the write: one `design_requested` notice that mentions the designer.
+    // 4. `StageSupport.design`: an app without the marker reads `wants_call`.
+    let w = design_world().await;
+    let fx = &w.fx;
+    let wa = "27821230501";
+    design_lead(&w, wa, "Acme Furniture").await;
+    let designer_hex = w.designer_hex();
+    assert_eq!(stage_of(fx, wa).await, "contacted");
+
+    // The designers are the agents of the Outreach channel: not the owner, the admin or the
+    // plain member (people), and not an agent outside the channel.
+    let outsider = Keys::generate();
+    own_agent(fx, &outsider, &fx.owner).await;
+    let channel = fx.outreach_channel().await;
+    let designers = fx
+        .state
+        .db
+        .whatsapp_list_designers(fx.community(), Some(channel), 200)
+        .await
+        .expect("designers");
+    let listed: Vec<(&str, Option<&str>)> = designers
+        .iter()
+        .map(|designer| (designer.pubkey.as_str(), designer.display_name.as_deref()))
+        .collect();
+    let rex_hex = w.other_agent.public_key().to_hex();
+    assert_eq!(
+        listed.len(),
+        2,
+        "only the two agents in the channel: {listed:?}"
+    );
+    assert!(listed.contains(&(designer_hex.as_str(), Some("Dana"))));
+    assert!(listed.contains(&(rex_hex.as_str(), Some("Rex"))));
+
+    // Refusals store nothing: not a person, not an agent outside the channel, not a stranger.
+    for (who, key) in [
+        ("the owner", w.owner_hex()),
+        ("an admin", w.admin_hex()),
+        ("a plain member", w.member.public_key().to_hex()),
+        (
+            "an agent outside the channel",
+            outsider.public_key().to_hex(),
+        ),
+        ("a stranger", Keys::generate().public_key().to_hex()),
+    ] {
+        let refusal = rejection(
+            fx.command(
+                &fx.owner,
+                KIND_WHATSAPP_CONTACT_UPDATE,
+                update(
+                    wa,
+                    json!({"stage": "approved_for_design", "designBrief": {"designer": key}}),
+                ),
+            )
+            .await,
+        );
+        assert!(
+            refusal.contains("member of the Outreach channel"),
+            "{who}: {refusal}"
+        );
+    }
+    let nine: Vec<String> = (0..9).map(|n| format!("https://example.com/{n}")).collect();
+    for (bad, want) in [
+        (
+            json!({"stage": "approved_for_design"}),
+            "designBrief is required",
+        ),
+        (
+            json!({"stage": "client", "designBrief": {"designer": designer_hex}}),
+            "goes with stage approved_for_design",
+        ),
+        (
+            json!({"designBrief": {"designer": designer_hex}, "label": "Acme"}),
+            "goes with stage approved_for_design",
+        ),
+        (
+            json!({"stage": "approved_for_design", "designBrief": {"note": "x"}}),
+            "designer is required",
+        ),
+        (
+            json!({"stage": "approved_for_design", "designBrief": {"designer": "abc"}}),
+            "64 character hex",
+        ),
+        (
+            json!({"stage": "approved_for_design", "designBrief": {"designer": designer_hex, "note": "x".repeat(4001)}}),
+            "longer than 4000",
+        ),
+        (
+            json!({"stage": "approved_for_design", "designBrief": {"designer": designer_hex, "links": nine}}),
+            "more than 8",
+        ),
+        (
+            json!({"stage": "approved_for_design", "designBrief": {"designer": designer_hex, "links": ["javascript:alert(1)"]}}),
+            "full web addresses",
+        ),
+    ] {
+        let refusal = rejection(
+            fx.command(
+                &fx.owner,
+                KIND_WHATSAPP_CONTACT_UPDATE,
+                update(wa, bad.clone()),
+            )
+            .await,
+        );
+        assert!(refusal.contains(want), "{bad}: {refusal}");
+    }
+    assert_eq!(
+        stage_of(fx, wa).await,
+        "contacted",
+        "a refused brief moves no stage"
+    );
+    assert_eq!(design_brief(fx, wa).await, Value::Null);
+    assert!(design_notices(fx, "design_requested").await.is_empty());
+
+    // The owner asks for a design: stage and brief land together.
+    let done = fx
+        .command(
+            &fx.owner,
+            KIND_WHATSAPP_CONTACT_UPDATE,
+            update(
+                wa,
+                json!({
+                    "stage": "approved_for_design",
+                    "designBrief": {
+                        "note": "  Open since 1998.\r\nHas a Facebook page.  ",
+                        "links": [" https://facebook.com/acme ", "https://instagram.com/acme"],
+                        "designer": designer_hex,
+                    },
+                }),
+            ),
+        )
+        .await
+        .expect("design requested");
+    for part in [
+        "stage approved_for_design",
+        "design given to Dana",
+        "the designer told in Outreach",
+    ] {
+        assert!(done.message.contains(part), "{part}: {}", done.message);
+    }
+    let view = contact_json_current_desktop(fx, wa).await;
+    assert_eq!(view["stage"], "approved_for_design");
+    assert_eq!(view["stageSetBy"], w.owner_hex());
+    let brief = &view["designBrief"];
+    assert_eq!(brief["note"], "Open since 1998.\nHas a Facebook page.");
+    assert_eq!(
+        brief["links"],
+        json!(["https://facebook.com/acme", "https://instagram.com/acme"])
+    );
+    assert_eq!(brief["designer"], designer_hex);
+    assert!(brief["requestedAt"].as_i64().expect("requestedAt") > 0);
+    assert_eq!(brief["attempts"], 0);
+    for empty in [
+        "startedAt",
+        "failedReason",
+        "canvasUrl",
+        "readyAt",
+        "approvedAt",
+        "approvedBy",
+        "hostStartedAt",
+        "hostFailedReason",
+        "siteUrl",
+        "hostedAt",
+    ] {
+        assert_eq!(brief[empty], Value::Null, "{empty}");
+    }
+    assert_eq!(brief["hostAttempts"], 0);
+
+    // An app that did not ask for the design stages still shows the lead, as "Wants a call".
+    let older = contact_json(fx, wa).await;
+    assert_eq!(older["stage"], "wants_call");
+    assert_eq!(older["designBrief"]["designer"], designer_hex);
+    let current_counts = crate::api::whatsapp::contacts_page_view(
+        &fx.state,
+        fx.community(),
+        50,
+        None,
+        true,
+        Utc::now(),
+        super::desk::StageSupport::CURRENT,
+    )
+    .await
+    .expect("current counts");
+    assert_eq!(current_counts["stageCounts"]["approved_for_design"], 1);
+    assert!(current_counts["stageCounts"].get("wants_call").is_none());
+    let older_counts = crate::api::whatsapp::contacts_page_view(
+        &fx.state,
+        fx.community(),
+        50,
+        None,
+        true,
+        Utc::now(),
+        super::desk::StageSupport::LEGACY,
+    )
+    .await
+    .expect("older counts");
+    assert_eq!(older_counts["stageCounts"]["wants_call"], 1);
+    assert!(older_counts["stageCounts"]
+        .get("approved_for_design")
+        .is_none());
+
+    // One notice, to the designer and nobody else, that names the business and the command.
+    let notices = design_notices(fx, "design_requested").await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let (text, tags) = &notices[0];
+    assert!(text.contains("Acme Furniture"), "{text}");
+    assert!(text.contains("colony whatsapp design next"), "{text}");
+    assert!(mentions(tags, &designer_hex), "{tags}");
+    assert!(!mentions(tags, &w.owner_hex()), "{tags}");
+    assert!(names_contact(tags, wa), "{tags}");
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log \
+         WHERE community_id = $1 AND action = 'whatsapp_contact_updated' \
+           AND detail->'design_request'->>'designer' = $2",
+    )
+    .bind(fx.community().as_uuid())
+    .bind(&designer_hex)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("audit rows");
+    assert_eq!(audited, 1, "the request is audited with who got the design");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn design_next_gives_each_waiting_lead_to_exactly_one_caller_oldest_first() {
+    // GUARD: R4. `whatsapp_design_claim_next` is one statement with `FOR UPDATE SKIP LOCKED`:
+    // without the lock the concurrent callers below receive the same contact twice.
+    use super::design::ClaimKind::Design;
+    let w = design_world().await;
+    let fx = &w.fx;
+    let first = "27821230511";
+    let second = "27821230512";
+    design_lead(&w, first, "Acme Furniture").await;
+    design_lead(&w, second, "Bolt Plumbing").await;
+
+    // Nothing waits, and nothing waits for an agent that was not given a lead.
+    assert_eq!(
+        claim(&w, &w.designer, Design, Utc::now()).await,
+        json!({"contact": null})
+    );
+    request_design(&w, first, &w.designer, "First note")
+        .await
+        .expect("first");
+    request_design(&w, second, &w.designer, "Second note")
+        .await
+        .expect("second");
+    assert_eq!(
+        claim(&w, &w.other_agent, Design, Utc::now()).await["contact"],
+        Value::Null,
+        "only the designer a lead was given to can take it"
+    );
+    assert_eq!(
+        claim(&w, &w.member, Design, Utc::now()).await["contact"],
+        Value::Null
+    );
+    assert_eq!(
+        claim(&w, &w.fx.owner, Design, Utc::now()).await["contact"],
+        Value::Null
+    );
+
+    // Oldest first, with the whole brief.
+    let taken = claim(&w, &w.designer, Design, Utc::now()).await;
+    let contact = &taken["contact"];
+    assert_eq!(contact["id"], first);
+    assert_eq!(contact["phone"], "+27821230511");
+    assert_eq!(contact["businessName"], "Acme Furniture");
+    assert_eq!(contact["website"], "https://example.test");
+    assert_eq!(contact["address"], "Sandton");
+    assert_eq!(contact["category"], "Hospitality");
+    assert_eq!(contact["city"], Value::Null);
+    assert_eq!(contact["googleMapsUrl"], Value::Null);
+    let brief = &contact["designBrief"];
+    assert_eq!(brief["note"], "First note");
+    assert_eq!(brief["links"], json!(["https://facebook.com/acme"]));
+    assert_eq!(brief["designer"], w.designer_hex());
+    assert_eq!(brief["attempts"], 1);
+    assert!(brief["startedAt"].as_i64().is_some(), "{brief}");
+    let next = claim(&w, &w.designer, Design, Utc::now()).await;
+    assert_eq!(next["contact"]["id"], second);
+    assert_eq!(
+        claim(&w, &w.designer, Design, Utc::now()).await["contact"],
+        Value::Null,
+        "both are claimed now"
+    );
+    assert_eq!(design_brief(fx, first).await["attempts"], 1);
+
+    // Concurrent callers never get the same contact. Five rounds of four callers for one
+    // waiting lead each: exactly one wins every round.
+    for round in 0..5 {
+        let wa = format!("2782123052{round}");
+        design_lead(&w, &wa, "Race Hardware").await;
+        request_design(&w, &wa, &w.designer, "Race")
+            .await
+            .expect("race request");
+        let (a, b, c, d) = tokio::join!(
+            claim(&w, &w.designer, Design, Utc::now()),
+            claim(&w, &w.designer, Design, Utc::now()),
+            claim(&w, &w.designer, Design, Utc::now()),
+            claim(&w, &w.designer, Design, Utc::now()),
+        );
+        let winners: Vec<&Value> = [&a, &b, &c, &d]
+            .into_iter()
+            .map(|answer| &answer["contact"])
+            .filter(|contact| !contact.is_null())
+            .collect();
+        assert_eq!(winners.len(), 1, "round {round}: {a} {b} {c} {d}");
+        assert_eq!(winners[0]["id"], wa);
+        assert_eq!(design_brief(fx, &wa).await["attempts"], 1, "claimed once");
+    }
+
+    // Two waiting leads and three callers: two different winners, one empty answer.
+    let one = "27821230531";
+    let two = "27821230532";
+    for wa in [one, two] {
+        design_lead(&w, wa, "Pair Traders").await;
+        request_design(&w, wa, &w.designer, "Pair")
+            .await
+            .expect("pair request");
+    }
+    let (a, b, c) = tokio::join!(
+        claim(&w, &w.designer, Design, Utc::now()),
+        claim(&w, &w.designer, Design, Utc::now()),
+        claim(&w, &w.designer, Design, Utc::now()),
+    );
+    let mut ids: Vec<String> = [&a, &b, &c]
+        .into_iter()
+        .filter_map(|answer| answer["contact"]["id"].as_str().map(str::to_owned))
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec![one.to_owned(), two.to_owned()], "{a} {b} {c}");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn only_the_assigned_designer_finishes_a_design_and_a_failed_one_waits_for_the_owner() {
+    // GUARD: R5 and R6.
+    // 1. `designer = $3 AND design_started_at IS NOT NULL` in the finish statements: another
+    //    agent, and the designer before claiming, are refused.
+    // 2. `clean_canvas_url`: only a Claude artifact address.
+    // 3. `design_failed_reason IS NULL` in the claim: a failed lead is not claimable again until
+    //    the owner asks again, and asking again resets the run.
+    use super::design::ClaimKind::Design;
+    let w = design_world().await;
+    let fx = &w.fx;
+    let wa = "27821230541";
+    design_lead(&w, wa, "Acme Furniture").await;
+    request_design(&w, wa, &w.designer, "Make it warm")
+        .await
+        .expect("request");
+    let canvas = "https://claude.ai/artifact/abc123";
+    let ready = |url: &str| json!({"designReady": {"canvasUrl": url}});
+
+    // Before it is claimed nobody can finish it, not even the designer.
+    let refusal = rejection(design_step(&w, &w.designer, wa, ready(canvas)).await);
+    assert!(refusal.contains("not claimed by you"), "{refusal}");
+    let taken = claim(&w, &w.designer, Design, Utc::now()).await;
+    assert_eq!(taken["contact"]["id"], wa);
+
+    // Another agent, a person and a plain member cannot finish it.
+    for (who, keys) in [
+        ("another agent", &w.other_agent),
+        ("the owner", &w.fx.owner),
+        ("a plain member", &w.member),
+    ] {
+        let refusal = rejection(design_step(&w, keys, wa, ready(canvas)).await);
+        assert!(refusal.contains("only the designer"), "{who}: {refusal}");
+        let refusal =
+            rejection(design_step(&w, keys, wa, json!({"designFailed": {"reason": "No"}})).await);
+        assert!(refusal.contains("only the designer"), "{who}: {refusal}");
+    }
+    assert_eq!(stage_of(fx, wa).await, "approved_for_design");
+
+    // The address must be a Claude artifact; nothing is stored for a refused one.
+    for bad in [
+        "https://example.com/artifact/abc",
+        "http://claude.ai/artifact/abc",
+        "https://claude.ai/chat/abc",
+        "https://claude.ai.evil.example/artifact/abc",
+        "javascript:alert(1)",
+        "",
+    ] {
+        let refusal = rejection(design_step(&w, &w.designer, wa, ready(bad)).await);
+        assert!(refusal.contains("canvasUrl must be"), "{bad}: {refusal}");
+    }
+    assert_eq!(stage_of(fx, wa).await, "approved_for_design");
+    assert!(design_notices(fx, "design_ready").await.is_empty());
+
+    // The designer finishes: stage, canvas and ready time in one write, claim cleared, and one
+    // notice that mentions the owner and the admin, not the designer.
+    let done = design_step(
+        &w,
+        &w.designer,
+        wa,
+        ready(" https://claude.ai/code/artifact/abc-123 "),
+    )
+    .await
+    .expect("design ready");
+    assert!(done.message.contains("design ready"), "{}", done.message);
+    assert!(
+        done.message.contains("the owners told in Outreach"),
+        "{}",
+        done.message
+    );
+    let view = contact_json_current_desktop(fx, wa).await;
+    assert_eq!(view["stage"], "design_ready");
+    assert_eq!(view["stageSetBy"], w.designer_hex());
+    let brief = &view["designBrief"];
+    assert_eq!(
+        brief["canvasUrl"],
+        "https://claude.ai/code/artifact/abc-123"
+    );
+    assert!(brief["readyAt"].as_i64().is_some());
+    assert_eq!(brief["startedAt"], Value::Null, "the claim is cleared");
+    let notices = design_notices(fx, "design_ready").await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let (text, tags) = &notices[0];
+    assert_eq!(
+        text,
+        "Design ready for Acme Furniture: https://claude.ai/code/artifact/abc-123"
+    );
+    assert!(mentions(tags, &w.owner_hex()), "{tags}");
+    assert!(mentions(tags, &w.admin_hex()), "{tags}");
+    assert!(!mentions(tags, &w.designer_hex()), "{tags}");
+    assert!(names_contact(tags, wa), "{tags}");
+    // It cannot be finished twice.
+    assert!(design_step(&w, &w.designer, wa, ready(canvas))
+        .await
+        .is_err());
+
+    // A reply after the design is ready does not move the lead back (R1).
+    assert_eq!(
+        fx.deliver(
+            APP_SECRET,
+            &inbound(wa, "wamid.IN-DES-1", "Please send the design")
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(stage_of(fx, wa).await, "design_ready");
+
+    // A second lead: the designer fails it. It stays approved, with the reason, and the owners
+    // are told.
+    let failing = "27821230542";
+    design_lead(&w, failing, "Bolt Plumbing").await;
+    request_design(&w, failing, &w.designer, "Make it blue")
+        .await
+        .expect("request");
+    assert_eq!(
+        claim(&w, &w.designer, Design, Utc::now()).await["contact"]["id"],
+        failing
+    );
+    let too_long = "x".repeat(501);
+    for bad in ["   ", too_long.as_str()] {
+        let refusal = rejection(
+            design_step(
+                &w,
+                &w.designer,
+                failing,
+                json!({"designFailed": {"reason": bad}}),
+            )
+            .await,
+        );
+        assert!(refusal.contains("reason"), "{refusal}");
+    }
+    let done = design_step(
+        &w,
+        &w.designer,
+        failing,
+        json!({"designFailed": {"reason": "  Design is not\navailable "}}),
+    )
+    .await
+    .expect("design failed");
+    assert!(
+        done.message.contains("design marked failed"),
+        "{}",
+        done.message
+    );
+    assert_eq!(stage_of(fx, failing).await, "approved_for_design");
+    let brief = design_brief(fx, failing).await;
+    assert_eq!(brief["failedReason"], "Design is not available");
+    assert_eq!(brief["startedAt"], Value::Null);
+    let notices = design_notices(fx, "design_failed").await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0].0,
+        "Design failed for Bolt Plumbing: Design is not available"
+    );
+    assert!(mentions(&notices[0].1, &w.owner_hex()));
+    assert!(mentions(&notices[0].1, &w.admin_hex()));
+
+    // A failed lead is not claimable again, however often the designer asks.
+    for _ in 0..3 {
+        assert_eq!(
+            claim(&w, &w.designer, Design, Utc::now()).await["contact"],
+            Value::Null
+        );
+    }
+    // The owner asks again with a new note: the run is reset and the lead can be claimed.
+    request_design(&w, failing, &w.designer, "Make it green")
+        .await
+        .expect("ask again");
+    let brief = design_brief(fx, failing).await;
+    assert_eq!(brief["note"], "Make it green");
+    assert_eq!(brief["failedReason"], Value::Null);
+    assert_eq!(brief["attempts"], 0);
+    let again = claim(&w, &w.designer, Design, Utc::now()).await;
+    assert_eq!(again["contact"]["id"], failing);
+    assert_eq!(again["contact"]["designBrief"]["attempts"], 1);
+    assert_eq!(design_notices(fx, "design_requested").await.len(), 3);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn only_an_owner_or_admin_approves_a_ready_design_and_a_redo_clears_it() {
+    // GUARD: R7.
+    // 1. `is_owner_admin` in `DesignCommand::Approve`: the designer (an agent) and a plain
+    //    member cannot approve.
+    // 2. `stage() != DesignReady`: an unfinished design cannot be approved.
+    // 3. The approve statement refuses a second approval until hosting failed.
+    // 4. Sending the lead back to `approved_for_design` resets the run and clears the canvas.
+    use super::design::ClaimKind::Design;
+    let w = design_world().await;
+    let fx = &w.fx;
+    let wa = "27821230551";
+    design_lead(&w, wa, "Acme Furniture").await;
+    let approve = json!({"designApprove": true});
+
+    // Not ready yet: nobody can approve it.
+    let refusal = rejection(design_step(&w, &fx.owner, wa, approve.clone()).await);
+    assert!(refusal.contains("only a lead in Design Ready"), "{refusal}");
+    request_design(&w, wa, &w.designer, "Warm")
+        .await
+        .expect("request");
+    let refusal = rejection(design_step(&w, &fx.owner, wa, approve.clone()).await);
+    assert!(refusal.contains("only a lead in Design Ready"), "{refusal}");
+    claim(&w, &w.designer, Design, Utc::now()).await;
+    design_step(
+        &w,
+        &w.designer,
+        wa,
+        json!({"designReady": {"canvasUrl": "https://claude.ai/artifact/abc"}}),
+    )
+    .await
+    .expect("ready");
+
+    // Agents and plain members cannot approve; a refused approval stores nothing.
+    for (who, keys) in [
+        ("the designer", &w.designer),
+        ("another agent", &w.other_agent),
+        ("a plain member", &w.member),
+    ] {
+        let refusal = rejection(design_step(&w, keys, wa, approve.clone()).await);
+        assert!(
+            refusal.contains("only the owner or an admin"),
+            "{who}: {refusal}"
+        );
+    }
+    assert_eq!(design_brief(fx, wa).await["approvedAt"], Value::Null);
+    assert!(design_notices(fx, "design_host_requested").await.is_empty());
+    // A step sent with another one is refused as a whole.
+    let refusal = rejection(
+        design_step(
+            &w,
+            &fx.owner,
+            wa,
+            json!({"designApprove": true, "stage": "shown"}),
+        )
+        .await,
+    );
+    assert!(refusal.contains("sent on its own"), "{refusal}");
+
+    // An admin approves: who and when are stored, and the designer is told to host it.
+    let done = design_step(&w, &w.admin, wa, approve.clone())
+        .await
+        .expect("approved");
+    assert!(done.message.contains("design approved"), "{}", done.message);
+    assert!(
+        done.message.contains("the designer told in Outreach"),
+        "{}",
+        done.message
+    );
+    let brief = design_brief(fx, wa).await;
+    assert!(brief["approvedAt"].as_i64().is_some());
+    assert_eq!(brief["approvedBy"], w.admin_hex());
+    assert_eq!(stage_of(fx, wa).await, "design_ready");
+    let notices = design_notices(fx, "design_host_requested").await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0].0,
+        "Host the approved design for Acme Furniture: run colony whatsapp design host-next"
+    );
+    assert!(mentions(&notices[0].1, &w.designer_hex()));
+    assert!(!mentions(&notices[0].1, &w.owner_hex()));
+    // Approving twice is refused: it would restart a hosting that is under way.
+    let refusal = rejection(design_step(&w, &fx.owner, wa, approve.clone()).await);
+    assert!(refusal.contains("already approved"), "{refusal}");
+    assert_eq!(design_notices(fx, "design_host_requested").await.len(), 1);
+
+    // The owner is not happy with the design: sending it back with a new note resets the run
+    // and clears the canvas and the approval.
+    request_design(&w, wa, &w.designer, "Make it darker")
+        .await
+        .expect("redo");
+    let brief = design_brief(fx, wa).await;
+    assert_eq!(brief["note"], "Make it darker");
+    for cleared in [
+        "canvasUrl",
+        "readyAt",
+        "approvedAt",
+        "approvedBy",
+        "startedAt",
+    ] {
+        assert_eq!(brief[cleared], Value::Null, "{cleared}");
+    }
+    assert_eq!(brief["attempts"], 0);
+    assert_eq!(stage_of(fx, wa).await, "approved_for_design");
+    // It is a lead waiting for a design again, and not one waiting to be hosted.
+    use super::design::ClaimKind::Host;
+    assert_eq!(
+        claim(&w, &w.designer, Host, Utc::now()).await["contact"],
+        Value::Null
+    );
+    assert_eq!(
+        claim(&w, &w.designer, Design, Utc::now()).await["contact"]["id"],
+        wa
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn an_approved_design_is_claimed_for_hosting_and_finished_with_a_site_or_a_failure() {
+    // GUARD: R8.
+    // 1. `design_approved_at IS NOT NULL` in the host claim: an unapproved design is not given
+    //    out for hosting.
+    // 2. `clean_site_url`: https only.
+    // 3. `design_host_failed_reason IS NULL`: a failed hosting is not claimable again until the
+    //    owner approves again.
+    use super::design::ClaimKind::{Design, Host};
+    let w = design_world().await;
+    let fx = &w.fx;
+    let wa = "27821230561";
+    design_lead(&w, wa, "Acme Furniture").await;
+    request_design(&w, wa, &w.designer, "Warm")
+        .await
+        .expect("request");
+    claim(&w, &w.designer, Design, Utc::now()).await;
+    let canvas = "https://claude.ai/artifact/abc";
+    design_step(
+        &w,
+        &w.designer,
+        wa,
+        json!({"designReady": {"canvasUrl": canvas}}),
+    )
+    .await
+    .expect("ready");
+
+    // Ready but not approved: nothing to host.
+    assert_eq!(
+        claim(&w, &w.designer, Host, Utc::now()).await["contact"],
+        Value::Null
+    );
+    design_step(&w, &fx.owner, wa, json!({"designApprove": true}))
+        .await
+        .expect("approve");
+    // Only the designer takes it, and it comes with the canvas.
+    assert_eq!(
+        claim(&w, &w.other_agent, Host, Utc::now()).await["contact"],
+        Value::Null
+    );
+    assert_eq!(
+        claim(&w, &fx.owner, Host, Utc::now()).await["contact"],
+        Value::Null
+    );
+    let taken = claim(&w, &w.designer, Host, Utc::now()).await;
+    assert_eq!(taken["contact"]["id"], wa);
+    assert_eq!(taken["contact"]["businessName"], "Acme Furniture");
+    assert_eq!(taken["contact"]["designBrief"]["canvasUrl"], canvas);
+    assert_eq!(taken["contact"]["designBrief"]["hostAttempts"], 1);
+    assert!(taken["contact"]["designBrief"]["hostStartedAt"]
+        .as_i64()
+        .is_some());
+    assert_eq!(
+        claim(&w, &w.designer, Host, Utc::now()).await["contact"],
+        Value::Null
+    );
+    // The design claim and the hosting claim are different queues.
+    assert_eq!(
+        claim(&w, &w.designer, Design, Utc::now()).await["contact"],
+        Value::Null
+    );
+
+    // Another agent cannot report the site; the address must be https.
+    let site = "https://acme.signalstory.co.za";
+    let hosted = |url: &str| json!({"designHosted": {"siteUrl": url}});
+    let refusal = rejection(design_step(&w, &w.other_agent, wa, hosted(site)).await);
+    assert!(refusal.contains("only the designer"), "{refusal}");
+    for bad in [
+        "http://acme.signalstory.co.za",
+        "acme.signalstory.co.za",
+        "javascript:alert(1)",
+        "https://user:pass@acme.signalstory.co.za",
+        "",
+    ] {
+        let refusal = rejection(design_step(&w, &w.designer, wa, hosted(bad)).await);
+        assert!(refusal.contains("siteUrl must be"), "{bad}: {refusal}");
+    }
+    assert_eq!(stage_of(fx, wa).await, "design_ready");
+
+    // The designer reports a failure first: the lead stays Design Ready, the reason is stored,
+    // the owners are told, and the hosting is not claimable again.
+    let done = design_step(
+        &w,
+        &w.designer,
+        wa,
+        json!({"designHostFailed": {"reason": "Domain not set up"}}),
+    )
+    .await
+    .expect("host failed");
+    assert!(
+        done.message.contains("hosting marked failed"),
+        "{}",
+        done.message
+    );
+    assert_eq!(stage_of(fx, wa).await, "design_ready");
+    let brief = design_brief(fx, wa).await;
+    assert_eq!(brief["hostFailedReason"], "Domain not set up");
+    assert_eq!(brief["hostStartedAt"], Value::Null);
+    let notices = design_notices(fx, "design_host_failed").await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0].0,
+        "Hosting failed for Acme Furniture: Domain not set up"
+    );
+    assert!(mentions(&notices[0].1, &w.owner_hex()));
+    for _ in 0..3 {
+        assert_eq!(
+            claim(&w, &w.designer, Host, Utc::now()).await["contact"],
+            Value::Null
+        );
+    }
+    // The owner approves again ("try again"): a fresh hosting run, claimable once more.
+    design_step(&w, &fx.owner, wa, json!({"designApprove": true}))
+        .await
+        .expect("try again");
+    let brief = design_brief(fx, wa).await;
+    assert_eq!(brief["hostFailedReason"], Value::Null);
+    assert_eq!(brief["hostAttempts"], 0);
+    assert_eq!(design_notices(fx, "design_host_requested").await.len(), 2);
+    let retaken = claim(&w, &w.designer, Host, Utc::now()).await;
+    assert_eq!(retaken["contact"]["id"], wa);
+
+    // The site goes live: Ready to Show, with the address and one notice to the owners.
+    let done = design_step(&w, &w.designer, wa, hosted(&format!(" {site} ")))
+        .await
+        .expect("hosted");
+    assert!(
+        done.message.contains("site live, ready to show"),
+        "{}",
+        done.message
+    );
+    let view = contact_json_current_desktop(fx, wa).await;
+    assert_eq!(view["stage"], "ready_to_show");
+    assert_eq!(view["stageSetBy"], w.designer_hex());
+    assert_eq!(view["designBrief"]["siteUrl"], site);
+    assert!(view["designBrief"]["hostedAt"].as_i64().is_some());
+    assert_eq!(view["designBrief"]["hostStartedAt"], Value::Null);
+    let notices = design_notices(fx, "site_live").await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0].0,
+        "Site live for Acme Furniture: https://acme.signalstory.co.za"
+    );
+    assert!(mentions(&notices[0].1, &w.owner_hex()));
+    assert!(mentions(&notices[0].1, &w.admin_hex()));
+    // It cannot be finished twice, and "shown" is set by hand afterwards.
+    assert!(design_step(&w, &w.designer, wa, hosted(site))
+        .await
+        .is_err());
+    fx.command(
+        &fx.owner,
+        KIND_WHATSAPP_CONTACT_UPDATE,
+        update(wa, json!({"stage": "shown"})),
+    )
+    .await
+    .expect("shown");
+    assert_eq!(stage_of(fx, wa).await, "shown");
+    // A booked call after "shown" moves it on; a reply does not (R1).
+    assert_eq!(
+        fx.deliver(
+            APP_SECRET,
+            &inbound(wa, "wamid.IN-DES-2", "Please send the link")
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(stage_of(fx, wa).await, "shown");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn the_reconciler_tells_the_designer_again_releases_stale_claims_and_stops_after_three_tries()
+{
+    // GUARD: R9. Every limit is a stored timestamp, so `reconcile_in` is driven with a virtual
+    // `now` and no sleeps, and it holds no state of its own: a relay restart changes nothing.
+    // 1. Ten minutes unclaimed: tell the designer again, at most three times in all.
+    // 2. Thirty minutes claimed: release the claim and tell again, counted in the same three.
+    // 3. After three: `failedReason` and one `design_failed` notice, and then silence.
+    use super::design::ClaimKind::{Design, Host};
+    let w = design_world().await;
+    let fx = &w.fx;
+    let community = Some(fx.community());
+    let t0 = Utc::now();
+    let at = |minutes: i64| t0 + Duration::minutes(minutes);
+    let reconcile = |minutes: i64| {
+        let state = fx.state.clone();
+        async move {
+            super::design::reconcile_in(&state, at(minutes), community)
+                .await
+                .expect("reconcile")
+        }
+    };
+
+    // (a) Never claimed.
+    let wa = "27821230571";
+    design_lead(&w, wa, "Acme Furniture").await;
+    request_design(&w, wa, &w.designer, "Warm")
+        .await
+        .expect("request");
+    assert_eq!(design_notices(fx, "design_requested").await.len(), 1);
+    assert_eq!(reconcile(9).await.mentioned, 0, "nine minutes is not ten");
+    assert_eq!(design_notices(fx, "design_requested").await.len(), 1);
+    assert_eq!(reconcile(11).await.mentioned, 1);
+    assert_eq!(design_notices(fx, "design_requested").await.len(), 2);
+    assert_eq!(
+        reconcile(15).await.mentioned,
+        0,
+        "not again four minutes later"
+    );
+    assert_eq!(reconcile(22).await.mentioned, 1);
+    assert_eq!(design_notices(fx, "design_requested").await.len(), 3);
+    let report = reconcile(26).await;
+    assert_eq!((report.mentioned, report.exhausted.designs), (0, 0));
+    // The third mention was ten minutes ago and still nobody claimed: the run fails.
+    let report = reconcile(33).await;
+    assert_eq!(report.exhausted.designs, 1);
+    assert_eq!(report.mentioned, 0);
+    let brief = design_brief(fx, wa).await;
+    assert_eq!(
+        brief["failedReason"],
+        "Designer did not finish after 3 tries"
+    );
+    assert_eq!(stage_of(fx, wa).await, "approved_for_design");
+    let failed = design_notices(fx, "design_failed").await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(
+        failed[0].0,
+        "Design failed for Acme Furniture: Designer did not finish after 3 tries"
+    );
+    assert!(mentions(&failed[0].1, &w.owner_hex()));
+    // Silence from now on, and the failed lead is not claimable.
+    for minutes in [40, 70, 200] {
+        let report = reconcile(minutes).await;
+        assert_eq!(
+            (report.mentioned, report.exhausted.designs, report.noticed),
+            (0, 0, 0),
+            "{minutes}"
+        );
+    }
+    assert_eq!(design_notices(fx, "design_requested").await.len(), 3);
+    assert_eq!(design_notices(fx, "design_failed").await.len(), 1);
+    assert_eq!(
+        claim(&w, &w.designer, Design, at(300)).await["contact"],
+        Value::Null
+    );
+
+    // (b) Claimed but never finished: the claim is released and the designer told again.
+    let slow = "27821230572";
+    design_lead(&w, slow, "Bolt Plumbing").await;
+    request_design(&w, slow, &w.designer, "Blue")
+        .await
+        .expect("request");
+    let first = claim(&w, &w.designer, Design, at(0)).await;
+    assert_eq!(first["contact"]["id"], slow);
+    let mentions_before = design_notices(fx, "design_requested").await.len();
+    let report = reconcile(29).await;
+    assert_eq!(report.mentioned, 0, "twenty nine minutes is not thirty");
+    assert!(
+        design_brief(fx, slow).await["startedAt"].as_i64().is_some(),
+        "still claimed"
+    );
+    let report = reconcile(31).await;
+    assert_eq!(report.mentioned, 1, "released and told again");
+    assert_eq!(design_brief(fx, slow).await["startedAt"], Value::Null);
+    assert_eq!(
+        design_notices(fx, "design_requested").await.len(),
+        mentions_before + 1
+    );
+    // The designer claims it again (attempt two); it goes stale again (the third mention).
+    let second = claim(&w, &w.designer, Design, at(32)).await;
+    assert_eq!(second["contact"]["designBrief"]["attempts"], 2);
+    assert_eq!(reconcile(60).await.mentioned, 0);
+    assert_eq!(reconcile(63).await.mentioned, 1);
+    let third = claim(&w, &w.designer, Design, at(64)).await;
+    assert_eq!(third["contact"]["designBrief"]["attempts"], 3);
+    // Three claims and three mentions are the limit: the next stale claim fails the run.
+    let report = reconcile(95).await;
+    assert_eq!((report.mentioned, report.exhausted.designs), (0, 1));
+    let brief = design_brief(fx, slow).await;
+    assert_eq!(
+        brief["failedReason"],
+        "Designer did not finish after 3 tries"
+    );
+    assert_eq!(brief["startedAt"], Value::Null);
+    assert_eq!(design_notices(fx, "design_failed").await.len(), 2);
+    assert_eq!(
+        claim(&w, &w.designer, Design, at(300)).await["contact"],
+        Value::Null
+    );
+
+    // (c) The designer may not claim a fourth time even before the reconciler runs.
+    let eager = "27821230573";
+    design_lead(&w, eager, "Eager Foods").await;
+    request_design(&w, eager, &w.designer, "Green")
+        .await
+        .expect("request");
+    for (attempt, minutes) in [(1, 0), (2, 31), (3, 62)] {
+        let taken = claim(&w, &w.designer, Design, at(minutes)).await;
+        assert_eq!(taken["contact"]["designBrief"]["attempts"], attempt);
+    }
+    assert_eq!(
+        claim(&w, &w.designer, Design, at(93)).await["contact"],
+        Value::Null,
+        "three claims are the limit, even for a stale claim"
+    );
+
+    // (d) Hosting has its own counters and limits.
+    let host = "27821230574";
+    design_lead(&w, host, "Host Motors").await;
+    request_design(&w, host, &w.designer, "Red")
+        .await
+        .expect("request");
+    claim(&w, &w.designer, Design, Utc::now()).await;
+    // Nothing else of this designer waits, so that claim was the lead meant for hosting.
+    design_step(
+        &w,
+        &w.designer,
+        host,
+        json!({"designReady": {"canvasUrl": "https://claude.ai/artifact/host-me"}}),
+    )
+    .await
+    .expect("ready for hosting");
+    assert_eq!(stage_of(fx, host).await, "design_ready");
+    design_step(&w, &fx.owner, host, json!({"designApprove": true}))
+        .await
+        .expect("approve");
+    let base = design_notices(fx, "design_host_requested").await.len();
+    assert!(base >= 1);
+    let t_approved = Utc::now();
+    let at_host = |minutes: i64| t_approved + Duration::minutes(minutes);
+    let reconcile_host = |minutes: i64| {
+        let state = fx.state.clone();
+        async move {
+            super::design::reconcile_in(&state, at_host(minutes), community)
+                .await
+                .expect("reconcile hosting")
+        }
+    };
+    assert_eq!(reconcile_host(9).await.mentioned, 0);
+    assert_eq!(reconcile_host(11).await.mentioned, 1);
+    assert_eq!(reconcile_host(22).await.mentioned, 1);
+    assert_eq!(
+        design_notices(fx, "design_host_requested").await.len(),
+        base + 2
+    );
+    let report = reconcile_host(33).await;
+    assert_eq!(report.exhausted.hostings, 1);
+    let brief = design_brief(fx, host).await;
+    assert_eq!(
+        brief["hostFailedReason"],
+        "Designer did not finish hosting after 3 tries"
+    );
+    assert_eq!(stage_of(fx, host).await, "design_ready");
+    let failed = design_notices(fx, "design_host_failed").await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(
+        failed[0].0,
+        "Hosting failed for Host Motors: Designer did not finish hosting after 3 tries"
+    );
+    assert_eq!(
+        claim(&w, &w.designer, Host, at_host(300)).await["contact"],
+        Value::Null
+    );
+    let report = reconcile_host(60).await;
+    assert_eq!((report.mentioned, report.exhausted.hostings), (0, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn a_notice_that_could_not_be_posted_stays_queued_and_is_posted_later() {
+    // GUARD: AGENTS.md rule 1, no catch-log-and-forget. With no Outreach channel to post in,
+    // `design ready` still stores the result, the notice stays in `design_notice`, and the
+    // reconciler posts it once the channel is back.
+    use super::design::ClaimKind::Design;
+    let w = design_world().await;
+    let fx = &w.fx;
+    let wa = "27821230581";
+    design_lead(&w, wa, "Acme Furniture").await;
+    request_design(&w, wa, &w.designer, "Warm")
+        .await
+        .expect("request");
+    claim(&w, &w.designer, Design, Utc::now()).await;
+    let channel = fx.outreach_channel().await;
+    sqlx::query("UPDATE whatsapp_settings SET outreach_channel_id = NULL WHERE community_id = $1")
+        .bind(fx.community().as_uuid())
+        .execute(&fx.pool)
+        .await
+        .expect("take the channel away");
+
+    let done = design_step(
+        &w,
+        &w.designer,
+        wa,
+        json!({"designReady": {"canvasUrl": "https://claude.ai/artifact/later"}}),
+    )
+    .await
+    .expect("design ready without a channel");
+    assert!(
+        done.message.contains("will be tried again"),
+        "{}",
+        done.message
+    );
+    assert_eq!(
+        stage_of(fx, wa).await,
+        "design_ready",
+        "the result is stored"
+    );
+    let pending: Option<String> = sqlx::query_scalar(
+        "SELECT design_notice FROM whatsapp_contacts WHERE community_id = $1 AND wa_id = $2",
+    )
+    .bind(fx.community().as_uuid())
+    .bind(wa)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("pending notice");
+    assert_eq!(pending.as_deref(), Some("design_ready"));
+
+    // Still no channel a minute later: it is tried and stays queued, bounded by its tries.
+    let t0 = Utc::now();
+    let report =
+        super::design::reconcile_in(&fx.state, t0 + Duration::seconds(61), Some(fx.community()))
+            .await
+            .expect("reconcile");
+    assert_eq!(report.noticed, 1);
+    let tries: i32 = sqlx::query_scalar(
+        "SELECT design_notice_tries FROM whatsapp_contacts WHERE community_id = $1 AND wa_id = $2",
+    )
+    .bind(fx.community().as_uuid())
+    .bind(wa)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("tries");
+    assert_eq!(tries, 2, "the immediate try and the reconciler's");
+    // Not again within the minute.
+    let report =
+        super::design::reconcile_in(&fx.state, t0 + Duration::seconds(90), Some(fx.community()))
+            .await
+            .expect("reconcile");
+    assert_eq!(report.noticed, 0);
+
+    // The channel is back: the next pass posts it and clears it.
+    sqlx::query("UPDATE whatsapp_settings SET outreach_channel_id = $2 WHERE community_id = $1")
+        .bind(fx.community().as_uuid())
+        .bind(channel)
+        .execute(&fx.pool)
+        .await
+        .expect("give the channel back");
+    let report =
+        super::design::reconcile_in(&fx.state, t0 + Duration::seconds(130), Some(fx.community()))
+            .await
+            .expect("reconcile");
+    assert_eq!(report.noticed, 1);
+    let notices = design_notices(fx, "design_ready").await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0].0,
+        "Design ready for Acme Furniture: https://claude.ai/artifact/later"
+    );
+    assert!(mentions(&notices[0].1, &w.owner_hex()));
+    let pending: Option<String> = sqlx::query_scalar(
+        "SELECT design_notice FROM whatsapp_contacts WHERE community_id = $1 AND wa_id = $2",
+    )
+    .bind(fx.community().as_uuid())
+    .bind(wa)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("pending notice");
+    assert_eq!(pending, None, "posted once, then cleared");
+    let report =
+        super::design::reconcile_in(&fx.state, t0 + Duration::seconds(300), Some(fx.community()))
+            .await
+            .expect("reconcile");
+    assert_eq!(report.noticed, 0);
+    assert_eq!(design_notices(fx, "design_ready").await.len(), 1);
+}

@@ -44,6 +44,51 @@ pub struct LeadFacts {
     pub at: DateTime<Utc>,
     /// Party id the customer record is keyed by.
     pub party_id: Uuid,
+    /// What else the lead record holds about the business (handed to the designer).
+    pub details: LeadDetails,
+}
+
+/// The parts of a lead record a designer works from. `None` when the record does not hold it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeadDetails {
+    /// Street address or area.
+    pub address: Option<String>,
+    /// What kind of business it is.
+    pub category: Option<String>,
+    /// City.
+    pub city: Option<String>,
+    /// Google Maps page of the business, when the record has it as evidence.
+    pub google_maps_url: Option<String>,
+}
+
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// The designer-facing details of a lead record.
+fn lead_details(head: &ProspectHead) -> LeadDetails {
+    let prospect = &head.prospect;
+    let maps = prospect.maps.as_ref();
+    LeadDetails {
+        address: non_empty(prospect.location.as_deref()),
+        category: non_empty(maps.and_then(|maps| maps.category.as_deref()))
+            .or_else(|| non_empty(Some(prospect.industry.as_str()))),
+        city: non_empty(maps.and_then(|maps| maps.city.as_deref())),
+        google_maps_url: prospect
+            .evidence
+            .iter()
+            .map(|evidence| evidence.url.trim())
+            .find(|url| {
+                url.starts_with("https://")
+                    && (url.contains("google.com/maps")
+                        || url.contains("maps.google.")
+                        || url.contains("maps.app.goo.gl"))
+            })
+            .map(str::to_owned),
+    }
 }
 
 /// What a stored customer record says, as stage facts.
@@ -227,6 +272,7 @@ pub async fn load(
                 stage: head.prospect.stage,
                 at,
                 party_id: head.prospect.party.party_id,
+                details: lead_details(&head),
             },
         );
     }
@@ -353,6 +399,10 @@ pub struct StageSupport {
     /// Reads `ready_to_call`. Desktops up to v3.0.78 show an unfamiliar stage as "Not contacted",
     /// which would hide a lead that is one step from a call.
     pub ready_to_call: bool,
+    /// Reads the four design stages (`approved_for_design`, `design_ready`, `ready_to_show`,
+    /// `shown`). An older app would show them as "Not contacted", which hides a lead that is
+    /// being worked on; it reads `wants_call` instead.
+    pub design: bool,
 }
 
 impl StageSupport {
@@ -360,17 +410,19 @@ impl StageSupport {
     pub const LEGACY: Self = Self {
         queued: false,
         ready_to_call: false,
+        design: false,
     };
     /// A caller that reads every stage.
     pub const CURRENT: Self = Self {
         queued: true,
         ready_to_call: true,
+        design: true,
     };
 }
 
 /// The `stage` string a caller sees: the real stage where the caller advertised support for it,
-/// the closest older stage otherwise (`queued` reads `none`, `ready_to_call` reads `wants_call`:
-/// to an older app the lead still wants a call). The list and the counts both go through here,
+/// the closest older stage otherwise (`queued` reads `none`, `ready_to_call` and the four
+/// design stages read `wants_call`: to an older app the lead still wants a call). The list and the counts both go through here,
 /// so a count always equals what a full list would show.
 ///
 /// This match is intentionally exhaustive. Adding a stage in `buzz-core` makes the compiler
@@ -389,6 +441,16 @@ fn project_stage(stage: WhatsappStage, support: StageSupport) -> &'static str {
         WhatsappStage::Contacted => "contacted",
         WhatsappStage::Replied => "replied",
         WhatsappStage::WantsCall => "wants_call",
+        WhatsappStage::ApprovedForDesign
+        | WhatsappStage::DesignReady
+        | WhatsappStage::ReadyToShow
+        | WhatsappStage::Shown => {
+            if support.design {
+                stage.as_str()
+            } else {
+                "wants_call"
+            }
+        }
         WhatsappStage::ReadyToCall => {
             if support.ready_to_call {
                 "ready_to_call"
@@ -420,6 +482,39 @@ pub fn call_brief_view(facts: &DeskFacts) -> Value {
         "assigneePubkey": facts.call_assignee.as_ref().map(hex::encode),
         "updatedBy": facts.call_brief_by.as_ref().map(hex::encode),
         "updatedAt": rfc3339(facts.call_brief_at),
+    })
+}
+
+/// Seconds since 1970, or `null`.
+fn unix(at: Option<DateTime<Utc>>) -> Value {
+    at.map_or(Value::Null, |at| json!(at.timestamp()))
+}
+
+/// The design run of a contact as the views carry it (`designBrief`), or `null` when the
+/// contact never entered the design flow. Times are unix seconds, keys are hex. Additive: older
+/// apps ignore it.
+pub fn design_brief_view(facts: &DeskFacts) -> Value {
+    let run = &facts.design;
+    if run.requested_at.is_none() {
+        return Value::Null;
+    }
+    json!({
+        "note": run.note,
+        "links": run.links,
+        "designer": run.designer.as_ref().map(hex::encode),
+        "requestedAt": unix(run.requested_at),
+        "startedAt": unix(run.started_at),
+        "attempts": run.attempts,
+        "failedReason": run.failed_reason,
+        "canvasUrl": run.canvas_url,
+        "readyAt": unix(run.ready_at),
+        "approvedAt": unix(run.approved_at),
+        "approvedBy": run.approved_by.as_ref().map(hex::encode),
+        "hostStartedAt": unix(run.host_started_at),
+        "hostAttempts": run.host_attempts,
+        "hostFailedReason": run.host_failed_reason,
+        "siteUrl": run.site_url,
+        "hostedAt": unix(run.hosted_at),
     })
 }
 
@@ -473,6 +568,7 @@ pub fn desk_fields_for_capability(
     );
     fields.insert("label".into(), json!(facts.label));
     fields.insert("callBrief".into(), call_brief_view(facts));
+    fields.insert("designBrief".into(), design_brief_view(facts));
     fields.insert(
         "profileName".into(),
         if has_profile {
@@ -705,6 +801,7 @@ mod tests {
             stage: ProspectStage::Won,
             at: t(5),
             party_id: Uuid::new_v4(),
+            details: LeadDetails::default(),
         };
         let fields = desk_fields(&contact(), &DeskFacts::default(), Some(&lead), None);
         assert_eq!(fields["businessName"], "Plane Tree Hotel");
@@ -838,6 +935,7 @@ mod tests {
         let queued_only = StageSupport {
             queued: true,
             ready_to_call: false,
+            design: false,
         };
         for older in [StageSupport::LEGACY, queued_only] {
             let fields = desk_fields_for_capability(&contact(), &facts, None, None, older);
@@ -878,6 +976,121 @@ mod tests {
         let fields = desk_fields(&contact(), &facts, None, None);
         assert_eq!(fields["callBrief"]["link"], "https://preview.example/acme");
         assert_eq!(fields["callBrief"]["assigneePubkey"], "ef".repeat(32));
+    }
+
+    #[test]
+    fn the_design_stages_read_wants_call_to_an_app_that_did_not_ask_for_them() {
+        // GUARD (R11): an app without the `whatsapp-outreach-stage-design` marker reads each of
+        // the four design stages as `wants_call`, in the list and in the counts, whatever else
+        // it can read. Without the projection the stage string would reach a strict parser.
+        for design in [
+            WhatsappStage::ApprovedForDesign,
+            WhatsappStage::DesignReady,
+            WhatsappStage::ReadyToShow,
+            WhatsappStage::Shown,
+        ] {
+            let facts = DeskFacts {
+                manual_stage: Some(design.as_str().to_owned()),
+                manual_stage_by: Some(vec![0xab; 32]),
+                manual_stage_at: Some(t(4)),
+                ..Default::default()
+            };
+            let no_design = StageSupport {
+                queued: true,
+                ready_to_call: true,
+                design: false,
+            };
+            for older in [StageSupport::LEGACY, no_design] {
+                let fields = desk_fields_for_capability(&contact(), &facts, None, None, older);
+                assert_eq!(fields["stage"], "wants_call", "{}", design.as_str());
+                assert_eq!(project_stage(design, older), "wants_call");
+            }
+            assert_eq!(
+                desk_fields(&contact(), &facts, None, None)["stage"],
+                "wants_call"
+            );
+            let current =
+                desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
+            assert_eq!(current["stage"], design.as_str());
+        }
+    }
+
+    #[test]
+    fn the_design_brief_is_absent_until_a_design_is_requested_and_has_the_contract_fields() {
+        let mut facts = DeskFacts::default();
+        assert_eq!(
+            desk_fields(&contact(), &facts, None, None)["designBrief"],
+            Value::Null
+        );
+
+        facts.design.note = Some("Open since 1998. Has a Facebook page.".into());
+        facts.design.links = vec!["https://facebook.com/acme".into()];
+        facts.design.designer = Some(vec![0xd1; 32]);
+        facts.design.requested_at = Some(t(5));
+        facts.design.started_at = Some(t(6));
+        facts.design.attempts = 1;
+        let fields = desk_fields(&contact(), &facts, None, None);
+        let brief = &fields["designBrief"];
+        assert_eq!(brief["note"], "Open since 1998. Has a Facebook page.");
+        assert_eq!(brief["links"], json!(["https://facebook.com/acme"]));
+        assert_eq!(brief["designer"], "d1".repeat(32));
+        assert_eq!(brief["requestedAt"], t(5).timestamp());
+        assert_eq!(brief["startedAt"], t(6).timestamp());
+        assert_eq!(brief["attempts"], 1);
+        for null_field in [
+            "failedReason",
+            "canvasUrl",
+            "readyAt",
+            "approvedAt",
+            "approvedBy",
+            "hostStartedAt",
+            "hostFailedReason",
+            "siteUrl",
+            "hostedAt",
+        ] {
+            assert_eq!(brief[null_field], Value::Null, "{null_field}");
+        }
+        assert_eq!(brief["hostAttempts"], 0);
+
+        facts.design.canvas_url = Some("https://claude.ai/artifact/abc".into());
+        facts.design.ready_at = Some(t(7));
+        facts.design.approved_at = Some(t(8));
+        facts.design.approved_by = Some(vec![0xab; 32]);
+        facts.design.site_url = Some("https://acme.signalstory.co.za".into());
+        facts.design.hosted_at = Some(t(9));
+        let fields = desk_fields(&contact(), &facts, None, None);
+        let brief = &fields["designBrief"];
+        assert_eq!(brief["canvasUrl"], "https://claude.ai/artifact/abc");
+        assert_eq!(brief["approvedBy"], "ab".repeat(32));
+        assert_eq!(brief["siteUrl"], "https://acme.signalstory.co.za");
+        assert_eq!(brief["hostedAt"], t(9).timestamp());
+        let keys: std::collections::BTreeSet<&str> = brief
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "note",
+            "links",
+            "designer",
+            "requestedAt",
+            "startedAt",
+            "attempts",
+            "failedReason",
+            "canvasUrl",
+            "readyAt",
+            "approvedAt",
+            "approvedBy",
+            "hostStartedAt",
+            "hostAttempts",
+            "hostFailedReason",
+            "siteUrl",
+            "hostedAt",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys, expected, "the contract names, no more and no fewer");
     }
 
     #[test]
