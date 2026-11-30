@@ -19,14 +19,15 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
-import {
-  openAgentsDirectoryView,
-  openPersonaProfilePanel,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel } from "../helpers/agentWorkspace";
 import { waitForAnimations } from "../helpers/animations";
 import { selectSettingsSection } from "../helpers/settings";
 
 const SHOTS = "test-results/screenshots-dialogs";
+
+// A managed agent linked to the persona under test. The persona definition is
+// edited from this agent's profile panel.
+const LINKED_AGENT_PUBKEY = "ab".repeat(32);
 
 /**
  * Open Settings → Agents through the app UI and wait for the defaults card to
@@ -151,6 +152,15 @@ test.describe("agent provider dropdown screenshots", () => {
   // the model dropdown was silently empty.
   test("03-builtin-edit-runtime-seeded", async ({ page }) => {
     await installMockBridge(page, {
+      managedAgents: [
+        {
+          pubkey: LINKED_AGENT_PUBKEY,
+          name: "Null Runtime Agent",
+          personaId: "persona-null-runtime-e2e",
+          status: "stopped",
+          channelNames: ["agents"],
+        },
+      ],
       personas: [
         {
           id: "persona-null-runtime-e2e",
@@ -163,10 +173,9 @@ test.describe("agent provider dropdown screenshots", () => {
     });
 
     await page.goto("/");
-    await openAgentsDirectoryView(page);
 
-    // Open the persona's profile panel (editable for non-builtin personas).
-    await openPersonaProfilePanel(page, "persona-null-runtime-e2e");
+    // Open the linked agent's profile panel: Edit opens its definition editor.
+    await openAgentProfilePanel(page, LINKED_AGENT_PUBKEY);
     await page.getByTestId("user-profile-edit-agent").click();
 
     const dialog = page.getByTestId("persona-dialog");
@@ -218,6 +227,15 @@ test.describe("agent provider dropdown screenshots", () => {
         model: "global-databricks-model",
         env_vars: {},
       },
+      managedAgents: [
+        {
+          pubkey: LINKED_AGENT_PUBKEY,
+          name: "Codex Definition",
+          personaId: "persona-codex-definition-e2e",
+          status: "stopped",
+          channelNames: ["agents"],
+        },
+      ],
       personas: [
         {
           id: "persona-codex-definition-e2e",
@@ -229,8 +247,7 @@ test.describe("agent provider dropdown screenshots", () => {
     });
 
     await page.goto("/");
-    await openAgentsDirectoryView(page);
-    await openPersonaProfilePanel(page, "persona-codex-definition-e2e");
+    await openAgentProfilePanel(page, LINKED_AGENT_PUBKEY);
     await page.getByTestId("user-profile-edit-agent").click();
 
     const dialog = page.getByTestId("persona-dialog");

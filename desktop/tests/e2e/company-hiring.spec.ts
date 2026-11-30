@@ -1,5 +1,3 @@
-import { mkdirSync } from "node:fs";
-import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import {
@@ -11,7 +9,6 @@ import {
 import { KIND_HIRE_HEAD } from "../../src/shared/constants/kinds";
 import type { RelayEvent } from "../../src/shared/api/types";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
-import { waitForAnimations } from "../helpers/animations";
 
 const PERSONA_ID = "company-role-hospitality-research";
 const HIRE_ASK_ID = "7245ba1a-e078-42ef-b896-00be34a94f11";
@@ -26,269 +23,6 @@ function newRelayKey() {
   };
 }
 
-test("a direct role route preserves a configured draft across reload", async ({
-  page,
-}) => {
-  const relay = newRelayKey();
-  await installMockBridge(page, {
-    relaySelf: relay.relaySelf,
-    companyHireRelayPrivateKeyHex: relay.privateKeyHex,
-    relayRequiresMembership: true,
-    personas: [
-      {
-        id: PERSONA_ID,
-        displayName: "Hospitality researcher",
-        systemPrompt: "Research hospitality accounts and report findings.",
-        isActive: true,
-        runtime: "buzz-agent",
-        provider: "openai",
-        model: "gpt-5.5",
-        envVars: { BUZZ_AGENT_PROVIDER: "openai" },
-        companyRole: {
-          job: "Hospitality research",
-          skills: ["Market research", "Synthesis"],
-          tools: [{ name: "Web search", risk: "low" }],
-          workerMenu: ["buzz-agent"],
-        },
-      },
-    ],
-    discoverAgentModels: {
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-      supportsSwitching: true,
-      selectedModel: "gpt-5.5",
-    },
-  });
-
-  await page.goto("/#/hire/roles");
-  const role = page.getByTestId(`hire-role-${PERSONA_ID}`);
-  await expect(role).toBeVisible();
-  await expect(role.getByRole("button", { name: "Edit pack" })).toBeVisible();
-  await expect(
-    role.getByRole("button", { name: "Open role pack" }),
-  ).toBeVisible();
-  await page
-    .getByTestId(`hire-role-${PERSONA_ID}`)
-    .getByRole("button", { name: "Configure this role" })
-    .click();
-
-  const name = page.getByTestId("hire-employee-name");
-  const title = page.getByTestId("hire-title");
-  const instructionScope = page.getByTestId("hire-respond-to");
-  const workerModel = page.locator(
-    '[data-testid="hire-ai-model-option"]:checked',
-  );
-  await expect(name).toBeVisible();
-  await name.fill("Mina");
-  await title.fill("Hospitality research lead");
-  await instructionScope.selectOption("anyone");
-  await expect(workerModel).toHaveValue(
-    JSON.stringify(["buzz-agent", "openai", "gpt-5.5"]),
-  );
-
-  await page.reload();
-  await expect(page.getByTestId("hire-employee-name")).toHaveValue("Mina");
-  await expect(page.getByTestId("hire-title")).toHaveValue(
-    "Hospitality research lead",
-  );
-  await expect(page.getByTestId("hire-respond-to")).toHaveValue("anyone");
-  await expect(
-    page.locator('[data-testid="hire-ai-model-option"]:checked'),
-  ).toHaveValue(JSON.stringify(["buzz-agent", "openai", "gpt-5.5"]));
-  await page.getByTestId("hire-review").click();
-
-  await expect(page.getByTestId("hire-review-form")).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Review hire" }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Review the exact scope before hiring."),
-  ).toBeVisible();
-  await page.getByTestId("hire-founder-confirm").check();
-  await page.getByTestId("hire-approve").click();
-
-  await expect(page.getByTestId("hire-success")).toBeVisible({
-    timeout: 15_000,
-  });
-  await expect(page.getByText("Mina joined the team.")).toBeVisible();
-  await expect(page.getByText(/Hello team\. I’ll coordinate/)).toBeVisible();
-});
-
-test("a business with no role personas is offered the built-in roles", async ({
-  page,
-}) => {
-  const relay = newRelayKey();
-  await installMockBridge(page, {
-    relaySelf: relay.relaySelf,
-    companyHireRelayPrivateKeyHex: relay.privateKeyHex,
-    relayRequiresMembership: true,
-    personas: [],
-    discoverAgentModels: {
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-      supportsSwitching: true,
-      selectedModel: "gpt-5.5",
-    },
-  });
-  await page.goto("/#/hire/roles");
-
-  const names = [
-    "Hospitality researcher",
-    "Social media manager",
-    "Bookkeeper",
-    "Business development",
-    "Writer",
-  ];
-  for (const name of names) {
-    await expect(
-      page
-        .getByRole("region", { name: "Role packs" })
-        .getByRole("heading", { name }),
-    ).toBeVisible();
-  }
-  await expect(
-    page.getByRole("heading", { name: "Create a role" }),
-  ).toBeVisible();
-  await expect(page.getByTestId("hire-create-role")).toBeVisible();
-  await expect(page.getByTestId("hire-create-role-entry")).toBeVisible();
-  const socialCard = page.getByTestId(
-    "hire-role-built-in-role-social-media-manager",
-  );
-  await expect(socialCard).toContainText(
-    "Client social content · Content planning, Captions, Scheduling",
-  );
-
-  const rolePersonas = () =>
-    page.evaluate(async () => {
-      const invoke = (
-        window as Window & {
-          __BUZZ_E2E_INVOKE_MOCK_COMMAND__?: (
-            command: string,
-            payload?: unknown,
-          ) => Promise<unknown>;
-        }
-      ).__BUZZ_E2E_INVOKE_MOCK_COMMAND__;
-      const personas = (await invoke?.("list_personas", {})) as Array<{
-        display_name: string;
-        company_role: unknown;
-      }>;
-      return personas
-        .filter((persona) => persona.company_role)
-        .map((persona) => ({
-          display_name: persona.display_name,
-          company_role: persona.company_role,
-        }));
-    });
-  expect(await rolePersonas()).toEqual([]);
-
-  // A double click on a built-in role creates its persona once and reaches Configure.
-  await socialCard
-    .getByRole("button", { name: "Configure this role" })
-    .dblclick();
-  await expect(page.getByTestId("hire-employee-name")).toBeVisible();
-  await expect(page).toHaveURL(/#\/hire\/configure\?.*personaId=/);
-  const configuredRoles = await rolePersonas();
-  expect(configuredRoles.map((persona) => persona.display_name)).toEqual([
-    "Social media manager",
-  ]);
-  expect(configuredRoles[0]?.company_role).toEqual(
-    expect.objectContaining({
-      job: "Client social content",
-      skills: ["Content planning", "Captions", "Scheduling"],
-      tools: [
-        { name: "Web search", risk: "low" },
-        { name: "Social publishing", risk: "high" },
-      ],
-    }),
-  );
-
-  // The role is now the business's own: it is listed once, and a second hire
-  // reuses the persona instead of adding another.
-  await page.goto("/#/hire/roles");
-  await expect(
-    page
-      .getByRole("region", { name: "Role packs" })
-      .getByRole("heading", { name: "Social media manager" }),
-  ).toHaveCount(1);
-  await expect(
-    page.getByTestId("hire-role-built-in-role-social-media-manager"),
-  ).toHaveCount(0);
-  await page
-    .locator('[data-testid^="hire-role-"]', {
-      hasText: "Social media manager",
-    })
-    .getByRole("button", { name: "Configure this role" })
-    .click();
-  await expect(page.getByTestId("hire-employee-name")).toBeVisible();
-  const reusedRoles = await rolePersonas();
-  expect(reusedRoles.map((persona) => persona.display_name)).toEqual([
-    "Social media manager",
-  ]);
-});
-
-test("a member cannot open the role catalog", async ({ page }) => {
-  await installMockBridge(page, {
-    relayRequiresMembership: true,
-    relayRole: "member",
-    personas: [],
-  });
-  await page.goto("/#/hire/roles");
-
-  await expect(
-    page.getByRole("heading", {
-      name: "You do not have permission for this action",
-    }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Configure this role" }),
-  ).toHaveCount(0);
-
-  await page.goto("/#/hire/role-pack");
-  await expect(
-    page.getByRole("heading", {
-      name: "You do not have permission for this action",
-    }),
-  ).toBeVisible();
-});
-
-test("an owner can create and configure a role pack without Scout", async ({
-  page,
-}) => {
-  await installBlankConfigureMock(page);
-  await page.goto("/#/hire/roles");
-
-  await page.getByTestId("hire-create-role").click();
-  await expect(page.getByTestId("hire-role-pack-editor")).toBeVisible();
-  await page.getByTestId("role-pack-title").fill("Revenue analyst");
-  await page
-    .getByTestId("role-pack-job")
-    .fill("Turns approved sales data into a clear weekly revenue view.");
-  await page.getByTestId("role-pack-skills").fill("Analysis\nReconciliation");
-  await page
-    .getByTestId("role-pack-tools")
-    .fill("Sales records | medium\nWeb search | low");
-  const worker = page.getByTestId("role-pack-worker-buzz-agent");
-  if (!(await worker.isChecked())) await worker.check();
-  await page.getByTestId("role-pack-allowance").fill("35");
-  await page.getByTestId("save-role-pack").click();
-
-  await expect(page.getByTestId("hire-roles")).toBeVisible();
-  const role = page
-    .getByRole("region", { name: "Role packs" })
-    .locator('[data-testid^="hire-role-"]', { hasText: "Revenue analyst" });
-  await expect(role).toBeVisible();
-  await expect(role).toContainText("USD 35 / week");
-  await role.getByRole("button", { name: "Configure this role" }).click();
-  await expect(page.getByTestId("hire-configure-form")).toBeVisible();
-  await expect(page.getByTestId("hire-title")).toHaveValue("Revenue analyst");
-  await expect(page.getByTestId("hire-weekly-allowance")).toHaveValue("35");
-});
-
-const BUILT_IN_ROLE_NAMES = [
-  "Hospitality researcher",
-  "Social media manager",
-  "Bookkeeper",
-  "Business development",
-  "Writer",
-];
 const CONFIGURE_HIRE_ID = "0b6cbd5e-5c0e-4a3e-9f47-6c2a0a7f2d11";
 
 async function installBlankConfigureMock(
@@ -310,128 +44,7 @@ async function installBlankConfigureMock(
   });
 }
 
-for (const roleName of BUILT_IN_ROLE_NAMES) {
-  test(`Configure this role opens the form for ${roleName}`, async ({
-    page,
-  }) => {
-    await installBlankConfigureMock(page);
-    await page.goto("/#/hire/roles");
-    await page
-      .getByRole("region", { name: "Role packs" })
-      .locator('[data-testid^="hire-role-"]', { hasText: roleName })
-      .getByRole("button", { name: "Configure this role" })
-      .click();
-    await expect(page.getByTestId("hire-employee-name")).toBeVisible();
-    await expect(page.getByTestId("hire-configure-state")).toHaveCount(0);
-  });
-}
-
-test("Business development configures twice through its single materialized persona", async ({
-  page,
-}) => {
-  await installBlankConfigureMock(page);
-  await page.goto("/#/hire/roles");
-  const builtInRole = page.getByTestId(
-    "hire-role-built-in-role-business-development",
-  );
-  await expect(builtInRole).toBeVisible();
-  await builtInRole
-    .getByRole("button", { name: "Configure this role" })
-    .dblclick();
-  await expect(page.getByTestId("hire-employee-name")).toBeVisible();
-  await expect(page.getByTestId("hire-configure-state")).toHaveCount(0);
-
-  const rolePersonas = await page.evaluate(async () => {
-    const invoke = (
-      window as Window & {
-        __BUZZ_E2E_INVOKE_MOCK_COMMAND__?: (
-          command: string,
-          payload?: unknown,
-        ) => Promise<unknown>;
-      }
-    ).__BUZZ_E2E_INVOKE_MOCK_COMMAND__;
-    return (await invoke?.("list_personas", {})) as Array<{
-      id: string;
-      display_name: string;
-      company_role: unknown;
-    }>;
-  });
-  const businessDevelopment = rolePersonas.filter(
-    (persona) =>
-      persona.display_name === "Business development" && persona.company_role,
-  );
-  expect(businessDevelopment).toHaveLength(1);
-
-  await page.goto("/#/hire/roles");
-  await page
-    .getByTestId(`hire-role-${businessDevelopment[0].id}`)
-    .getByRole("button", { name: "Configure this role" })
-    .click();
-  await expect(page.getByTestId("hire-employee-name")).toBeVisible();
-  await expect(page.getByTestId("hire-configure-state")).toHaveCount(0);
-});
-
-test("captures the Business development role flow at both widths and themes", async ({
-  browser,
-}) => {
-  test.skip(
-    process.env.COF_UI_DEFECT_CAPTURE !== "1",
-    "capture is requested for proof delivery",
-  );
-  test.setTimeout(120_000);
-  const output = resolve("/private/tmp/cof-ui-defects-proof/screenshots");
-  mkdirSync(output, { recursive: true });
-
-  for (const theme of ["light", "dark"] as const) {
-    for (const viewport of [
-      { name: "1440", width: 1440, height: 900 },
-      { name: "390", width: 390, height: 844 },
-    ]) {
-      const context = await browser.newContext();
-      try {
-        const page = await context.newPage();
-        await page.setViewportSize(viewport);
-        await page.emulateMedia({ colorScheme: theme });
-        await installBlankConfigureMock(page);
-        await page.addInitScript((selectedTheme) => {
-          const themeName = selectedTheme === "dark" ? "buzz-dark" : "buzz";
-          window.localStorage.removeItem("buzz-theme-cache");
-          window.localStorage.setItem("buzz-theme", themeName);
-          window.localStorage.setItem("buzz-follow-system", "false");
-          window.localStorage.setItem("buzz-accent-color", "#5B45BE");
-        }, theme);
-        await page.goto("/#/hire/roles");
-        const role = page.getByTestId(
-          "hire-role-built-in-role-business-development",
-        );
-        await expect(role).toBeVisible();
-        await waitForAnimations(page);
-        await page.screenshot({
-          path: resolve(
-            output,
-            `c4-business-development-catalog-${viewport.name}-${theme}.png`,
-          ),
-          fullPage: true,
-        });
-        await role.getByRole("button", { name: "Configure this role" }).click();
-        await expect(page.getByTestId("hire-employee-name")).toBeVisible();
-        await expect(page.getByTestId("hire-configure-state")).toHaveCount(0);
-        await waitForAnimations(page);
-        await page.screenshot({
-          path: resolve(
-            output,
-            `c4-business-development-configure-${viewport.name}-${theme}.png`,
-          ),
-          fullPage: true,
-        });
-      } finally {
-        await context.close();
-      }
-    }
-  }
-});
-
-test("Configure says the role could not be loaded and goes back to roles", async ({
+test("Configure says the role could not be loaded and goes back to the map", async ({
   page,
 }) => {
   await installBlankConfigureMock(page);
@@ -451,8 +64,8 @@ test("Configure says the role could not be loaded and goes back to roles", async
   });
   expect(personaReads).toBe(2);
   await expect(page.getByTestId("hire-employee-name")).toHaveCount(0);
-  await state.getByRole("button", { name: "Back to roles" }).click();
-  await expect(page.getByTestId("hire-roles")).toBeVisible();
+  await state.getByRole("button", { name: "Back to the map" }).click();
+  await expect.poll(() => new URL(page.url()).hash).toBe("#/");
 });
 
 test("Configure shows a recoverable error when the team read fails", async ({
@@ -484,7 +97,7 @@ test("Configure shows a recoverable error when the team read fails", async ({
     timeout: 20_000,
   });
   await expect(
-    state.getByRole("button", { name: "Back to roles" }),
+    state.getByRole("button", { name: "Back to the map" }),
   ).toBeVisible();
 
   await page.evaluate(() => {
@@ -532,7 +145,7 @@ test("Configure shows a loading state while the team read is pending, then a tim
   await expect(state).toContainText("This is taking longer than expected");
   await expect(state.getByRole("button", { name: "Try again" })).toBeVisible();
   await expect(
-    state.getByRole("button", { name: "Back to roles" }),
+    state.getByRole("button", { name: "Back to the map" }),
   ).toBeVisible();
 });
 
@@ -604,7 +217,7 @@ async function seedHireAsk(
       ? { companyHireActionErrors: [...input.companyHireActionErrors] }
       : {}),
   });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await page.waitForFunction(() => {
     const testWindow = window as Window & {
       __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: unknown;

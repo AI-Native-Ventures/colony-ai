@@ -3,10 +3,7 @@ import { npubEncode } from "nostr-tools/nip19";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel, profilePanel } from "../helpers/agentWorkspace";
 
 const SHOTS = "test-results/agent-access-warning";
 
@@ -240,7 +237,7 @@ test("full agent editor tightens the exact sidebar agent instance", async ({
   await expect(accessBadge).toHaveText("Anyone");
 
   await page.getByTestId(`sidebar-member-${agent.pubkey}`).click();
-  await expect(page.getByTestId("user-profile-panel")).toBeVisible();
+  await expect(profilePanel(page)).toBeVisible();
   await page.getByTestId("user-profile-edit-agent").click();
   const dialog = page.getByRole("dialog", { name: "Edit agent" });
   await expect(dialog).toBeVisible();
@@ -350,7 +347,6 @@ test("persona-backed edit warns before saving open access", async ({
     ],
   });
   await page.goto("/");
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, agent.pubkey);
   await page.getByTestId("user-profile-edit-agent").click();
 

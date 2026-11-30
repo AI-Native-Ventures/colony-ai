@@ -18,11 +18,7 @@ import type {
   PrebuiltHireStartup,
 } from "@/features/cofounder/prebuiltHireStorage";
 
-import {
-  fullName,
-  MapDoer,
-  slotForFunction,
-} from "./CompanyMapOperationsNodes";
+import { fullName, MapDoer, slotForFunction } from "./CompanyMapDoers";
 import type { CompanyMapSummary, ProfileLookup } from "./companyMapTypes";
 
 function partCountSentence(count: number): string {
@@ -402,17 +398,6 @@ export function CompanyMapPartCard({
             Hire {head.name}
           </button>
         ) : null}
-        <Link
-          className={
-            canHireHead
-              ? "company-map-secondary-action"
-              : "company-map-primary-action"
-          }
-          params={{ function: activePart }}
-          to="/company/function/$function"
-        >
-          Open {detail.name}
-        </Link>
         <button
           className="company-map-secondary-action"
           onClick={onClose}

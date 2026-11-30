@@ -173,7 +173,7 @@ function AskDetailTopBar({
 
 function BackLink() {
   return (
-    <Link className="colony-decision-back" to="/today">
+    <Link className="colony-decision-back" to="/today/needs-you">
       <ChevronLeftIcon size={15} strokeWidth={2.6} />
       Back
     </Link>
@@ -533,7 +533,7 @@ export function AskDetailScreen({
             className="colony-decision-actions"
             data-passive="true"
           >
-            <Link className="colony-decision-link" to="/today">
+            <Link className="colony-decision-link" to="/today/needs-you">
               Needs me
             </Link>
           </nav>

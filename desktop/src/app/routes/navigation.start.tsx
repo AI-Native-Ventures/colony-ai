@@ -1,10 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { TodayScreen } from "@/features/home/ui/TodayScreen";
 
-function NavigationStartScreen() {
-  return <TodayScreen />;
-}
+import { redirectToMapHome } from "@/app/navigation/cutScreenRedirect";
 
+// This address only ever showed the Today screen, which is gone.
 export const Route = createFileRoute("/navigation/start")({
-  component: NavigationStartScreen,
+  beforeLoad: redirectToMapHome,
 });

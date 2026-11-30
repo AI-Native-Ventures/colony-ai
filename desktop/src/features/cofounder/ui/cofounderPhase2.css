@@ -371,6 +371,21 @@
   line-height: 1.05;
 }
 
+/* The Access list inside Settings: the settings page supplies the frame. */
+.cf2-page.cf2-page-embedded {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+.cf2-page-embedded .cf2-page-heading h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
 .cf2-page-heading p {
   max-width: 48rem;
   margin: 0.35rem 0 0;

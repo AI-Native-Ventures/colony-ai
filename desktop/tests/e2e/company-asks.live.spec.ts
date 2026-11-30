@@ -155,7 +155,7 @@ test.describe("company asks live relay journey", () => {
     await expect(page.getByTestId("ask-card")).toBeVisible();
     await expect(page.getByTestId("ask-card")).toContainText(title);
 
-    await page.goto("/#/today");
+    await page.goto("/#/");
     const todayRow = page.getByTestId(`today-ask-${askId}`);
     await expect(todayRow).toBeVisible();
     await todayRow.click();
@@ -179,7 +179,7 @@ test.describe("company asks live relay journey", () => {
       "Approved by You",
     );
 
-    await page.goto("/#/today");
+    await page.goto("/#/");
     await page.reload();
     await expect(page.getByRole("region", { name: "Needs me" })).toBeVisible();
     await expect(page.getByTestId(`today-ask-${askId}`)).toHaveCount(0);

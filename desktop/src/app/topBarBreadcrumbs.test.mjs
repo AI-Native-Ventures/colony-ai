@@ -19,27 +19,7 @@ test("map shell maps screens to the company part and job from funcs.js", () => {
   });
   assert.deepEqual(mapShellTrailForPath("/pipeline"), {
     part: "Sales",
-    job: "Closing",
-  });
-  assert.deepEqual(mapShellTrailForPath("/money/invoices"), {
-    part: "Finance",
-    job: "Invoices",
-  });
-  assert.deepEqual(mapShellTrailForPath("/company/access"), {
-    part: "Finance",
-    job: "Costs",
-  });
-  assert.deepEqual(mapShellTrailForPath("/work/brief-1"), {
-    part: "Operations",
-    job: "Revisions",
-  });
-  assert.deepEqual(mapShellTrailForPath("/company/function/operations"), {
-    part: "Operations",
-    job: "Delivery",
-  });
-  assert.deepEqual(mapShellTrailForPath("/company/function/sales"), {
-    part: "Sales",
-    job: "All of Sales",
+    job: "Outreach",
   });
   assert.deepEqual(mapShellTrailForPath("/campaign"), {
     part: "Sales",
@@ -53,29 +33,12 @@ test("map shell maps screens to the company part and job from funcs.js", () => {
     part: "Sales",
     job: "Outreach",
   });
-  assert.deepEqual(mapShellTrailForPath("/money/revenue/invoice-1"), {
-    part: "Finance",
-    job: "Chasing payments",
-  });
-  assert.deepEqual(mapShellTrailForPath("/money/invoice/invoice-1"), {
-    part: "Finance",
-    job: "Invoices",
-  });
-  assert.deepEqual(mapShellTrailForPath("/clients"), {
-    part: "Customer Success",
-    job: "Client chats",
-  });
+  assert.deepEqual(mapShellTrailForPath("/clients"), { screen: "Customers" });
   assert.deepEqual(mapShellTrailForPath("/clients/client-1"), {
-    part: "Customer Success",
-    job: "Client chats",
+    screen: "Customer",
   });
   assert.deepEqual(mapShellTrailForPath("/clients/record/client-1"), {
-    part: "Finance",
-    job: "Deposits",
-  });
-  assert.deepEqual(mapShellTrailForPath("/money"), {
-    part: "Finance",
-    job: "Chasing payments",
+    screen: "Customer record",
   });
   assert.deepEqual(mapShellTrailForPath("/messages/new"), {
     screen: "New message",
@@ -84,11 +47,12 @@ test("map shell maps screens to the company part and job from funcs.js", () => {
     mapShellTrailForPath("/channels/outreach-id", { channelName: "Outreach" }),
     { part: "Sales", job: "Outreach" },
   );
+  // Brand has no jobs any more, so its channel is just a chat.
   assert.deepEqual(
     mapShellTrailForPath("/channels/marketing-id", {
       channelName: "Marketing",
     }),
-    { part: "Brand", job: "Marketing" },
+    { screen: "Marketing" },
   );
 });
 
@@ -96,12 +60,8 @@ test("map shell gives independent routes their own screen label", () => {
   assert.deepEqual(mapShellTrailForPath("/today/needs-you"), {
     screen: "Needs you",
   });
-  assert.deepEqual(mapShellTrailForPath("/today"), { screen: "Today" });
   assert.deepEqual(mapShellTrailForPath("/settings"), {
     screen: "Settings",
-  });
-  assert.deepEqual(mapShellTrailForPath("/activity"), {
-    screen: "Activity",
   });
   assert.deepEqual(mapShellTrailForPath("/channels/team-room"), {
     screen: "Chat",

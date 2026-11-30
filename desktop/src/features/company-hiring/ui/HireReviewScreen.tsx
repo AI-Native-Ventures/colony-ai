@@ -128,7 +128,6 @@ export function HireReviewScreen({
     goChannel,
     goHireConfigure,
     goHireReview,
-    goHireRoles,
     goHireSuccess,
     goTeam,
   } = useAppNavigation();
@@ -844,8 +843,8 @@ export function HireReviewScreen({
       <HireSteps
         current={3}
         onSelect={(step) => {
-          if (step === 1) void goHireRoles();
-          else editDetails();
+          // Step 1 (the role catalog) is gone; only the details step is a target.
+          if (step !== 1) editDetails();
         }}
       />
       <HireBanner>Review the exact scope before hiring.</HireBanner>

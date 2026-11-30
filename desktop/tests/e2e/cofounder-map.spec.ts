@@ -7,13 +7,8 @@ import { test } from "./cofounder-map-test";
 import {
   AYA_PUBKEY,
   MAP_CHANNEL_ID,
-  PROPOSED_COFOUNDER_GOAL_ID,
-  SCOUT_PUBKEY,
-  WORKER_ID,
   fixture,
   functionHead,
-  numbersFixture,
-  openMapPart,
   seedCofounderTheme,
   seedCompanyMapBusiness,
   seedCompanyMapMoneyRails,
@@ -22,6 +17,7 @@ import {
   workerRun,
 } from "./cofounder-map-fixtures";
 import {
+  COMPANY_MAP_JOBS,
   FUNCTION_DETAILS,
   FUNCTION_ORDER,
 } from "../../src/features/cofounder/functions";
@@ -251,7 +247,7 @@ test.describe("co-founder mode desktop", () => {
     );
   });
 
-  test("Team and Agents start a new hire on the map even when map mode is off", async ({
+  test("Team starts a new hire on the map even when map mode is off", async ({
     page,
   }) => {
     await installMockBridge(page, fixture({ enabled: false }));
@@ -263,10 +259,6 @@ test.describe("co-founder mode desktop", () => {
     ).toBeVisible();
     await selectMapPart(page, "finance", "Finance");
     await expect(page.getByTestId("cofounder-hire-head-finance")).toBeVisible();
-
-    await page.goto("/#/agents");
-    await page.getByTestId("agent-hire-button").click();
-    await expect(page).toHaveURL(/#\/company\/map$/);
   });
 
   test("the map card does not cover the company hub at desktop board sizes", async ({
@@ -480,7 +472,7 @@ test.describe("co-founder mode desktop", () => {
         bottom: 6,
       },
       note: {
-        text: "Point at a part to open it. Tap a job to go in.",
+        text: "Point at Sales to open its jobs, or press a part to talk to its head.",
         fontSize: "13px",
         right: 12,
         bottom: 8,
@@ -511,8 +503,12 @@ test.describe("co-founder mode desktop", () => {
     await expect(
       page.getByTestId("cofounder-map-part-needs-customer_success"),
     ).toHaveText("1");
+    // Calls is gone from the board: its waiting item counts under Outreach.
     await expect(
       page.getByTestId("cofounder-map-job-needs-sales-calls"),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("cofounder-map-job-needs-sales-outreach"),
     ).toHaveText("1");
   });
 
@@ -539,31 +535,23 @@ test.describe("co-founder mode desktop", () => {
     );
 
     await selectMapPart(page, "sales", "Sales");
-    const calls = await measuredConnector(page, "sales:Calls");
-    expectConnectorKind(calls, "on");
-    expect(calls.stroke).not.toBe(calls.tokens.need);
-
-    await selectMapPart(page, "finance", "Finance");
-    expectConnectorKind(
-      await measuredConnector(page, "finance:Invoices"),
-      "on",
-    );
-    expectConnectorKind(
-      await measuredConnector(page, "finance:Recurring plans"),
-      "on",
+    const quotes = await measuredConnector(page, "sales:Lead finding");
+    expectConnectorKind(quotes, "on");
+    expect(quotes.stroke).not.toBe(quotes.tokens.need);
+    await expect(page.locator('[data-map-target="sales:Calls"]')).toHaveCount(
+      0,
     );
 
-    await selectMapPart(page, "customer_success", "Customer Success");
-    for (const job of ["Upsell", "Reviews"]) {
-      expectConnectorKind(
-        await measuredConnector(page, `customer_success:${job}`),
-        "on",
-      );
-    }
-
-    await selectMapPart(page, "brand", "Brand");
-    for (const job of ["Website", "Portfolio", "Marketing"]) {
-      expectConnectorKind(await measuredConnector(page, `brand:${job}`), "on");
+    // The other four parts have no jobs, so opening one draws no job wires.
+    for (const functionId of [
+      "finance",
+      "customer_success",
+      "brand",
+    ] as const) {
+      await selectMapPart(page, functionId, FUNCTION_DETAILS[functionId].name);
+      await expect(
+        page.locator(`[data-map-target^="${functionId}:"]`),
+      ).toHaveCount(0);
     }
     await expect(
       page.locator('[data-map-connector][data-state="seat"]'),
@@ -594,7 +582,11 @@ test.describe("co-founder mode desktop", () => {
     expectConnectorKind(await measuredConnector(page, "sales"), "live");
 
     await selectMapPart(page, "sales", "Sales");
-    expectConnectorKind(await measuredConnector(page, "sales:Calls"), "live");
+    // A running part keeps its jobs wired as the head's, never as seats.
+    expectConnectorKind(
+      await measuredConnector(page, "sales:Lead finding"),
+      "on",
+    );
   });
 
   test("map-home bar follows the open part and closes its arm", async ({
@@ -705,7 +697,7 @@ test.describe("co-founder mode desktop", () => {
     expect(narrow.scrollWidth).toBe(1400);
   });
 
-  test("each part reveals its current app jobs and closes with Escape", async ({
+  test("Sales reveals its jobs and closes with Escape; the other parts have none", async ({
     page,
   }) => {
     await installMockBridge(page, fixture());
@@ -713,11 +705,11 @@ test.describe("co-founder mode desktop", () => {
     await page.goto("/#/company/map");
 
     const cases = [
-      ["sales", "Sales", 6],
-      ["operations", "Operations", 5],
-      ["customer_success", "Customer Success", 4],
-      ["finance", "Finance", 5],
-      ["brand", "Brand", 5],
+      ["sales", "Sales", 2],
+      ["operations", "Operations", 0],
+      ["customer_success", "Customer Success", 0],
+      ["finance", "Finance", 0],
+      ["brand", "Brand", 0],
     ] as const;
     for (const [functionId, name, jobCount] of cases) {
       await selectMapPart(page, functionId, name);
@@ -735,9 +727,6 @@ test.describe("co-founder mode desktop", () => {
         await expect(page.getByTestId("cofounder-map-part-card")).toContainText(
           "Scout runs Operations for now.",
         );
-        await expect(
-          page.getByTestId("cofounder-map-part-card"),
-        ).not.toContainText("Each circle is one workflow.");
       }
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("cofounder-map-stage")).toHaveAttribute(
@@ -766,9 +755,10 @@ test.describe("co-founder mode desktop", () => {
     await expect(page.getByTestId("cofounder-map-part-card")).toContainText(
       "Part of your company",
     );
+    // The Sales page is gone: the card offers no link into it.
     await expect(
       page.getByRole("link", { name: "Open Sales", exact: true }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(
       page.getByTestId("cofounder-map-part-card").getByRole("button", {
         name: "Close",
@@ -806,9 +796,6 @@ test.describe("co-founder mode desktop", () => {
           '[data-testid="cofounder-map-job-sales-lead-finding"] .company-map-job-disc',
         ),
         highlight: bounds(".company-map-highlight"),
-        openAction: bounds(
-          '[data-testid="cofounder-map-part-card"] .company-map-primary-action',
-        ),
         closeAction: bounds('[data-testid="cofounder-map-part-card"] button'),
       };
     });
@@ -828,7 +815,7 @@ test.describe("co-founder mode desktop", () => {
     });
     expect(measured.firstJob).toMatchObject({
       x: 1156,
-      y: 80,
+      y: 188,
       width: 232,
       height: 48,
     });
@@ -838,11 +825,6 @@ test.describe("co-founder mode desktop", () => {
       y: 189,
       width: 100,
       height: 100,
-    });
-    expect(measured.openAction).toMatchObject({
-      width: 327,
-      height: 44,
-      padding: "0px 16px",
     });
     expect(measured.closeAction).toMatchObject({
       height: 44,
@@ -900,13 +882,14 @@ test.describe("co-founder mode desktop", () => {
       "true",
     );
 
+    // Pointing at or focusing a part with no jobs opens nothing.
     const brand = page.getByTestId("cofounder-map-brand");
+    await brand.hover();
     await brand.focus();
-    await expect(stage).toHaveAttribute("data-active-part", "brand");
-    await expect(page.getByTestId("map-shell-trail")).toHaveText(
-      "Brand/All of Brand",
-    );
+    await expect(stage).toHaveAttribute("data-active-part", "sales");
     await page.keyboard.press("Escape");
+    await expect(stage).toHaveAttribute("data-active-part", "none");
+    await brand.focus();
     await expect(stage).toHaveAttribute("data-active-part", "none");
     await expect(page.getByTestId("map-shell-company")).toBeVisible();
 
@@ -953,279 +936,37 @@ test.describe("co-founder mode desktop", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/#/");
     await expect(page.getByTestId("map-shell-bar")).toBeVisible();
-    for (const functionId of FUNCTION_ORDER) {
-      await selectMapPart(page, functionId, FUNCTION_DETAILS[functionId].name);
-      for (const jobName of FUNCTION_DETAILS[functionId].subFunctions) {
-        const route = getCompanyMapJobRoute(functionId, jobName);
-        const path =
-          route.kind === "app"
-            ? route.to
-            : route.kind === "work"
-              ? "/work"
-              : route.kind === "whatsapp"
-                ? `/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=${route.tab}`
-                : `/company/function/${route.functionId}`;
-        const jobId = jobName.toLowerCase().replaceAll(" ", "-");
-        const href = await page
-          .getByTestId(`cofounder-map-job-${functionId}-${jobId}`)
-          .getAttribute("href");
-        const target = href?.split("#")[1] ?? "";
-        const [targetPath, targetSearch] = target.split("?", 2);
-        expect(targetPath).toBe(path.split("?", 1)[0]);
-        const params = new URLSearchParams(
-          targetSearch ?? path.split("?", 2)[1],
-        );
-        expect(params.get("whatsappDeskTab")).toBe(
-          route.kind === "whatsapp" ? route.tab : null,
-        );
-        expect(params.get("mapJob")).toBe(
-          companyMapWindowSearch(functionId, jobName)?.mapJob ?? null,
-        );
-      }
+    await selectMapPart(page, "sales", "Sales");
+    for (const jobName of COMPANY_MAP_JOBS.sales) {
+      const route = getCompanyMapJobRoute("sales", jobName);
+      if (!route) throw new Error(`${jobName} has no route`);
+      const path =
+        route.kind === "app"
+          ? route.to
+          : `/channels/${MAP_CHANNEL_ID}?whatsappDeskTab=${route.tab}`;
+      const jobId = jobName.toLowerCase().replaceAll(" ", "-");
+      const href = await page
+        .getByTestId(`cofounder-map-job-sales-${jobId}`)
+        .getAttribute("href");
+      const target = href?.split("#")[1] ?? "";
+      const [targetPath, targetSearch] = target.split("?", 2);
+      expect(targetPath).toBe(path.split("?", 1)[0]);
+      const params = new URLSearchParams(targetSearch ?? path.split("?", 2)[1]);
+      expect(params.get("whatsappDeskTab")).toBe(
+        route.kind === "whatsapp" ? route.tab : null,
+      );
+      expect(params.get("mapJob")).toBe(
+        companyMapWindowSearch("sales", jobName)?.mapJob ?? null,
+      );
+    }
+    // No other part has a job to link to.
+    for (const functionId of FUNCTION_ORDER.filter((id) => id !== "sales")) {
       await page.keyboard.press("Escape");
+      await selectMapPart(page, functionId, FUNCTION_DETAILS[functionId].name);
+      await expect(
+        page.locator(`[data-map-group="${functionId}"][data-job]`),
+      ).toHaveCount(0);
     }
-  });
-
-  test("the Sales page shows Aya and her worker output", async ({ page }) => {
-    await installMockBridge(page, fixture({ workerRuns: [workerRun()] }));
-    await page.goto("/#/company/map");
-
-    await openMapPart(page, "sales", "Sales");
-    await expect(page.getByRole("heading", { name: "Sales" })).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Aya", exact: true }),
-    ).toBeVisible();
-    await expect(page.getByTestId("cofounder-worker-list")).toContainText(
-      "Workers under Aya",
-    );
-    await expect(page.getByTestId("cofounder-worker-runs")).toContainText(
-      "Research: Linden guesthouses",
-    );
-    await page.getByRole("button", { name: "Open output" }).click();
-    await expect(
-      page.getByTestId(`cofounder-worker-output-${WORKER_ID}`),
-    ).toContainText("Three guesthouses match the brief.");
-  });
-
-  test("an empty Sales slot shows Scout's worker run with output and Free cost", async ({
-    page,
-  }) => {
-    await installMockBridge(
-      page,
-      fixture({
-        includeAya: false,
-        includeScout: true,
-        functionHeads: [],
-        workerRuns: [
-          workerRun({
-            parentPubkey: SCOUT_PUBKEY,
-            label: "Research: 3 guesthouse marketing ideas",
-            model: "nvidia/nemotron-3-ultra-550b-a55b:free",
-            costUsd: undefined,
-            outputText: "Idea 1. Idea 2. Idea 3.",
-          }),
-        ],
-      }),
-    );
-    await page.goto("/#/company/map");
-
-    await openMapPart(page, "sales", "Sales");
-    await expect(page.getByTestId("cofounder-worker-list")).toContainText(
-      "Workers under Scout",
-    );
-    const runs = page.getByTestId("cofounder-worker-runs");
-    await expect(runs).toContainText("Research: 3 guesthouse marketing ideas");
-    await expect(
-      page.getByTestId(`cofounder-worker-status-${WORKER_ID}`),
-    ).toHaveText("Done");
-    await expect(runs).toContainText("Free");
-    await expect(runs).not.toContainText("Cost unavailable");
-    await page.getByRole("button", { name: "Open output" }).click();
-    await expect(
-      page.getByTestId(`cofounder-worker-output-${WORKER_ID}`),
-    ).toContainText("Idea 1. Idea 2. Idea 3.");
-  });
-
-  test("Company Work lists worker runs with status, output and cost", async ({
-    page,
-  }) => {
-    await installMockBridge(
-      page,
-      fixture({
-        includeAya: false,
-        includeScout: true,
-        functionHeads: [],
-        workerRuns: [
-          workerRun({
-            parentPubkey: SCOUT_PUBKEY,
-            label: "Research: 3 guesthouse marketing ideas",
-            model: "nvidia/nemotron-3-ultra-550b-a55b:free",
-            costUsd: 0,
-            outputText: "Idea 1. Idea 2. Idea 3.",
-          }),
-        ],
-      }),
-    );
-    await page.goto("/#/work");
-
-    const list = page.getByTestId("cofounder-worker-list");
-    await expect(list).toContainText("Worker runs");
-    await expect(page.getByTestId("cofounder-worker-runs")).toContainText(
-      "Research: 3 guesthouse marketing ideas",
-    );
-    await expect(
-      page.getByTestId(`cofounder-worker-status-${WORKER_ID}`),
-    ).toHaveText("Done");
-    await expect(list).toContainText("Free");
-    await page.getByRole("button", { name: "Open output" }).click();
-    await expect(
-      page.getByTestId(`cofounder-worker-output-${WORKER_ID}`),
-    ).toContainText("Idea 1. Idea 2. Idea 3.");
-  });
-
-  test("all five function pages show scorecards and goals when enabled", async ({
-    page,
-  }) => {
-    await installMockBridge(page, fixture());
-    for (const functionId of [
-      "sales",
-      "operations",
-      "customer_success",
-      "finance",
-      "brand",
-    ]) {
-      await page.goto(`/#/company/function/${functionId}`);
-      await expect(page.getByTestId("cofounder-function-screen")).toBeVisible();
-      await expect(page.getByTestId("cofounder-scorecard")).toBeVisible();
-      await expect(page.getByTestId("cofounder-goals")).toBeVisible();
-      if (functionId === "operations") {
-        await expect(
-          page.getByTestId("cofounder-playbook-screen"),
-        ).toBeVisible();
-      }
-    }
-  });
-
-  test("the owner can edit, approve, and reject a proposed goal", async ({
-    page,
-  }) => {
-    await installMockBridge(page, fixture({ numbers: numbersFixture(true) }));
-    await page.goto("/#/company/function/sales");
-
-    const goals = page.getByTestId("cofounder-goals");
-    const proposal = goals.getByTestId(
-      `cofounder-goal-proposal-${PROPOSED_COFOUNDER_GOAL_ID}`,
-    );
-    await expect(proposal).toBeVisible();
-    await proposal.getByRole("button", { name: "Edit goal" }).click();
-    await page.getByLabel("Goal title").fill("Follow up with 8 new leads");
-    await page.getByLabel("Target (whole number)").fill("8");
-    await page.getByRole("button", { name: "Save changes" }).click();
-    await expect(goals.getByRole("status")).toHaveText("Goal updated.");
-    await expect(proposal).toContainText("Follow up with 8 new leads");
-    await proposal.getByRole("button", { name: "Approve goal" }).focus();
-    await page.keyboard.press("Enter");
-    await expect(goals.getByRole("status")).toHaveText("Goal approved.");
-    await expect(goals).toContainText("Follow up with 8 new leads");
-
-    const propose = goals.getByTestId("cofounder-propose-goal");
-    await propose.focus();
-    await page.keyboard.press("Enter");
-    await page.getByLabel("Goal title").fill("Close one more client");
-    await page.getByLabel("Target (whole number)").fill("1");
-    await page.getByRole("button", { name: "Create proposal" }).click();
-    const rejectedProposal = goals.getByText("Close one more client", {
-      exact: true,
-    });
-    await expect(rejectedProposal).toBeVisible();
-    await rejectedProposal
-      .locator("xpath=ancestor::article")
-      .getByRole("button", { name: "Reject goal" })
-      .click();
-    await expect(goals.getByRole("status")).toHaveText(
-      "Goal proposal rejected.",
-    );
-    await expect(rejectedProposal).toHaveCount(0);
-  });
-
-  test("non-owners can review a proposed goal but cannot decide it", async ({
-    page,
-  }) => {
-    await installMockBridge(
-      page,
-      fixture({ role: "member", numbers: numbersFixture(true) }),
-    );
-    await page.goto("/#/company/function/sales");
-
-    const goals = page.getByTestId("cofounder-goals");
-    const proposal = goals.getByTestId(
-      `cofounder-goal-proposal-${PROPOSED_COFOUNDER_GOAL_ID}`,
-    );
-    await expect(proposal).toBeVisible();
-    await expect(proposal).toContainText("Waiting for the owner to review");
-    await expect(
-      proposal.getByRole("button", { name: "Approve goal" }),
-    ).toHaveCount(0);
-    await expect(
-      proposal.getByRole("button", { name: "Edit goal" }),
-    ).toHaveCount(0);
-    await expect(
-      proposal.getByRole("button", { name: "Reject goal" }),
-    ).toHaveCount(0);
-    await expect(goals.getByTestId("cofounder-propose-goal")).toHaveCount(0);
-  });
-
-  test("weekly review presents each function and routes decisions through Needs you", async ({
-    page,
-  }) => {
-    await installMockBridge(page, fixture());
-    await page.goto("/#/company/weekly-review");
-
-    const review = page.getByTestId("cofounder-weekly-review-card");
-    await expect(review).toBeVisible();
-    await expect(page.getByText("Friday 30 October")).toBeVisible();
-    for (const functionName of [
-      "Sales",
-      "Operations",
-      "Customer Success",
-      "Finance",
-      "Brand",
-    ]) {
-      await expect(review).toContainText(functionName);
-    }
-    await expect(review).toContainText("Leads found: 3");
-    await expect(review).toContainText("What worked");
-    await expect(review).toContainText("What missed");
-    await expect(
-      review.getByRole("heading", { name: "Needs you · 1" }),
-    ).toBeVisible();
-    await expect(review.getByTestId("weekly-review-needs-you")).toContainText(
-      "Hire a Customer Success lead?",
-    );
-
-    const hire = review.getByTestId("weekly-review-decision-hire-cs");
-    await hire.getByRole("button", { name: "Yes" }).click();
-    await expect(hire).toContainText("Approved");
-    await expect(
-      review.getByRole("heading", { name: "Needs you · 0" }),
-    ).toBeVisible();
-  });
-
-  test("weekly review and function data remain hidden when co-founder mode is off", async ({
-    page,
-  }) => {
-    await installMockBridge(page, fixture({ enabled: false }));
-    await page.goto("/#/company/weekly-review");
-    await expect(page.getByTestId("cofounder-weekly-review")).toContainText(
-      "Co-founder mode is off",
-    );
-    await expect(page.getByTestId("cofounder-weekly-review-card")).toHaveCount(
-      0,
-    );
-
-    await page.goto("/#/company/function/sales");
-    await expect(page.getByTestId("cofounder-scorecard")).toHaveCount(0);
-    await expect(page.getByTestId("cofounder-goals")).toHaveCount(0);
   });
 
   test("Finance sends a new hire to the named prebuilt head", async ({
@@ -1274,28 +1015,6 @@ test.describe("co-founder mode desktop", () => {
       "aria-label",
       "Sales, empty slot",
     );
-  });
-
-  test("a running worker past its deadline shows Failed", async ({ page }) => {
-    const now = Math.floor(Date.now() / 1000);
-    await installMockBridge(
-      page,
-      fixture({
-        workerRuns: [
-          workerRun({
-            status: "running",
-            startedAt: now - 600,
-            deadlineAt: now - 1,
-          }),
-        ],
-      }),
-    );
-    await page.goto("/#/company/map");
-
-    await openMapPart(page, "sales", "Sales");
-    await expect(
-      page.getByTestId(`cofounder-worker-status-${WORKER_ID}`),
-    ).toHaveText("Failed");
   });
 
   test("the phone stack fits 390px and keeps every control reachable", async ({
@@ -1434,97 +1153,6 @@ test.describe("co-founder mode desktop", () => {
         fullPage: false,
         path: join(screenshotDir, `phone-sales-open-${theme}-390.png`),
       });
-    });
-  }
-
-  for (const theme of ["light", "dark"] as const) {
-    test(`captures weekly review and function pages at 1440 and 390 in ${theme}`, async ({
-      page,
-    }) => {
-      test.setTimeout(120_000);
-      const screenshotDir = "test-results/cofounder-phase5";
-      mkdirSync(screenshotDir, { recursive: true });
-
-      const capturePage = page;
-      await seedCofounderTheme(capturePage, theme);
-      await installMockBridge(capturePage, fixture());
-      await capturePage.emulateMedia({ colorScheme: theme });
-
-      for (const viewport of [
-        { width: 1440, height: 1000 },
-        { width: 390, height: 844 },
-      ]) {
-        await capturePage.setViewportSize(viewport);
-        for (const screen of [
-          {
-            name: "weekly-review",
-            path: "/#/company/weekly-review",
-            testId: "cofounder-weekly-review-card",
-          },
-          {
-            name: "function-sales",
-            path: "/#/company/function/sales",
-            testId: "cofounder-scorecard",
-          },
-          {
-            name: "function-operations",
-            path: "/#/company/function/operations",
-            testId: "cofounder-scorecard",
-          },
-        ]) {
-          await capturePage.goto(screen.path);
-          await expect(capturePage.getByTestId(screen.testId)).toBeVisible();
-          await expect
-            .poll(() =>
-              capturePage.evaluate(() =>
-                document.documentElement.classList.contains("dark"),
-              ),
-            )
-            .toBe(theme === "dark");
-          await waitForAnimations(capturePage);
-          await capturePage.screenshot({
-            animations: "disabled",
-            fullPage: true,
-            path: join(
-              screenshotDir,
-              `${screen.name}-${theme}-${viewport.width}.png`,
-            ),
-          });
-          if (screen.name === "weekly-review") {
-            const reviewCard = capturePage.getByTestId(
-              "cofounder-weekly-review-card",
-            );
-            const cardBounds = await reviewCard.boundingBox();
-            if (cardBounds && viewport.width < 600) {
-              await capturePage.setViewportSize({
-                width: viewport.width,
-                height: Math.ceil(cardBounds.height + 100),
-              });
-            }
-            await reviewCard.screenshot({
-              animations: "disabled",
-              path: join(
-                screenshotDir,
-                `${screen.name}-card-${theme}-${viewport.width}.png`,
-              ),
-            });
-            if (viewport.width < 600) {
-              await capturePage.setViewportSize({
-                width: viewport.width,
-                height: viewport.height,
-              });
-            }
-          } else if (screen.name === "function-sales") {
-            await capturePage.getByTestId("cofounder-goals").screenshot({
-              animations: "disabled",
-              path: join(
-                screenshotDir,
-                `${screen.name}-goals-${theme}-${viewport.width}.png`,
-              ),
-            });
-          }
-        }
-      }
     });
   }
 });

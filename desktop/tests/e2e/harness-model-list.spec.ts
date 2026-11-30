@@ -56,7 +56,7 @@ test("Scout can choose an installed Codex model from the model list", async ({
     ],
   });
 
-  await page.goto(`/#/agents?agent=${scout}`);
+  await page.goto(`/#/team/detail/${scout}`);
   await expect(page.getByTestId("agent-profile-content")).toBeVisible();
   await page.getByTestId("agent-edit-configuration").click();
 

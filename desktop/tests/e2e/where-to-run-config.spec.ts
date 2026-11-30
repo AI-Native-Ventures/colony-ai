@@ -25,7 +25,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
-import { openAgentsDirectoryView } from "../helpers/agentWorkspace";
+import { openCreateAgentDialog } from "../helpers/agentWorkspace";
 
 type Page = import("@playwright/test").Page;
 
@@ -91,8 +91,7 @@ async function selectRunOnOption(
 /** Open Advanced in the create-agent dialog and select the mocked provider. */
 async function openCreateDialogOnProvider(page: Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openAgentsDirectoryView(page);
-  await page.getByTestId("agent-add-button").click();
+  await openCreateAgentDialog(page);
   const dialog = page.getByTestId("persona-dialog");
   await expect(dialog).toBeVisible({ timeout: 10_000 });
   const advanced = dialog.getByRole("button", {

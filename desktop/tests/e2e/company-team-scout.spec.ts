@@ -239,40 +239,16 @@ test("Scout active work changes the live Team status", async ({ page }) => {
   await expect(page.getByTestId("agent-overview")).toContainText("Working");
 });
 
-test("Scout artwork and runtime state are shared with the agent profile", async ({
+test("Scout artwork and runtime state show on the agent profile", async ({
   page,
 }) => {
   const pubkey = await setup(page);
-  await page.evaluate(() => {
-    window.location.hash = "/agents";
-  });
-  const directory = page.getByTestId("agent-directory");
-  await expect(directory).toBeVisible();
-  await expect(
-    page.getByTestId(`agent-directory-avatar-${pubkey}-image`),
-  ).toBeVisible();
-  await expect(page.getByTestId(`managed-agent-${pubkey}`)).toContainText(
-    "Ready",
-  );
-  await expect(
-    directory.getByRole("option", { name: "Unknown", exact: true }),
-  ).toHaveCount(0);
-  await directory.getByLabel("Filter by status").selectOption("idle");
-  await expect(page.getByTestId(`managed-agent-${pubkey}`)).toBeVisible();
-  await directory.getByLabel("Filter by status").selectOption("stopped");
-  await expect(page.getByTestId(`managed-agent-${pubkey}`)).toHaveCount(0);
-  await directory.getByLabel("Filter by status").selectOption("all");
+  await page.evaluate((agent) => {
+    window.location.hash = `/team/detail/${agent}`;
+  }, pubkey);
   const dir =
     process.env.COLONY_TEAM_SCOUT_ARTIFACT_DIR ?? "test-results/team-scout";
   mkdirSync(dir, { recursive: true });
-  await page.setViewportSize({ width: 1728, height: 1117 });
-  await waitForAnimations(page);
-  await page.screenshot({
-    path: `${dir}/scout-directory-1728-${test.info().project.name}.png`,
-  });
-  await page.evaluate((agent) => {
-    window.location.hash = `/agents?agent=${agent}`;
-  }, pubkey);
   const profile = page.getByTestId("agent-profile");
   await expect(profile).toBeVisible();
   await expect(page.getByTestId("agent-profile-avatar-image")).toBeVisible();

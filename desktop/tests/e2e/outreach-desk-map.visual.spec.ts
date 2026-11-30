@@ -80,16 +80,6 @@ async function capture(page: Page, directory: string, name: string) {
   });
 }
 
-async function selectMoreView(
-  page: Page,
-  view: "canvas" | "discussion" | "files" | "knowledge",
-) {
-  const tabs = deskTabs(page);
-  await tabs.getByTestId("map-outreach-tab-more").click();
-  await expect(tabs.getByTestId(`map-outreach-tab-${view}`)).toBeVisible();
-  await tabs.getByTestId(`map-outreach-tab-${view}`).click();
-}
-
 async function captureConnectedDesk(
   page: Page,
   directory: string,
@@ -130,28 +120,13 @@ async function captureConnectedDesk(
   await deskTabs(page).getByTestId("map-outreach-tab-needs-you").click();
   await expect(page.getByTestId("outreach-desk-needs-you")).toBeVisible();
 
-  await deskTabs(page).getByTestId("map-outreach-tab-more").click();
-  await expect(
-    deskTabs(page).getByTestId("map-outreach-tab-discussion"),
-  ).toBeVisible();
-  await capture(page, directory, `more-open-${prefix}`);
+  // Discussion is a plain tab: there is no More menu.
+  await expect(deskTabs(page).getByTestId("map-outreach-tab-more")).toHaveCount(
+    0,
+  );
   await deskTabs(page).getByTestId("map-outreach-tab-discussion").click();
   await expect(page.getByTestId("channel-drop-zone")).toBeVisible();
   await capture(page, directory, `discussion-${prefix}`);
-
-  await selectMoreView(page, "knowledge");
-  await expect(page.getByTestId("work-area-knowledge")).toBeVisible();
-  await capture(page, directory, `knowledge-${prefix}`);
-
-  await selectMoreView(page, "canvas");
-  await expect(page.getByTestId("work-area-canvas")).toBeVisible();
-  await capture(page, directory, `canvas-${prefix}`);
-
-  await selectMoreView(page, "files");
-  await expect(
-    page.locator("[data-testid^='work-area-files']").first(),
-  ).toBeVisible();
-  await capture(page, directory, `files-${prefix}`);
 }
 
 test("captures every map Outreach desk state when requested", async ({

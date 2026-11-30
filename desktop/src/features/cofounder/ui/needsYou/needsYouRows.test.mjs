@@ -6,6 +6,7 @@ import {
   describeNeedsYouAction,
   groupNeedsYouRows,
   needsYouRowCopy,
+  needsYouRowHasDetail,
 } from "./needsYouRows.ts";
 
 function item(overrides = {}) {
@@ -503,4 +504,60 @@ test("yes and no buttons map each source to its existing action path", () => {
   assert.equal(describeNeedsYouAction(batch, "no").decision, "reject");
   assert.equal(describeNeedsYouAction(ask, "yes").kind, "open");
   assert.equal(describeNeedsYouAction(ask, "no"), null);
+});
+
+test("only rows that still have a page behind them can be opened", () => {
+  const source = (kind, extra = {}) => ({ kind, ...extra });
+  // These were opened on pages that are gone (weekly review, function pages):
+  // the row is answered with Yes or No on the row itself.
+  for (const kind of [
+    "review_decision",
+    "playbook",
+    "playbook_job",
+    "plan",
+    "goal",
+  ]) {
+    assert.equal(
+      needsYouRowHasDetail({
+        kind: "item",
+        id: `${kind}-1`,
+        item: item({ source: source(kind) }),
+      }),
+      false,
+      `${kind} has no page to open`,
+    );
+  }
+  // These still open something that exists.
+  assert.equal(
+    needsYouRowHasDetail({
+      kind: "item",
+      id: "ask-1",
+      item: item({ source: source("ask", { channelId: "c", askId: "a" }) }),
+    }),
+    true,
+  );
+  assert.equal(
+    needsYouRowHasDetail({
+      kind: "item",
+      id: "batch-1",
+      item: item({ source: source("whatsapp_batch", { batchId: "b" }) }),
+    }),
+    true,
+  );
+  assert.equal(
+    needsYouRowHasDetail({
+      kind: "call_request",
+      id: "call-1",
+      contact: { waId: "wa-1" },
+    }),
+    true,
+  );
+  assert.equal(
+    needsYouRowHasDetail({
+      kind: "payment_link",
+      id: "pay-1",
+      card: { customerPartyId: "party-1" },
+    }),
+    true,
+  );
 });

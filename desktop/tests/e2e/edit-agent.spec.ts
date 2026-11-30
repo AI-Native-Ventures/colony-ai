@@ -1,9 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel } from "../helpers/agentWorkspace";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 
 const BAKED_DEFAULTS = [
@@ -47,7 +44,6 @@ const PERSONA_ID = "persona-edit-e2e";
  */
 async function openEditDialog(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, AGENT_PUBKEY);
   await page.getByTestId("user-profile-edit-agent").click();
 
@@ -373,7 +369,6 @@ test.describe("edit agent dialog", () => {
     });
 
     await page.goto("/");
-    await openAgentsDirectoryView(page);
     await openAgentProfilePanel(page, AGENT_PUBKEY);
     await page.getByTestId("user-profile-edit-agent").click();
 

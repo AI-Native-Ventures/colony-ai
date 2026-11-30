@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { installMockBridge } from "../helpers/bridge";
+import { installTeamBridge } from "../helpers/agentWorkspace";
 
 const managedAgents = Array.from({ length: 21 }, (_, index) => ({
   pubkey: (index + 1).toString(16).padStart(64, "0"),
@@ -12,79 +12,12 @@ const managedAgents = Array.from({ length: 21 }, (_, index) => ({
 test.describe("W07 agent workspace smoke", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("directory page sizes, search, and simple profile use seeded agents", async ({
-    page,
-  }) => {
-    await installMockBridge(page, { managedAgents });
-    await page.goto("/#/agents?rows=10", { waitUntil: "domcontentloaded" });
-    await expect(page).toHaveURL(/#\/agents\?rows=10$/);
-    const directory = page.getByTestId("agent-directory");
-    await expect(directory).toBeVisible();
-    await expect(directory.locator("tbody tr")).toHaveCount(10);
-    await expect(directory.getByText("Page 1 of 3")).toBeVisible();
-
-    await page.goto("/#/agents?rows=20", { waitUntil: "domcontentloaded" });
-    await expect(directory.locator("tbody tr")).toHaveCount(20);
-    await expect(directory.getByText("Page 1 of 2")).toBeVisible();
-
-    await page.goto("/#/agents?rows=30", { waitUntil: "domcontentloaded" });
-    await expect(directory.locator("tbody tr")).toHaveCount(21);
-    await expect(
-      directory.getByRole("button", { name: "Previous agent page" }),
-    ).toHaveCount(0);
-
-    await page.getByRole("textbox", { name: "Search agents" }).fill("Agent 12");
-    await expect(directory.locator("tbody tr")).toHaveCount(1);
-    await expect(
-      directory.getByText("Agent 12", { exact: true }),
-    ).toBeVisible();
-
-    await page.getByRole("textbox", { name: "Search agents" }).fill("");
-    await directory
-      .locator("tbody tr")
-      .first()
-      .locator("td")
-      .first()
-      .getByRole("button")
-      .click();
-    const profile = page.getByTestId("agent-profile");
-    await expect(profile).toBeVisible();
-    // The AI summary is part of the profile itself, and its technical support
-    // details stay collapsed behind one disclosure.
-    await expect(profile.getByRole("heading", { name: "AI" })).toBeVisible();
-    await expect(
-      page.getByTestId("agent-technical-details"),
-    ).not.toHaveAttribute("open", "");
-    await expect(
-      profile.getByRole("heading", { name: "System instructions" }),
-    ).toBeVisible();
-    for (const label of ["Tools & access", "Activity", "Advanced", "Memory"]) {
-      await expect(
-        profile.getByRole("button", { name: label, exact: true }),
-      ).toHaveCount(0);
-    }
-    const editor = profile.getByRole("textbox", {
-      name: "System instructions",
-    });
-    const original = await editor.inputValue();
-    await editor.fill("Discard this instruction change.");
-    await profile.getByRole("button", { name: "Cancel" }).click();
-    await expect(editor).toHaveValue(original);
-
-    await editor.fill("Persisted instruction change.");
-    await profile.getByRole("button", { name: "Save changes" }).click();
-    await expect(editor).toHaveValue("Persisted instruction change.");
-    await expect(
-      profile.getByRole("button", { name: "Save changes" }),
-    ).toBeDisabled();
-  });
-
   test("persona-linked instructions save into the definition they come from", async ({
     page,
   }) => {
     const pubkey =
       "0000000000000000000000000000000000000000000000000000000000000011";
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents: [
         {
           pubkey,
@@ -103,7 +36,7 @@ test.describe("W07 agent workspace smoke", () => {
         },
       ],
     });
-    await page.goto(`/#/agents?agent=${pubkey}&agentTab=instructions`, {
+    await page.goto(`/#/team/detail/${pubkey}`, {
       waitUntil: "domcontentloaded",
     });
 
@@ -142,7 +75,7 @@ test.describe("W07 agent workspace smoke", () => {
       "0000000000000000000000000000000000000000000000000000000000000011";
     const noor =
       "0000000000000000000000000000000000000000000000000000000000000012";
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents: [
         { pubkey: mina, name: "Mina", personaId: "shared", status: "stopped" },
         { pubkey: noor, name: "Noor", personaId: "shared", status: "stopped" },
@@ -155,7 +88,7 @@ test.describe("W07 agent workspace smoke", () => {
         },
       ],
     });
-    await page.goto(`/#/agents?agent=${mina}`, {
+    await page.goto(`/#/team/detail/${mina}`, {
       waitUntil: "domcontentloaded",
     });
 
@@ -219,7 +152,7 @@ test.describe("W07 agent workspace smoke", () => {
       id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`,
       name,
     }));
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents: [
         {
           pubkey: agentPubkey,
@@ -239,7 +172,7 @@ test.describe("W07 agent workspace smoke", () => {
       ],
       visualChannels,
     });
-    await page.goto(`/#/agents?agent=${agentPubkey}&agentTab=overview`, {
+    await page.goto(`/#/team/detail/${agentPubkey}`, {
       waitUntil: "domcontentloaded",
     });
 
@@ -286,11 +219,11 @@ test.describe("one-time Keychain key rescue card", () => {
   test("is offered once, moves the keys on click, then goes quiet", async ({
     page,
   }) => {
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents,
       keyRescueStatus: { offer: true, lockedAgents: locked, attempt: null },
     });
-    await page.goto("/#/agents", { waitUntil: "domcontentloaded" });
+    await page.goto("/#/team", { waitUntil: "domcontentloaded" });
     const card = page.getByTestId("key-rescue-card");
     await expect(card).toContainText("still in the Mac Keychain");
     await expect(card).toContainText("choose Always Allow");
@@ -306,7 +239,7 @@ test.describe("one-time Keychain key rescue card", () => {
   test("after a denied attempt lists the agents and the delete and add again path", async ({
     page,
   }) => {
-    await installMockBridge(page, {
+    await installTeamBridge(page, {
       managedAgents,
       keyRescueStatus: {
         offer: false,
@@ -320,7 +253,7 @@ test.describe("one-time Keychain key rescue card", () => {
         },
       },
     });
-    await page.goto("/#/agents", { waitUntil: "domcontentloaded" });
+    await page.goto("/#/team", { waitUntil: "domcontentloaded" });
     const card = page.getByTestId("key-rescue-card");
     await expect(card).toContainText("did not let Colony read");
     await expect(page.getByTestId("key-rescue-agents")).toContainText(
@@ -332,9 +265,9 @@ test.describe("one-time Keychain key rescue card", () => {
   });
 
   test("shows nothing when there is nothing to rescue", async ({ page }) => {
-    await installMockBridge(page, { managedAgents });
-    await page.goto("/#/agents", { waitUntil: "domcontentloaded" });
-    await expect(page.getByTestId("agent-directory")).toBeVisible();
+    await installTeamBridge(page, { managedAgents });
+    await page.goto("/#/team", { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("company-team-screen")).toBeVisible();
     await expect(page.getByTestId("key-rescue-card")).toHaveCount(0);
   });
 });

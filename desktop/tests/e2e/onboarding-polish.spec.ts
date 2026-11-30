@@ -25,7 +25,7 @@ async function capture(page: Page, name: string) {
   });
 }
 for (const size of sizes) {
-  test(`Today and Team share one header at ${size.width}`, async ({
+  test(`Team shares the shell header at ${size.width}`, async ({
     page,
     context,
   }) => {
@@ -33,7 +33,7 @@ for (const size of sizes) {
     if (process.env.POLISH_REFERENCE_URL) {
       const reference = await context.newPage();
       await reference.setViewportSize(size);
-      for (const route of ["today", "team", "channel", "thread"]) {
+      for (const route of ["team", "channel", "thread"]) {
         await reference.goto(`${process.env.POLISH_REFERENCE_URL}#${route}`);
         await reference.evaluate(() => document.fonts.ready);
         await capture(reference, `reference-${route}-${size.width}`);
@@ -45,18 +45,6 @@ for (const size of sizes) {
       referenceWorkspace: true,
       referenceSidebarShell: true,
     });
-    await page.goto("/#/today");
-    const needs = page.getByRole("region", { name: "Needs me" });
-    await expect(needs).toBeVisible();
-    if (!before) {
-      await expect(
-        page.getByRole("heading", { name: "Today", exact: true }),
-      ).toBeVisible();
-      await expect(
-        needs.getByText("0 open decisions", { exact: true }),
-      ).toBeVisible();
-    }
-    await capture(page, `today-${size.width}`);
     await page.goto("/#/team");
     const team = page.getByTestId("company-team-screen");
     await expect(team).toBeVisible();
@@ -70,9 +58,9 @@ for (const size of sizes) {
       const back = await chrome.getByTestId("global-back").boundingBox();
       expect(header).not.toBeNull();
       expect(back).not.toBeNull();
-      expect(back!.y).toBeGreaterThanOrEqual(header!.y);
-      expect(back!.y + back!.height).toBeLessThanOrEqual(
-        header!.y + header!.height,
+      expect(back?.y).toBeGreaterThanOrEqual(header?.y);
+      expect(back?.y + back?.height).toBeLessThanOrEqual(
+        header?.y + header?.height,
       );
     }
     await capture(page, `team-${size.width}`);
@@ -172,7 +160,7 @@ for (const size of sizes) {
       expect(geometry.copyBottom).toBeLessThanOrEqual(geometry.composerTop);
       const box = await banner.boundingBox();
       expect(box).not.toBeNull();
-      expect(box!.y + box!.height).toBeLessThanOrEqual(geometry.composerTop);
+      expect(box?.y + box?.height).toBeLessThanOrEqual(geometry.composerTop);
       expect(geometry.height).toBeLessThanOrEqual(2 * geometry.lineHeight + 1);
     }
     await capture(page, `welcome-thread-${size.width}`);

@@ -13,10 +13,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel, profilePanel } from "../helpers/agentWorkspace";
 import { waitForAnimations } from "../helpers/animations";
 
 const SHOTS = "test-results/restart-diff-screenshots";
@@ -76,7 +73,6 @@ const STANDALONE_AGENT = {
 
 async function gotoAgentsView(page: import("@playwright/test").Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openAgentsDirectoryView(page);
 }
 
 test.describe("restart-diff screenshots", () => {
@@ -104,7 +100,7 @@ test.describe("restart-diff screenshots", () => {
     // Open the profile panel by deep link  -  opens on Info tab by default
     await openAgentProfilePanel(page, STANDALONE_AGENT.pubkey);
 
-    const panel = page.getByTestId("user-profile-panel");
+    const panel = profilePanel(page);
     await expect(panel).toBeVisible({ timeout: 10_000 });
 
     // Tab-independent badge: visible even on the Info tab (not only Runtime)

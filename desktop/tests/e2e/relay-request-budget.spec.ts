@@ -159,11 +159,6 @@ test("primary route journey records bounded relay request windows", async ({
   windows.push(await captureWindow(page, "startup", journeyStartedAt));
 
   let startedAt = await page.evaluate(() => Date.now());
-  await page.getByRole("button", { name: "Today", exact: true }).click();
-  await expect(page).toHaveURL(/#\/today$/);
-  windows.push(await captureWindow(page, "today", startedAt));
-
-  startedAt = await page.evaluate(() => Date.now());
   await page.getByTestId("channel-general").click();
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general", 47032);
@@ -265,12 +260,6 @@ test("primary route journey records bounded relay request windows", async ({
   await page.getByTestId("sidebar-company-team").click();
   await expect(page).toHaveURL(/#\/team$/);
   windows.push(await captureWindow(page, "team", startedAt));
-
-  startedAt = await page.evaluate(() => Date.now());
-  await openSidebarGroup(page, "company");
-  await page.getByTestId("sidebar-company-work").click();
-  await expect(page).toHaveURL(/#\/work$/);
-  windows.push(await captureWindow(page, "work", startedAt));
 
   startedAt = await page.evaluate(() => Date.now());
   await page.goto(`/#/asks/${askChannelId}/${ASK_ID}`);

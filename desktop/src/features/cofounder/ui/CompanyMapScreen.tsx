@@ -24,8 +24,6 @@ import { workerEffectiveStatus } from "../cofounderRecords";
 import { FUNCTION_ORDER } from "../functions";
 import { useNeedsYouSummary } from "../needsYouSummary";
 import { useWhatsAppStatusQuery } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
-import { operationsMapWorkflows } from "../companyMapOperations";
-import { usePlaybooksQuery } from "../playbookHooks";
 import {
   companyMapScoutChannelId,
   companyMapScoutPubkey,
@@ -41,6 +39,7 @@ import { startPrebuiltHireAgent } from "../prebuiltHireStartup";
 
 import { CompanyMapBoard } from "./companyMap/CompanyMapBoard";
 import { PrebuiltHeadHireDialog } from "./PrebuiltHeadHireDialog";
+import { useCompanyMapHeadChat } from "./companyMap/useCompanyMapHeadChat";
 import type { CompanyMapWindowJob } from "../companyMapJobRoutes";
 
 export function CompanyMapScreen({
@@ -77,7 +76,6 @@ export function CompanyMapScreen({
   const mapShellEnabled = useMapShellEnabled();
   const enabled = settingsQuery.data?.settings.enabled ?? mapShellEnabled;
   const whatsappStatus = useWhatsAppStatusQuery(enabled);
-  const playbooksQuery = usePlaybooksQuery(Boolean(activeCommunity));
   const channelsQuery = useChannelsQuery({ enabled: Boolean(activeCommunity) });
   const accessQuery = useCompanyAccessQuery(communityId);
   const managedAgentsQuery = useManagedAgentsQuery({
@@ -255,31 +253,11 @@ export function CompanyMapScreen({
     attemptedAutomaticHiresRef.current.add(attemptKey);
     setHireFunctionId(automaticHire.functionId);
   }, [automaticHire, communityId, hireFunctionId]);
-  const operationsWorkflows = useMemo(
-    () =>
-      operationsMapWorkflows({
-        jobs: playbooksQuery.data?.jobs ?? [],
-        playbooks: playbooksQuery.data?.playbooks ?? [],
-      }),
-    [playbooksQuery.data],
-  );
   const scoutChannelId = useMemo(
     () => companyMapScoutChannelId(channelsQuery.data, scoutPubkey),
     [channelsQuery.data, scoutPubkey],
   );
-  const clientChannelId = useMemo(() => {
-    const scopedId = activeCommunity?.clientChannelId?.toLowerCase();
-    if (!scopedId) return null;
-    return (
-      channelsQuery.data?.find(
-        (channel) =>
-          channel.isMember &&
-          channel.channelType === "stream" &&
-          channel.visibility === "private" &&
-          channel.id.toLowerCase() === scopedId,
-      )?.id ?? null
-    );
-  }, [activeCommunity?.clientChannelId, channelsQuery.data]);
+  const openHeadChat = useCompanyMapHeadChat();
   const liveFunctionIds = useMemo(() => {
     const runningParentPubkeys = new Set(
       (workerRunsQuery.data ?? [])
@@ -379,9 +357,7 @@ export function CompanyMapScreen({
         mapWindowJob={mapWindowJob}
         onMapWindowClose={onMapWindowClose}
         onMapWindowFit={onMapWindowFit}
-        clientChannelId={clientChannelId}
-        operationsWorkflows={operationsWorkflows}
-        scoutChannelId={scoutChannelId}
+        onOpenHeadChat={openHeadChat}
         summary={needsYouSummary.data}
         whatsAppChannelId={whatsappStatus.data?.outreachChannelId}
       />

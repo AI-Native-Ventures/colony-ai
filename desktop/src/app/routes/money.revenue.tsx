@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { MoneyRouteScreen } from "@/features/money/MoneyScreens";
+
+import { redirectToMapHome } from "@/app/navigation/cutScreenRedirect";
 
 export const Route = createFileRoute("/money/revenue")({
-  component: () => <MoneyRouteScreen section="revenue" />,
+  beforeLoad: redirectToMapHome,
 });

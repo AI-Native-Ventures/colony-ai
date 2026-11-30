@@ -31,7 +31,6 @@ const OWNER_PUBKEY = "deadbeef".repeat(8);
 const PLANE_TREE_PARTY_ID = REFERENCE_PROSPECT_IDS["form-field"];
 const APPROVAL_CARD_ID = "7f3c2a91-4b1d-4a2f-8e63-2d90a74ce112";
 const PAYSTACK_CARD_ID = "6a2f7c13-d4e8-4b91-9a05-3c7d8e1f2046";
-const API_KEY_CANARY = "sk_test_money_rails_secret_never_echo";
 const NOTICE_ADDRESS =
   "https://horizon-labs.colony.ainative.ventures/hooks/pay/7f3c2a91";
 const RELAY_SECRET = generateSecretKey();
@@ -74,7 +73,7 @@ const PAYMENT_CARD: MoneyLinkCard = {
   browserGrant: null,
 };
 
-const PAYSTACK_CARD: MoneyLinkCard = {
+const _PAYSTACK_CARD: MoneyLinkCard = {
   ...PAYMENT_CARD,
   id: PAYSTACK_CARD_ID,
   headEventId: "paystack-link-head-v1",
@@ -556,27 +555,6 @@ async function openScoutDm(page: Page) {
   await waitForLiveSubscription(page, "Scout");
 }
 
-async function openMoneySettings(page: Page) {
-  const isMobile = await page.evaluate(() => window.innerWidth < 600);
-  const mobileTrigger = page.getByTestId("mobile-open-navigation");
-  if (isMobile) {
-    await expect(mobileTrigger).toBeVisible();
-    await mobileTrigger.click();
-    const sidebar = page.getByRole("dialog", { name: "Sidebar" });
-    await expect(sidebar).toBeVisible();
-    await sidebar.getByTestId("sidebar-settings").click();
-  } else {
-    await page.getByTestId("open-settings").click();
-    await page.getByTestId("profile-popover-settings").click();
-  }
-  await expect(page.getByTestId("settings-view")).toBeVisible();
-  const business = page.getByTestId("settings-group-business");
-  await business.click();
-  const tab = page.getByTestId("settings-inner-money-calendar");
-  await tab.click();
-  await expect(page.getByTestId("settings-panel-money-calendar")).toBeVisible();
-}
-
 async function capture(page: Page, filename: string) {
   const path = resolve("test-results/screenshots/money-rails-pay-ui", filename);
   mkdirSync(dirname(path), { recursive: true });
@@ -783,231 +761,6 @@ test("every payment link state is shown in a message attachment", async ({
       await expect(locator).toContainText(
         "Confirmed by Yoco, not just reported",
       );
-  }
-});
-
-test("provider connect dialog keeps API key masked and never returns it", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 1180 });
-  await installMoneyRailsMock(page, "light");
-  await page.goto("/#/today");
-  await openMoneySettings(page);
-  await page.getByTestId("money-rail-add-provider").click();
-
-  const dialog = page.getByTestId("money-rail-connect-dialog");
-  await expect(dialog).toBeVisible();
-  await dialog.getByLabel("Provider").fill("CopperPay");
-  await dialog.getByLabel("Use an API key").check();
-  await dialog.getByLabel("Provider API host").fill("api.copperpay.example");
-  const keyField = dialog.getByTestId("money-rail-api-key");
-  await expect(keyField).toHaveAttribute("type", "password");
-  await expect(dialog).toContainText("Locked to api.copperpay.example");
-  await keyField.fill(API_KEY_CANARY);
-  await expect(dialog).not.toContainText(API_KEY_CANARY);
-  await expect(
-    dialog.getByRole("textbox", { name: "Payment notice address" }),
-  ).toHaveValue("Available after connecting");
-  await capture(page, "MRPaymentConnect-1440-light.png");
-
-  await dialog.getByTestId("money-rail-connect-provider").click();
-  await expect(dialog).toBeVisible();
-  await expect(keyField).toHaveValue("");
-  await expect(
-    dialog.getByRole("textbox", { name: "Payment notice address" }),
-  ).toHaveValue(NOTICE_ADDRESS);
-  await expect(
-    page.getByTestId("money-rail-connection-connection-copperpay"),
-  ).toBeVisible();
-  await expect(page.locator("body")).not.toContainText(API_KEY_CANARY);
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  const actions = await page.evaluate(
-    () => (window as MoneyRailsWindow).__BUZZ_E2E_MONEY_RAILS_ACTIONS__ ?? [],
-  );
-  expect(actions).toEqual([
-    {
-      type: "connect",
-      provider: "CopperPay",
-      host: "api.copperpay.example",
-      route: "api",
-      hadApiKey: true,
-    },
-  ]);
-  expect(JSON.stringify(actions)).not.toContain(API_KEY_CANARY);
-});
-
-test("Paystack connection, Scout approval, and a verified notice reach the customer record", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 1180 });
-  await installMoneyRailsMock(
-    page,
-    "light",
-    { paymentLinks: [], connections: [] },
-    "unpaid",
-  );
-  await page.goto("/#/today");
-  await openMoneySettings(page);
-  await page.getByTestId("money-rail-add-provider").click();
-
-  const dialog = page.getByTestId("money-rail-connect-dialog");
-  await dialog.getByLabel("Provider").fill("Paystack");
-  await dialog.getByLabel("Use an API key").check();
-  await dialog.getByLabel("Provider API host").fill("api.paystack.co");
-  const keyField = dialog.getByTestId("money-rail-api-key");
-  await expect(keyField).toHaveAttribute("type", "password");
-  await expect(dialog).toContainText("Locked to api.paystack.co");
-  await keyField.fill(API_KEY_CANARY);
-  await dialog.getByTestId("money-rail-connect-provider").click();
-  await expect(keyField).toHaveValue("");
-  await expect(page.locator("body")).not.toContainText(API_KEY_CANARY);
-  await expect(
-    page.getByTestId("money-rail-connection-connection-paystack"),
-  ).toBeVisible();
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-
-  await openScoutDm(page);
-  await page.evaluate((card) => {
-    const publish = (window as MoneyRailsWindow)
-      .__BUZZ_E2E_MONEY_RAILS_PUBLISH_CARD__;
-    if (!publish) throw new Error("The mock relay card publisher is missing.");
-    publish(card);
-  }, PAYSTACK_CARD);
-  const scoutMessage = await emitMockMessage(
-    page,
-    "I prepared the Paystack deposit link for Plane Tree. Please review it.",
-    { cardId: PAYSTACK_CARD_ID, pubkey: REFERENCE_AGENTS.scout.pubkey },
-  );
-  if (!scoutMessage?.id)
-    throw new Error("Scout's payment link was not posted.");
-  await revealMockMessage(page, scoutMessage.id);
-
-  const card = page.getByTestId(`money-rail-card-${PAYSTACK_CARD_ID}`);
-  await expect(card).toBeVisible();
-  await expect(card).toHaveAttribute("data-state", "needs_you");
-  await expect(card).toContainText("Paystack, through its API");
-  await expect(card).toContainText("Needs you");
-  await card.getByTestId(`money-rail-approve-${PAYSTACK_CARD_ID}`).click();
-  await expect(card).toHaveAttribute("data-state", "sent");
-
-  await page.evaluate(
-    (input) => {
-      const applyNotice = (window as MoneyRailsWindow)
-        .__BUZZ_E2E_MONEY_RAILS_APPLY_VERIFIED_NOTICE__;
-      if (!applyNotice)
-        throw new Error("The mock relay notice publisher is missing.");
-      applyNotice(input);
-    },
-    { linkId: PAYSTACK_CARD_ID, providerReference: "pay_test_1042" },
-  );
-  await expect(card).toHaveAttribute("data-state", "paid");
-  await expect(card).toContainText("Confirmed by Paystack, not just reported");
-
-  await page.goto(`/#/clients/record/${PLANE_TREE_PARTY_ID}`);
-  await expect(page.getByTestId("customer-record-screen")).toBeVisible();
-  const customerPayment = page
-    .getByTestId("customer-payment-links")
-    .getByTestId(`customer-payment-link-${PAYSTACK_CARD_ID}`);
-  await expect(customerPayment).toContainText("Paid");
-  await expect(customerPayment).toContainText("Confirmed by Paystack");
-
-  const actions = await page.evaluate(
-    () => (window as MoneyRailsWindow).__BUZZ_E2E_MONEY_RAILS_ACTIONS__ ?? [],
-  );
-  expect(actions).toEqual([
-    {
-      type: "connect",
-      provider: "Paystack",
-      host: "api.paystack.co",
-      route: "api",
-      hadApiKey: true,
-    },
-    {
-      type: "approve",
-      linkId: PAYSTACK_CARD_ID,
-      headEventId: "paystack-link-head-v1",
-    },
-  ]);
-  expect(JSON.stringify(actions)).not.toContain(API_KEY_CANARY);
-  expect(JSON.stringify(actions)).not.toMatch(/refund|payout|transfer/iu);
-});
-
-test("payment board screenshots cover connect and customer states across themes and sizes", async ({
-  browser,
-}) => {
-  test.setTimeout(180_000);
-  for (const theme of ["light", "dark"] as const) {
-    for (const viewport of [
-      { width: 1440, height: 1180, suffix: "1440" },
-      { width: 390, height: 844, suffix: "390" },
-    ]) {
-      const context = await browser.newContext({
-        viewport: { width: viewport.width, height: viewport.height },
-        colorScheme: theme,
-      });
-      try {
-        const page = await context.newPage();
-        await installMoneyRailsMock(page, theme);
-        await page.goto("/#/today");
-        await openMoneySettings(page);
-        if (viewport.width < 600) {
-          await expect(
-            page.getByRole("dialog", { name: "Sidebar" }),
-          ).toBeHidden();
-          await expect(
-            page.getByTestId("settings-panel-money-calendar"),
-          ).toBeVisible();
-        }
-        await page.getByTestId("money-rail-add-provider").click();
-        const dialog = page.getByTestId("money-rail-connect-dialog");
-        await dialog.getByLabel("Provider").fill("Paystack");
-        await dialog.getByLabel("Use an API key").check();
-        await dialog.getByLabel("Provider API host").fill("api.paystack.co");
-        const keyField = dialog.getByTestId("money-rail-api-key");
-        await keyField.fill(API_KEY_CANARY);
-        await keyField.evaluate((element: HTMLInputElement) => element.blur());
-        await dialog
-          .locator(".cf-money-rail-dialog-body")
-          .evaluate((element) => {
-            element.scrollTop = 0;
-          });
-        await dialog.evaluate((element) => {
-          element.scrollTop = 0;
-        });
-        await capture(page, `MRPaymentConnect-${viewport.suffix}-${theme}.png`);
-      } finally {
-        await context.close();
-      }
-
-      const customerContext = await browser.newContext({
-        viewport: { width: viewport.width, height: viewport.height },
-        colorScheme: theme,
-      });
-      try {
-        const page = await customerContext.newPage();
-        const screenshotSnapshot = {
-          ...INITIAL_SNAPSHOT,
-          paymentLinks: INITIAL_SNAPSHOT.paymentLinks.filter(
-            (card) =>
-              card.state === "paid" || card.state === "payment_reported",
-          ),
-        };
-        await installMoneyRailsMock(page, theme, screenshotSnapshot, true);
-        await page.goto(`/#/clients/record/${PLANE_TREE_PARTY_ID}`);
-        await expect(page.getByTestId("customer-record-screen")).toBeVisible();
-        const links = page.getByTestId("customer-payment-links");
-        await expect(links).toContainText("Paid");
-        await expect(links).toContainText("Check");
-        if (viewport.width < 600) {
-          await links.evaluate((element) =>
-            element.scrollIntoView({ block: "start", inline: "nearest" }),
-          );
-        }
-        await capture(page, `MRPaymentPaid-${viewport.suffix}-${theme}.png`);
-      } finally {
-        await customerContext.close();
-      }
-    }
   }
 });
 

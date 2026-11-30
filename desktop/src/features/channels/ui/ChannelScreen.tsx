@@ -24,7 +24,6 @@ import type { OutreachDeskTab } from "@/features/channels/ui/ChannelWorkspaceTab
 import { OutreachDeskWorkspace } from "@/features/whatsapp-outreach/OutreachDeskWorkspace";
 import {
   MapOutreachDeskProvider,
-  MapOutreachDeskWorkArea,
 } from "@/features/whatsapp-outreach/MapOutreachDesk";
 import { WorkAreaLayout } from "@/features/workarea/dock/WorkAreaLayout";
 import { MembersSidebar } from "@/features/channels/ui/MembersSidebar";
@@ -104,7 +103,6 @@ export function ChannelScreen({
   currentProfile,
   initialWhatsAppContactWaId,
   initialWhatsAppDeskTab,
-  initialOutreachWorkArea,
   headerEndActions, idleAuxiliaryPanel,
   idleAuxiliaryHeaderActions, idleAuxiliaryOverridesThread,
   idleAuxiliaryTitle,
@@ -806,14 +804,7 @@ export function ChannelScreen({
     ],
   );
   const outreachWorkspaceContent =
-    mapOutreachDesk && initialOutreachWorkArea && activeChannel ? (
-      <MapOutreachDeskWorkArea
-        channelId={activeChannel.id}
-        currentPubkey={currentPubkey}
-        isArchived={Boolean(activeChannel.archivedAt)}
-        view={initialOutreachWorkArea}
-      />
-    ) : isOutreachChannel &&
+    isOutreachChannel &&
     (outreachTab === "needs-you" ||
       outreachTab === "pipeline" ||
       outreachTab === "chats") ? (
