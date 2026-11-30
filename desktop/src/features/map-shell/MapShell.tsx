@@ -12,8 +12,6 @@ import {
   setCompanyMapOpenPart,
   useCompanyMapOpenPart,
 } from "@/features/cofounder/companyMapOpenPart";
-import { WorkspaceMark } from "@/features/communities/ui/WorkspaceMark";
-import { WorkspaceSwitcherMenu } from "@/features/communities/ui/WorkspaceSwitcherMenu";
 import type { Community } from "@/features/communities/types";
 import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
 import { ProfilePopover } from "@/features/profile/ui/ProfilePopover";
@@ -51,6 +49,7 @@ import {
 import { HeadingPlusButton } from "./ChatMenuParts";
 import type { ChannelRowActions } from "./ChatRowMenu";
 import { MapShellUpdateButton } from "./MapShellUpdateButton";
+import { MapWorkspaceSwitcher } from "./MapWorkspaceSwitcher";
 import "./MapShell.css";
 
 type MapShellProps = {
@@ -387,9 +386,6 @@ export function MapShell({
             channelName: activeChannel?.name,
           });
   const activePart = trail && "part" in trail ? trail.part : undefined;
-  const workspaceName = activeWorkspace?.name ?? "No workspace";
-  const workspaceInitial =
-    workspaceName.trim().slice(0, 1).toUpperCase() || "C";
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const handleMapClick = React.useCallback(() => {
     setCompanyMapOpenPart(null);
@@ -433,7 +429,7 @@ export function MapShell({
     >
       <div className="map-shell-left">
         {isHome ? (
-          <WorkspaceSwitcherMenu
+          <MapWorkspaceSwitcher
             activeWorkspace={activeWorkspace}
             onCopyWorkspaceLink={onCopyWorkspaceLink}
             onCreateWorkspace={onCreateWorkspace}
@@ -441,43 +437,6 @@ export function MapShell({
             onJoinWorkspace={onJoinWorkspace}
             onOpenWorkspaceSettings={onOpenWorkspaceSettings}
             onSwitchWorkspace={onSwitchWorkspace}
-            renderTrigger={({ open }) => (
-              <button
-                aria-expanded={open}
-                aria-haspopup="dialog"
-                aria-label={`Switch workspace, current workspace ${workspaceName}`}
-                className="map-shell-company-trigger"
-                data-testid="map-shell-company"
-                type="button"
-              >
-                <WorkspaceMark
-                  className="map-shell-company-mark"
-                  communityIconFit="contain"
-                  communityId={activeWorkspace?.id}
-                  dataTestId="map-shell-company-mark"
-                  fallbackContent={<span>{workspaceInitial}</span>}
-                  imageFit="contain"
-                  name={workspaceName}
-                  relayUrl={activeWorkspace?.relayUrl}
-                />
-                <span className="map-shell-company-name">{workspaceName}</span>
-              </button>
-            )}
-            renderWorkspaceMark={(workspace) => (
-              <WorkspaceMark
-                className="map-shell-workspace-choice-mark"
-                communityIconFit="contain"
-                communityId={workspace.id}
-                fallbackContent={
-                  <span>
-                    {workspace.name.trim().slice(0, 1).toUpperCase() || "C"}
-                  </span>
-                }
-                imageFit="contain"
-                name={workspace.name}
-                relayUrl={workspace.relayUrl}
-              />
-            )}
             workspaces={workspaces}
           />
         ) : (
