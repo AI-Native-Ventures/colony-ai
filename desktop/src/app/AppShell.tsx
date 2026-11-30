@@ -698,6 +698,7 @@ export function AppShell() {
       onInvitePeople={() => handleOpenSettings("community-members")}
       onJoinWorkspace={() => openWorkspaceDialog("join")}
       onNeedsYou={() => void goNeedsYou()}
+      onNewMessage={() => void goNewMessage()}
       onOpenChannel={handleSidebarChannelSelect}
       onOpenResult={handleOpenSearchResult}
       onOpenSearch={handleOpenSearch}

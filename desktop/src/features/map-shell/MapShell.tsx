@@ -48,6 +48,7 @@ import {
   ChatsMenu,
   ChatsMenuContent,
 } from "./ChatsMenu";
+import { HeadingPlusButton } from "./ChatMenuParts";
 import type { ChannelRowActions } from "./ChatRowMenu";
 import { MapShellUpdateButton } from "./MapShellUpdateButton";
 import "./MapShell.css";
@@ -66,6 +67,8 @@ type MapShellProps = {
   onCreateWorkspace: () => void;
   onGoHome: () => void;
   onInvitePeople: () => void;
+  /** The "+" beside Chats opens the new-message page. */
+  onNewMessage: () => void;
   onJoinWorkspace: () => void;
   onOpenChannel: (channelId: string) => void;
   onOpenResult: (hit: SearchHit, query: string) => void;
@@ -331,6 +334,7 @@ export function MapShell({
   onSwitchWorkspace,
   onTeam,
   onNeedsYou,
+  onNewMessage,
   presenceStatus,
   isPresencePending,
   profile,
@@ -416,6 +420,8 @@ export function MapShell({
     onOpenChannel,
     onOpenWhatsAppContact,
     onRemoveChat,
+    onBrowseChannels,
+    onNewMessage,
     rowActions,
   };
 
@@ -611,7 +617,17 @@ export function MapShell({
                 Search
               </button>
             </nav>
-            <h2 className="map-shell-group-heading">Channels</h2>
+            <div className="map-shell-group-heading-row">
+              <h2 className="map-shell-group-heading">Channels</h2>
+              <HeadingPlusButton
+                label="Browse channels"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onBrowseChannels();
+                }}
+                testId="map-shell-channels-plus"
+              />
+            </div>
             <div className="map-shell-mobile-channels">
               <ChannelsMenuContent
                 channels={channels}
@@ -626,10 +642,21 @@ export function MapShell({
                 unreadChannelIds={unreadChannelIds}
               />
             </div>
-            <h2 className="map-shell-group-heading">Chats</h2>
+            <div className="map-shell-group-heading-row">
+              <h2 className="map-shell-group-heading">Chats</h2>
+              <HeadingPlusButton
+                label="New message"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onNewMessage();
+                }}
+                testId="map-shell-chats-plus"
+              />
+            </div>
             <div className="map-shell-mobile-chats">
               <ChatsMenuContent
                 {...chatProps}
+                onNewMessage={undefined}
                 onOpenChannel={(channelId) => {
                   setMobileMenuOpen(false);
                   onOpenChannel(channelId);
