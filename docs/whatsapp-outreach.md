@@ -523,9 +523,13 @@ Cap range 0 to 1000. Takes effect immediately. Default 30 for a number added lat
 `colony whatsapp cap N`) sets that cap on EVERY number.
 `sendingPaused` is sent on its own to pause or resume all WhatsApp sending.
 `numberPause` is sent on its own (owner/admin) to pause or resume ONE number; the other numbers
-keep sending, and the rows of a contact that talks to the paused number wait for it. An unknown
-`connectionId` is refused. It is audited like the company wide pause, with the number as the
-object.
+keep sending, and the rows of a contact that talks to the paused number wait for it. A contact
+talks to a number once a message came in from it or a message to it may have arrived (a failed
+send does not count); a contact with no conversation has no number, so its first message goes
+from whichever sending number has the fewest new chats today. Migration 0078 repaired the
+contacts that migration 0074 had tied to the company's first number without a conversation.
+An unknown `connectionId` is refused. It is audited like the company wide pause, with the
+number as the object.
 `templateTitle` with `propose: false` renames (owner/admin only, max 80 characters, kept across
 syncs). With `propose: true` any owner, admin or Outreach member can suggest a title; nothing
 changes until an owner or admin renames. A `template_title_proposed` notice is posted in Outreach.

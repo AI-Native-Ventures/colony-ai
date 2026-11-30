@@ -20,7 +20,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
-import { KIND_WHATSAPP_CONTACT_UPDATE } from "@/shared/constants/kinds";
 import {
   type CallBriefDialogTarget,
   useCallAssigneeNames,
@@ -38,8 +37,8 @@ import {
   type WhatsAppContact,
   type WhatsAppStage,
 } from "./whatsappOutreachModels";
+import { useWhatsAppContactUpdate } from "./whatsappContactUpdate";
 import {
-  useWhatsAppCommand,
   useWhatsAppContactsQuery,
   useWhatsAppDraftsQuery,
   useWhatsAppStageCountsQuery,
@@ -56,7 +55,9 @@ import {
   WHATSAPP_STAGE_LABELS,
 } from "./whatsappOutreachStages";
 import {
-  customerRecordForContact,
+  buildCustomerRecordIndex,
+  createOutreachIdentityResolver,
+  customerRecordFromIndex,
   customerRecordNextStep,
   resolveOutreachContactIdentity,
 } from "./outreachDeskUtils";
@@ -131,7 +132,30 @@ function relativeContactDay(value: string | null): string | null {
   return `${days} days ago`;
 }
 
-function PipelineCard({
+/** The latest function under a reference that never changes, so memoized cards stay still. */
+function useStableCallback<Args extends unknown[], Result>(
+  callback: (...args: Args) => Result,
+): (...args: Args) => Result {
+  const latest = React.useRef(callback);
+  latest.current = callback;
+  return React.useCallback((...args: Args) => latest.current(...args), []);
+}
+
+/** Clears the drop highlight on every column. Set on the element, never in React state. */
+function clearDropTargets(from: Element) {
+  for (const node of from
+    .closest(".c3wa-pipeline-columns")
+    ?.querySelectorAll("[data-drop-target]") ?? []) {
+    node.removeAttribute("data-drop-target");
+  }
+}
+
+/**
+ * One card. Memoized: with hundreds of cards in a column, a drag, a drop or one contact
+ * changing must redraw only the card that changed, so every prop is a value or a reference
+ * that stays the same while the card does.
+ */
+const PipelineCard = React.memo(function PipelineCard({
   assigneeName,
   canApprove,
   contact,
@@ -140,7 +164,6 @@ function PipelineCard({
   hasDraft,
   identity,
   customerStep,
-  busy,
   onEditCallBrief,
   onMove,
   onOpenChat,
@@ -158,7 +181,6 @@ function PipelineCard({
   hasDraft: boolean;
   identity: ReturnType<typeof resolveOutreachContactIdentity>;
   customerStep: string | null;
-  busy: boolean;
   onEditCallBrief: (contact: WhatsAppContact) => void;
   onMove: (contact: WhatsAppContact, stage: WhatsAppStage) => void;
   onOpenChat: (waId: string) => void;
@@ -194,9 +216,14 @@ function PipelineCard({
       className="c3wa-pipeline-card"
       data-testid={`outreach-pipeline-card-${contact.waId}`}
       draggable={canEdit}
+      onDragEnd={(event) => {
+        event.currentTarget.classList.remove("is-dragging");
+        clearDropTargets(event.currentTarget);
+      }}
       onDragStart={(event) => {
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData("text/plain", contact.waId);
+        event.currentTarget.classList.add("is-dragging");
       }}
     >
       <div className="c3wa-pipeline-card-head">
@@ -224,7 +251,6 @@ function PipelineCard({
                 aria-label={`Move ${primaryName} to another stage`}
                 className="c3wa-pipeline-move-trigger"
                 data-testid={`outreach-move-${contact.waId}`}
-                disabled={busy}
                 size="sm"
                 type="button"
                 variant="outline"
@@ -237,7 +263,7 @@ function PipelineCard({
               {WHATSAPP_MANUAL_STAGES.map((stage) => (
                 <DropdownMenuItem
                   key={stage}
-                  disabled={stage === contact.stage || busy}
+                  disabled={stage === contact.stage}
                   onSelect={() => onMove(contact, stage)}
                 >
                   {WHATSAPP_STAGE_LABELS[stage]}
@@ -246,10 +272,7 @@ function PipelineCard({
               {readyToCall || contact.callBrief ? (
                 <>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    disabled={busy}
-                    onSelect={() => onEditCallBrief(contact)}
-                  >
+                  <DropdownMenuItem onSelect={() => onEditCallBrief(contact)}>
                     Edit call brief
                   </DropdownMenuItem>
                 </>
@@ -347,7 +370,7 @@ function PipelineCard({
       )}
     </article>
   );
-}
+});
 
 export function OutreachPipeline({
   channelIsMember,
@@ -369,9 +392,8 @@ export function OutreachPipeline({
   const customerAction = useCustomerRecordAction();
   const membership = useMyRelayMembershipLookupQuery();
   const profile = useProfileQuery();
-  const command = useWhatsAppCommand();
+  const updateContact = useWhatsAppContactUpdate();
   const [searchTerm, setSearchTerm] = React.useState("");
-  const [busyWaId, setBusyWaId] = React.useState<string | null>(null);
   const [actionError, setActionError] = React.useState("");
   const [callBriefTarget, setCallBriefTarget] =
     React.useState<CallBriefDialogTarget | null>(null);
@@ -388,32 +410,54 @@ export function OutreachPipeline({
     isManagedAgent: Boolean(profile.data?.ownerPubkey),
     ownerPubkey: profile.data?.ownerPubkey,
   });
-  const contacts = contactsQuery.data ?? [];
+  const contacts = React.useMemo(
+    () => contactsQuery.data ?? [],
+    [contactsQuery.data],
+  );
   const assigneeNameFor = useCallAssigneeNames(contacts);
   const designerNameFor = useDesignerNames(contacts);
-  const drafts = draftsQuery.data ?? [];
-  const draftIds = new Set(drafts.map((draft) => draft.waId));
-  const search = searchTerm.trim().toLocaleLowerCase();
-  const eligible = contacts.filter((contact) => {
-    const inPipeline =
-      isWhatsAppPipelineStage(pipelineStage(contact)) ||
-      contact.stage === "no_thanks" ||
-      contact.stage === "stopped" ||
-      contact.stage === "not_on_whatsapp";
-    const identity = resolveOutreachContactIdentity(contact, business.records);
-    return (
-      inPipeline &&
-      (!search ||
-        `${identity.displayName} ${contact.e164} ${contact.profileName ?? ""}`
-          .toLocaleLowerCase()
-          .includes(search))
-    );
-  });
-  const pipelineContacts = eligible.filter((contact) =>
-    isWhatsAppPipelineStage(pipelineStage(contact)),
+  const drafts = draftsQuery.data;
+  const draftIds = React.useMemo(
+    () => new Set((drafts ?? []).map((draft) => draft.waId)),
+    [drafts],
   );
+  const search = searchTerm.trim().toLocaleLowerCase();
+  // Everything below is worked out once per change of the list, the records or the search, not
+  // once per draw: a drag or a dialog opening must not walk hundreds of contacts again.
+  const identityOf = React.useRef(createOutreachIdentityResolver()).current;
+  const { eligible, byStage } = React.useMemo(() => {
+    const eligibleContacts = contacts.filter((contact) => {
+      const inPipeline =
+        isWhatsAppPipelineStage(pipelineStage(contact)) ||
+        contact.stage === "no_thanks" ||
+        contact.stage === "stopped" ||
+        contact.stage === "not_on_whatsapp";
+      if (!inPipeline) return false;
+      if (!search) return true;
+      const identity = identityOf(contact, business.records);
+      return `${identity.displayName} ${contact.e164} ${contact.profileName ?? ""}`
+        .toLocaleLowerCase()
+        .includes(search);
+    });
+    const grouped = new Map<WhatsAppStage, WhatsAppContact[]>();
+    for (const contact of eligibleContacts) {
+      const stage = pipelineStage(contact);
+      if (!isWhatsAppPipelineStage(stage)) continue;
+      const column = grouped.get(stage);
+      if (column) column.push(contact);
+      else grouped.set(stage, [contact]);
+    }
+    return {
+      eligible: eligibleContacts,
+      byStage: grouped,
+    };
+  }, [business.records, contacts, identityOf, search]);
   const collapsedStages = ["no_thanks", "stopped", "not_on_whatsapp"] as const;
-  const records = customerRecords.data ?? [];
+  const records = customerRecords.data;
+  const recordIndex = React.useMemo(
+    () => buildCustomerRecordIndex(records ?? []),
+    [records],
+  );
   const stageTotal = (stage: WhatsAppStage, loadedCount: number) =>
     pipelineStageTotal({
       stage,
@@ -421,35 +465,41 @@ export function OutreachPipeline({
       searching: search.length > 0,
       counts: stageCounts,
     });
+  const stableOpenChat = useStableCallback(onOpenChat);
+  const stableOpenLead = useStableCallback(onOpenLead);
+  const stableMove = useStableCallback(
+    (contact: WhatsAppContact, stage: WhatsAppStage) =>
+      void move(contact, stage),
+  );
+  const stableEditCallBrief = useStableCallback((contact: WhatsAppContact) =>
+    openCallBrief(contact, "edit"),
+  );
+  const stableRedoDesign = useStableCallback((contact: WhatsAppContact) =>
+    openDesignBrief(contact, "redo"),
+  );
   const renderPipelineCard = (contact: WhatsAppContact) => {
-    const businessIdentity = resolveOutreachContactIdentity(
+    const businessIdentity = identityOf(contact, business.records);
+    const record = customerRecordFromIndex(
       contact,
-      business.records,
+      businessIdentity,
+      recordIndex,
     );
-    const record = customerRecordForContact(contact, businessIdentity, records);
     return (
       <PipelineCard
         assigneeName={assigneeNameFor(contact.callBrief)}
         canApprove={canManage}
         canEdit={canEdit}
         contact={contact}
-        designerName={designerNameFor(contact.designBrief)}
         customerStep={customerRecordNextStep(record)}
+        designerName={designerNameFor(contact.designBrief)}
         hasDraft={draftIds.has(contact.waId)}
         identity={businessIdentity}
         key={contact.waId}
-        onEditCallBrief={(selectedContact) =>
-          openCallBrief(selectedContact, "edit")
-        }
-        onMove={(selectedContact, nextStage) =>
-          void move(selectedContact, nextStage)
-        }
-        onOpenChat={onOpenChat}
-        onOpenLead={onOpenLead}
-        onRedoDesign={(selectedContact) =>
-          openDesignBrief(selectedContact, "redo")
-        }
-        busy={busyWaId === contact.waId}
+        onEditCallBrief={stableEditCallBrief}
+        onMove={stableMove}
+        onOpenChat={stableOpenChat}
+        onOpenLead={stableOpenLead}
+        onRedoDesign={stableRedoDesign}
       />
     );
   };
@@ -481,8 +531,12 @@ export function OutreachPipeline({
     });
   }
 
+  /**
+   * Moves a lead. The card is in its new column before the relay is asked (see
+   * `useWhatsAppContactUpdate`); a refusal puts it back and says so in one line.
+   */
   async function move(contact: WhatsAppContact, stage: WhatsAppStage) {
-    if (!canEdit || busyWaId) return;
+    if (!canEdit || pipelineStage(contact) === stage) return;
     if (stage === "ready_to_call") {
       openCallBrief(contact, "ready");
       return;
@@ -495,43 +549,32 @@ export function OutreachPipeline({
       return;
     }
     setActionError("");
-    setBusyWaId(contact.waId);
     try {
+      let beforeSend: (() => Promise<void>) | undefined;
       if (stage === "call_booked") {
         if (customerRecords.isPending || customerRecords.isError) {
           throw new Error(
             "Customer records must load before booking this call.",
           );
         }
-        const identity = resolveOutreachContactIdentity(
-          contact,
-          business.records,
-        );
-        const record = customerRecordForContact(
-          contact,
-          identity,
-          customerRecords.data ?? [],
-        );
+        const identity = identityOf(contact, business.records);
+        const record = customerRecordFromIndex(contact, identity, recordIndex);
         if (record && customerAccess.canWrite) {
-          await customerAction.mutateAsync(
-            customerActions.recordMilestone(record, {
-              milestoneKind: "call_booked",
-              at: Math.floor(Date.now() / 1000),
-            }),
-          );
+          beforeSend = async () => {
+            await customerAction.mutateAsync(
+              customerActions.recordMilestone(record, {
+                milestoneKind: "call_booked",
+                at: Math.floor(Date.now() / 1000),
+              }),
+            );
+          };
         }
       }
-      await command(KIND_WHATSAPP_CONTACT_UPDATE, {
-        v: 1,
-        waId: contact.waId,
-        stage,
-      });
+      await updateContact(contact.waId, { stage }, beforeSend);
     } catch (cause) {
       setActionError(
         cause instanceof Error ? cause.message : "Could not move this contact.",
       );
-    } finally {
-      setBusyWaId(null);
     }
   }
 
@@ -541,9 +584,37 @@ export function OutreachPipeline({
   ) {
     if (!canEdit || stage === "queued") return;
     event.preventDefault();
+    clearDropTargets(event.currentTarget);
     const waId = event.dataTransfer.getData("text/plain");
     const contact = contacts.find((candidate) => candidate.waId === waId);
     if (contact) void move(contact, stage);
+  }
+
+  /**
+   * The column a card would land in lights up while it is over it. The light is an attribute
+   * set on the column itself, not React state: a drag fires these events many times a second,
+   * and none of them may redraw the cards.
+   */
+  function dropTargetHandlers(stage: WhatsAppStage) {
+    const accepts = canEdit && stage !== "queued";
+    return {
+      onDragEnter: (event: React.DragEvent<HTMLElement>) => {
+        if (!accepts) return;
+        event.preventDefault();
+        event.currentTarget.setAttribute("data-drop-target", "true");
+      },
+      onDragOver: (event: React.DragEvent<HTMLElement>) => {
+        if (!accepts) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+      },
+      onDragLeave: (event: React.DragEvent<HTMLElement>) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        event.currentTarget.removeAttribute("data-drop-target");
+      },
+      onDrop: (event: React.DragEvent<HTMLElement>) => handleDrop(event, stage),
+    };
   }
 
   if (
@@ -619,19 +690,14 @@ export function OutreachPipeline({
         aria-label="WhatsApp pipeline stages"
       >
         {WHATSAPP_PIPELINE_STAGES.map((stage) => {
-          const stageContacts = pipelineContacts.filter(
-            (contact) => pipelineStage(contact) === stage,
-          );
+          const stageContacts = byStage.get(stage) ?? [];
           return (
             <section
               aria-labelledby={`pipeline-heading-${stage}`}
               className="c3wa-pipeline-column"
               data-stage={stage}
               key={stage}
-              onDragOver={(event) => {
-                if (canEdit && stage !== "queued") event.preventDefault();
-              }}
-              onDrop={(event) => handleDrop(event, stage)}
+              {...dropTargetHandlers(stage)}
             >
               <header>
                 <h2 id={`pipeline-heading-${stage}`}>
@@ -661,9 +727,7 @@ export function OutreachPipeline({
         data-testid="outreach-pipeline-mobile-list"
       >
         {WHATSAPP_PIPELINE_STAGES.map((stage) => {
-          const stageContacts = pipelineContacts.filter(
-            (contact) => pipelineStage(contact) === stage,
-          );
+          const stageContacts = byStage.get(stage) ?? [];
           return (
             <details
               className="c3wa-pipeline-mobile-stage"
@@ -710,22 +774,12 @@ export function OutreachPipeline({
                     designerName={null}
                     customerStep={null}
                     hasDraft={draftIds.has(contact.waId)}
-                    identity={resolveOutreachContactIdentity(
-                      contact,
-                      business.records,
-                    )}
-                    onEditCallBrief={(selectedContact) =>
-                      openCallBrief(selectedContact, "edit")
-                    }
-                    onMove={(selectedContact, nextStage) =>
-                      void move(selectedContact, nextStage)
-                    }
-                    onOpenChat={onOpenChat}
-                    onOpenLead={onOpenLead}
-                    onRedoDesign={(selectedContact) =>
-                      openDesignBrief(selectedContact, "redo")
-                    }
-                    busy={busyWaId === contact.waId}
+                    identity={identityOf(contact, business.records)}
+                    onEditCallBrief={stableEditCallBrief}
+                    onMove={stableMove}
+                    onOpenChat={stableOpenChat}
+                    onOpenLead={stableOpenLead}
+                    onRedoDesign={stableRedoDesign}
                   />
                 )}
               </PipelineRevealList>

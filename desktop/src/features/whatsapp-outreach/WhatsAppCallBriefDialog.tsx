@@ -2,7 +2,6 @@ import * as React from "react";
 import { ExternalLink, UserRound } from "lucide-react";
 
 import { useIdentityQuery } from "@/shared/api/hooks";
-import { KIND_WHATSAPP_CONTACT_UPDATE } from "@/shared/constants/kinds";
 import { Button } from "@/shared/ui/button";
 import {
   Dialog,
@@ -23,10 +22,8 @@ import {
   type WhatsAppCallCloser,
 } from "./whatsappCallBrief";
 import type { WhatsAppContact } from "./whatsappOutreachModels";
-import {
-  useWhatsAppCallClosersQuery,
-  useWhatsAppCommand,
-} from "./whatsappOutreachQueries";
+import { useWhatsAppContactUpdate } from "./whatsappContactUpdate";
+import { useWhatsAppCallClosersQuery } from "./whatsappOutreachQueries";
 
 export type CallBriefDialogTarget = Readonly<{
   contact: WhatsAppContact;
@@ -112,7 +109,7 @@ function CallBriefForm({
   target: CallBriefDialogTarget;
   onClose: () => void;
 }) {
-  const command = useWhatsAppCommand();
+  const updateContact = useWhatsAppContactUpdate();
   const closersQuery = useWhatsAppCallClosersQuery(true);
   const myPubkey = useMyPubkey();
   const stored = target.contact.callBrief;
@@ -146,10 +143,8 @@ function CallBriefForm({
     setBusy(true);
     setError("");
     try {
-      await command(KIND_WHATSAPP_CONTACT_UPDATE, {
-        v: 1,
-        waId: target.contact.waId,
-        ...(ready ? { stage: "ready_to_call" } : {}),
+      await updateContact(target.contact.waId, {
+        ...(ready ? { stage: "ready_to_call" as const } : {}),
         ...(result.change ? { callBrief: result.change } : {}),
       });
     } catch (cause) {

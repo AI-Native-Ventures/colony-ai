@@ -98,7 +98,9 @@ const NEST_AGENTS_VERSION: u32 = 8;
 /// Version 28 adds handing a lead over for its call (`colony whatsapp stage
 /// <number> ready_to_call`, `colony whatsapp closers`): only a person gets a call.
 /// Version 29 adds the Website design section (`colony whatsapp design next`, `host-next`).
-const NEST_SKILL_VERSION: u32 = 29;
+/// Version 30 puts the whole design and hosting workflow in it (self-check, research, real
+/// photos, one fluid page, static site from the canvas, `~/.colony/site-host.json`).
+const NEST_SKILL_VERSION: u32 = 30;
 
 /// Prefix of the line that opens the managed section of AGENTS.md. Agents read
 /// this line, so it carries the product name.

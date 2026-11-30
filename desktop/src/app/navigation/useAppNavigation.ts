@@ -149,6 +149,13 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
+  /** The map with the hire chooser open: pick the part of the company to hire for. */
+  const goHireChooser = React.useCallback(
+    (behavior?: NavigationBehavior) =>
+      commitNavigation({ to: "/company/map", search: { hire: "1" } }, behavior),
+    [commitNavigation],
+  );
+
   const goHireConfigure = React.useCallback(
     (
       personaId: string,
@@ -393,6 +400,7 @@ export function useAppNavigation() {
     goTeamPause,
     goTeamArchive,
     goCompanyMap,
+    goHireChooser,
     goHireConfigure,
     goHireReview,
     goHireSuccess,

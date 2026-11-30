@@ -3996,6 +3996,25 @@
   font-weight: 700;
 }
 
+.c3wa-design-designer {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--c3wa-line2);
+  border-radius: 0.625rem;
+  background: var(--c3wa-card);
+}
+
+.c3wa-design-designer > p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: calc(13 * var(--colony-px));
+}
+
 .c3wa-design-link-row {
   display: flex;
   min-width: 0;
@@ -4169,6 +4188,17 @@
   border: 1px solid var(--c3wa-line);
   border-radius: 0.875rem;
   background: var(--c3wa-wash);
+}
+
+/* The column a dragged card would land in. Set as an attribute while dragging, not by React. */
+.c3wa-pipeline-column[data-drop-target="true"] {
+  border-color: var(--c3wa-accent);
+  background: var(--c3wa-accent-soft);
+  box-shadow: 0 0 0 2px var(--c3wa-accent);
+}
+
+.c3wa-pipeline-card.is-dragging {
+  opacity: 0.45;
 }
 
 .c3wa-pipeline-column > header {

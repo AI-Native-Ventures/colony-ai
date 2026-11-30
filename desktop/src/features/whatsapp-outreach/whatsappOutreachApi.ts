@@ -372,7 +372,7 @@ export async function loadWhatsAppTemplatesForNumber(
  * `waId` (it moved between pages while loading); contacts inside one page are all kept, in
  * order, even with equal `waId`s.
  */
-function contactLoad(
+export function contactLoad(
   contacts: WhatsAppContact[],
   truncated: boolean,
 ): WhatsAppContactLoad {
