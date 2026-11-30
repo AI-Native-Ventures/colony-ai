@@ -2,7 +2,6 @@ import * as React from "react";
 import { ExternalLink, Palette, Plus, X } from "lucide-react";
 
 import { useCommunities } from "@/features/communities/useCommunities";
-import { KIND_WHATSAPP_CONTACT_UPDATE } from "@/shared/constants/kinds";
 import { Button } from "@/shared/ui/button";
 import {
   Dialog,
@@ -28,11 +27,10 @@ import {
   type WhatsAppDesignBrief,
 } from "./whatsappDesignBrief";
 import { readLastDesigner, writeLastDesigner } from "./whatsappDesignerPick";
+import type { WhatsAppContactUpdate } from "./whatsappContactOptimistic";
 import type { WhatsAppContact } from "./whatsappOutreachModels";
-import {
-  useWhatsAppCommand,
-  useWhatsAppDesignersQuery,
-} from "./whatsappOutreachQueries";
+import { useWhatsAppContactUpdate } from "./whatsappContactUpdate";
+import { useWhatsAppDesignersQuery } from "./whatsappOutreachQueries";
 
 export type DesignBriefDialogTarget = Readonly<{
   contact: WhatsAppContact;
@@ -144,23 +142,19 @@ export function WhatsAppDesignCardActions({
   /** Leave out Open design and Open site when the surface already lists those links. */
   showLinks?: boolean;
 }) {
-  const command = useWhatsAppCommand();
+  const updateContact = useWhatsAppContactUpdate();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const state = designCardState(contact, { designerName, canApprove, canEdit });
   if (!state) return null;
 
-  async function send(payload: Record<string, unknown>) {
+  async function send(update: WhatsAppContactUpdate) {
     if (busy) return;
     setBusy(true);
     onBusyChange?.(true);
     setError("");
     try {
-      await command(KIND_WHATSAPP_CONTACT_UPDATE, {
-        v: 1,
-        waId: contact.waId,
-        ...payload,
-      });
+      await updateContact(contact.waId, update);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save this.");
     } finally {
@@ -264,7 +258,7 @@ function DesignBriefForm({
   target: DesignBriefDialogTarget;
   onClose: () => void;
 }) {
-  const command = useWhatsAppCommand();
+  const updateContact = useWhatsAppContactUpdate();
   const { activeCommunity } = useCommunities();
   const communityId = activeCommunity?.id ?? null;
   const designersQuery = useWhatsAppDesignersQuery(true);
@@ -327,9 +321,7 @@ function DesignBriefForm({
     setError("");
     try {
       // The stage and the whole brief are one request, so the lead never moves without them.
-      await command(KIND_WHATSAPP_CONTACT_UPDATE, {
-        v: 1,
-        waId: target.contact.waId,
+      await updateContact(target.contact.waId, {
         stage: "approved_for_design",
         designBrief: result.change,
       });

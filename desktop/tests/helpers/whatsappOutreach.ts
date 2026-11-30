@@ -109,7 +109,7 @@ function deskCustomerRecordMock() {
 }
 
 export type WhatsAppProofTheme = "light" | "dark";
-type WhatsAppMockActor = {
+export type WhatsAppMockActor = {
   businessName?: string;
   connected?: boolean;
   relayRole?: "owner" | "admin" | "member" | null;
@@ -125,6 +125,12 @@ type WhatsAppMockActor = {
   designFixture?: "core" | "all";
   /** No agent is in the Outreach channel, so nobody can be picked to design. */
   noDesigners?: boolean;
+  /** This many extra contacts in Contacted, so the Pipeline is proved with a long column. */
+  bulkContacted?: number;
+  /** Every mock relay call (query and command) waits this long, like a real round trip. */
+  relayLatencyMs?: number;
+  /** The relay refuses every stage move with this message. */
+  rejectContactMoves?: string;
   /** Seed owner-only outreach safety and unknown-send recovery states. */
   outreachSafetyFixture?: boolean;
   /** Make optional safety queries behave like an older relay that has no endpoint. */
@@ -856,6 +862,25 @@ function designBriefFixture(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** `count` contacts in Contacted, linked to the reference leads so each one resolves a business. */
+function bulkContactedFixture(count: number) {
+  const leadKeys = Object.keys(
+    REFERENCE_PROSPECT_IDS,
+  ) as (keyof typeof REFERENCE_PROSPECT_IDS)[];
+  return Array.from({ length: count }, (_, index) => ({
+    ...designContact(
+      `2779${String(index).padStart(6, "0")}`,
+      `Bulk Lodge ${index + 1}`,
+      leadKeys[index % leadKeys.length],
+      "contacted",
+      null,
+    ),
+    lastInboundAt: null,
+    lastReplyAt: null,
+    unanswered: false,
+  }));
+}
+
 const designCoreContacts = [
   designContact(
     WAITING_DESIGN_WA_ID,
@@ -1365,6 +1390,9 @@ export async function installWhatsAppRelayMock(
         qualityStop,
         engagementLimit,
         rejectSendingPause,
+        bulkContacts,
+        relayLatencyMs,
+        rejectContactMoves,
         ...baseSeed
       } = seed;
       const state = Object.assign(clone(baseSeed), {
@@ -1795,6 +1823,7 @@ export async function installWhatsAppRelayMock(
         state.threads[contact.waId] = { contact: clone(contact), messages: [] };
       }
       // Leads in the design pipeline come last so they never shift the older fixtures.
+      for (const contact of bulkContacts) state.contacts.push(contact);
       for (const contact of designContacts) {
         state.contacts.push(clone(contact));
         state.threads[contact.waId] = { contact: clone(contact), messages: [] };
@@ -2140,6 +2169,11 @@ export async function installWhatsAppRelayMock(
       };
       globalWindow.__BUZZ_E2E_WHATSAPP_STATE__ = state;
       window.__BUZZ_E2E_WHATSAPP__ = async (request) => {
+        if (relayLatencyMs > 0) {
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, relayLatencyMs),
+          );
+        }
         if (request.action === "post") {
           if (request.path === "/api/whatsapp/connect") {
             state.connectCalls += 1;
@@ -2242,6 +2276,13 @@ export async function installWhatsAppRelayMock(
           rejectSendingPause
         ) {
           throw new Error("The relay refused the sending pause.");
+        }
+        if (
+          kind === 47052 &&
+          rejectContactMoves &&
+          typeof body.stage === "string"
+        ) {
+          throw new Error(rejectContactMoves);
         }
         state.commands.push({ kind, body: clone(body) });
         if (kind === 47053) {
@@ -2734,6 +2775,9 @@ export async function installWhatsAppRelayMock(
       paymentFailedCount: actor.paymentFailedCount,
       engagementLimit: actor.engagementLimit === true,
       rejectSendingPause: actor.rejectSendingPause === true,
+      bulkContacts: bulkContactedFixture(actor.bulkContacted ?? 0),
+      relayLatencyMs: actor.relayLatencyMs ?? 0,
+      rejectContactMoves: actor.rejectContactMoves ?? "",
     },
   );
   // Registered after the relay mock above, so it can wrap what that mock answers.

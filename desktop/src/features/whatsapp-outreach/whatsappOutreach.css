@@ -4171,6 +4171,17 @@
   background: var(--c3wa-wash);
 }
 
+/* The column a dragged card would land in. Set as an attribute while dragging, not by React. */
+.c3wa-pipeline-column[data-drop-target="true"] {
+  border-color: var(--c3wa-accent);
+  background: var(--c3wa-accent-soft);
+  box-shadow: 0 0 0 2px var(--c3wa-accent);
+}
+
+.c3wa-pipeline-card.is-dragging {
+  opacity: 0.45;
+}
+
 .c3wa-pipeline-column > header {
   display: flex;
   align-items: center;
