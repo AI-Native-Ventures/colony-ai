@@ -463,6 +463,8 @@ pub struct DeskFacts {
     pub call_brief_by: Option<Vec<u8>>,
     /// When they changed it.
     pub call_brief_at: Option<DateTime<Utc>>,
+    /// Where the contact stands in the design pipeline.
+    pub design: super::whatsapp_design::DesignRun,
 }
 
 /// A change to a contact's call brief. Each of `link`, `note` and `assignee` is
@@ -2037,10 +2039,10 @@ impl Db {
         if wa_ids.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
-        let rows = sqlx::query(
+        let sql = format!(
             "SELECT c.wa_id, c.label, c.manual_stage, c.manual_stage_by, c.manual_stage_at, \
                     c.call_brief_link, c.call_brief_note, c.call_assignee, \
-                    c.call_brief_by, c.call_brief_at, \
+                    c.call_brief_by, c.call_brief_at, {design_columns}, \
                     max(COALESCE(m.sent_at, m.created_at)) FILTER ( \
                         WHERE m.direction = 'out' AND m.state IN ('sent', 'delivered', 'read') \
                     ) AS last_contacted_at, \
@@ -2080,11 +2082,14 @@ impl Db {
                     ON b.community_id = m.community_id AND b.id = m.batch_id \
              WHERE c.community_id = $1 AND c.wa_id = ANY($2) \
              GROUP BY c.community_id, c.wa_id",
-        )
-        .bind(community.as_uuid())
-        .bind(wa_ids)
-        .fetch_all(&self.pool)
-        .await?;
+            design_columns = super::whatsapp_design::DESIGN_COLUMNS,
+        );
+        // The only interpolated part is a compile-time constant column list.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(community.as_uuid())
+            .bind(wa_ids)
+            .fetch_all(&self.pool)
+            .await?;
         rows.iter()
             .map(|row| {
                 Ok((
@@ -2106,17 +2111,21 @@ impl Db {
                         call_assignee: row.try_get("call_assignee")?,
                         call_brief_by: row.try_get("call_brief_by")?,
                         call_brief_at: row.try_get("call_brief_at")?,
+                        design: super::whatsapp_design::DesignRun::from_row(row)?,
                     },
                 ))
             })
             .collect()
     }
 
-    /// Set a contact's stage, label and/or call brief in ONE statement, so a move to
-    /// `ready_to_call` and the brief that goes with it are stored together or not at all.
-    /// `stage` is `Some((stage, by, at))` to set it; `label` is `Some(Some(text))` to set,
-    /// `Some(None)` to clear, `None` to leave alone; `brief` is `None` to leave the call brief
-    /// alone. Returns `false` when the contact does not exist.
+    /// Set a contact's stage, label, call brief and/or design request in ONE statement, so a
+    /// move to `ready_to_call` or `approved_for_design` and the brief that goes with it are
+    /// stored together or not at all. `stage` is `Some((stage, by, at))` to set it; `label` is
+    /// `Some(Some(text))` to set, `Some(None)` to clear, `None` to leave alone; `brief` is
+    /// `None` to leave the call brief alone; `design` is `None` to leave the design run alone
+    /// and `Some` to store the brief of a new request and RESET the run (claim, tries, failure,
+    /// result, approval and hosting), stamped with the time of `stage`. Returns `false` when the
+    /// contact does not exist.
     pub async fn whatsapp_set_contact_desk(
         &self,
         community: CommunityId,
@@ -2124,7 +2133,13 @@ impl Db {
         stage: Option<(&str, &[u8], DateTime<Utc>)>,
         label: Option<Option<&str>>,
         brief: Option<CallBriefChange<'_>>,
+        design: Option<super::whatsapp_design::DesignRequest<'_>>,
     ) -> Result<bool> {
+        if design.is_some() && stage.is_none() {
+            return Err(DbError::InvalidData(
+                "a design request is stored together with its stage".to_owned(),
+            ));
+        }
         let link = brief.and_then(|brief| brief.link);
         let note = brief.and_then(|brief| brief.note);
         let assignee = brief.and_then(|brief| brief.assignee);
@@ -2139,6 +2154,31 @@ impl Db {
                  call_assignee = CASE WHEN $13 THEN $14 ELSE call_assignee END, \
                  call_brief_by = CASE WHEN $15 THEN $16 ELSE call_brief_by END, \
                  call_brief_at = CASE WHEN $15 THEN $17 ELSE call_brief_at END, \
+                 design_note = CASE WHEN $18 THEN $19 ELSE design_note END, \
+                 design_links = CASE WHEN $18 THEN $20 ELSE design_links END, \
+                 design_designer = CASE WHEN $18 THEN $21 ELSE design_designer END, \
+                 design_requested_at = CASE WHEN $18 THEN $6 ELSE design_requested_at END, \
+                 design_started_at = CASE WHEN $18 THEN NULL ELSE design_started_at END, \
+                 design_attempts = CASE WHEN $18 THEN 0 ELSE design_attempts END, \
+                 design_failed_reason = CASE WHEN $18 THEN NULL ELSE design_failed_reason END, \
+                 design_notified_at = CASE WHEN $18 THEN NULL ELSE design_notified_at END, \
+                 design_mentions = CASE WHEN $18 THEN 0 ELSE design_mentions END, \
+                 design_canvas_url = CASE WHEN $18 THEN NULL ELSE design_canvas_url END, \
+                 design_ready_at = CASE WHEN $18 THEN NULL ELSE design_ready_at END, \
+                 design_approved_at = CASE WHEN $18 THEN NULL ELSE design_approved_at END, \
+                 design_approved_by = CASE WHEN $18 THEN NULL ELSE design_approved_by END, \
+                 design_host_started_at = CASE WHEN $18 THEN NULL ELSE design_host_started_at END, \
+                 design_host_attempts = CASE WHEN $18 THEN 0 ELSE design_host_attempts END, \
+                 design_host_failed_reason = \
+                     CASE WHEN $18 THEN NULL ELSE design_host_failed_reason END, \
+                 design_host_notified_at = \
+                     CASE WHEN $18 THEN NULL ELSE design_host_notified_at END, \
+                 design_host_mentions = CASE WHEN $18 THEN 0 ELSE design_host_mentions END, \
+                 design_site_url = CASE WHEN $18 THEN NULL ELSE design_site_url END, \
+                 design_hosted_at = CASE WHEN $18 THEN NULL ELSE design_hosted_at END, \
+                 design_notice = CASE WHEN $18 THEN NULL ELSE design_notice END, \
+                 design_notice_tries = CASE WHEN $18 THEN 0 ELSE design_notice_tries END, \
+                 design_notice_at = CASE WHEN $18 THEN NULL ELSE design_notice_at END, \
                  updated_at = now() \
              WHERE community_id = $1 AND wa_id = $2",
         )
@@ -2159,6 +2199,10 @@ impl Db {
         .bind(brief.is_some())
         .bind(brief.map(|brief| brief.by))
         .bind(brief.map(|brief| brief.at))
+        .bind(design.is_some())
+        .bind(design.and_then(|design| design.note))
+        .bind(design.map_or_else(Vec::new, |design| design.links.to_vec()))
+        .bind(design.map(|design| design.designer))
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() == 1)

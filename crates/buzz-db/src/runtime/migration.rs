@@ -725,7 +725,7 @@ mod postgres_tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 76);
+        assert_eq!(migrations.len(), 77);
         assert_eq!(migrations[53].version, 54);
         assert_eq!(migrations[54].version, 55);
         assert_eq!(migrations[55].version, 56);
@@ -1493,6 +1493,53 @@ mod postgres_tests {
         assert!(number_caps.contains("ADD COLUMN daily_new_chat_cap INTEGER"));
         assert!(include_str!("../../../../schema/schema.sql")
             .contains("daily_new_chat_cap INTEGER NOT NULL DEFAULT 30\n        CHECK"));
+        assert_eq!(migrations[76].version, 77);
+        let design = migrations[76].sql.as_str();
+        // The hand-set stage list is replaced, not appended to: the old check must go first.
+        assert!(design.contains("DROP CONSTRAINT whatsapp_contacts_manual_stage_check"));
+        for stage in [
+            "'approved_for_design'",
+            "'design_ready'",
+            "'ready_to_show'",
+            "'shown'",
+        ] {
+            assert!(design.contains(stage), "{stage}");
+            assert!(desired_schema.contains(stage), "{stage}");
+        }
+        for column in [
+            "design_note",
+            "design_links",
+            "design_designer",
+            "design_requested_at",
+            "design_started_at",
+            "design_attempts",
+            "design_failed_reason",
+            "design_notified_at",
+            "design_mentions",
+            "design_canvas_url",
+            "design_ready_at",
+            "design_approved_at",
+            "design_approved_by",
+            "design_host_started_at",
+            "design_host_attempts",
+            "design_host_failed_reason",
+            "design_host_notified_at",
+            "design_host_mentions",
+            "design_site_url",
+            "design_hosted_at",
+            "design_notice",
+            "design_notice_tries",
+            "design_notice_at",
+        ] {
+            assert!(
+                design.contains(&format!("ADD COLUMN {column} ")),
+                "{column}"
+            );
+            assert!(
+                desired_schema.contains(&format!("    {column} ")),
+                "{column}"
+            );
+        }
         assert_eq!(migrations[74].version, 75);
         let drop_mac = migrations[74].sql.as_str();
         assert!(drop_mac.contains("DROP TABLE cloud_mac_waits"));

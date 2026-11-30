@@ -79,6 +79,8 @@ pub mod usage;
 pub mod user;
 /// Per-company WhatsApp outreach connection, contacts, messages and batches.
 pub mod whatsapp;
+/// The design pipeline of the Outreach desk: approve, design, approve again, put online.
+pub mod whatsapp_design;
 /// Approved WhatsApp batch messages waiting to be sent, and their removal from the queue.
 pub mod whatsapp_queue;
 /// Workflow, run, and approval persistence.

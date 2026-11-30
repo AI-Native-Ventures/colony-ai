@@ -158,9 +158,18 @@ buzz whatsapp batch approve --batch <uuid> [--drop 3] [--edit-file edits.json]  
 buzz whatsapp batch reject --batch <uuid>                                          # owner or admin
 buzz whatsapp queue [--batch <uuid>]                                               # approved messages still waiting, per industry
 buzz whatsapp queue remove --keep "Furniture" [--keep ...] | --remove "..." | --all   # take waiting messages out; never sent
-buzz whatsapp stage +27821234567 call_booked                                    # contacted|replied|wants_call|ready_to_call|call_booked|quote_sent|client|no_thanks
+buzz whatsapp stage +27821234567 call_booked                                    # contacted|replied|wants_call|approved_for_design|design_ready|ready_to_show|shown|ready_to_call|call_booked|quote_sent|client|no_thanks
 buzz whatsapp closers                                                           # people a lead can be given to for its call (never an agent)
 buzz whatsapp stage +27821234567 ready_to_call --link https://preview.example/acme --note "Wants the booking page first" --assign <pubkey>
+buzz whatsapp designers                                                          # agents a website design can be given to (Outreach members)
+buzz whatsapp stage +27821234567 approved_for_design --designer Dana --note "Open since 1998" --link https://facebook.com/acme   # --designer: pubkey or agent name; --link up to 8
+buzz whatsapp design approve +27821234567                                        # owner or admin: approve a Design Ready lead so it is put online
+buzz whatsapp design next                                                        # designer agent: take the oldest lead to design; prints its brief or {"contact":null}
+buzz whatsapp design ready +27821234567 --canvas https://claude.ai/artifact/<id>  # designer agent: the finished design
+buzz whatsapp design failed +27821234567 --reason "Design is not available"       # designer agent: could not design it
+buzz whatsapp design host-next                                                   # designer agent: take the oldest approved design to put online
+buzz whatsapp design hosted +27821234567 --site https://acme.signalstory.co.za    # designer agent: the site is online (lead moves to ready_to_show)
+buzz whatsapp design host-failed +27821234567 --reason "Domain not set up"        # designer agent: could not put it online
 buzz whatsapp rename +27821234567 "Plane Tree Hotel"                              # or --clear
 buzz whatsapp send --contact +27821234567 --text "Thanks, here is the quote"      # inside the 24 hour window
 buzz whatsapp send --contact +27821234567 --template intro_offer --param Thabo
