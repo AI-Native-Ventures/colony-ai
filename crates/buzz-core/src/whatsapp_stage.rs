@@ -14,6 +14,11 @@
 //! it says the preparation for the call is done and someone can now phone the business. No fact
 //! implies it, so nothing moves a contact there automatically.
 //!
+//! The design pipeline adds four stages between `wants_call` and `ready_to_call`, in this order:
+//! `approved_for_design`, `design_ready`, `ready_to_show`, `shown`. Like `ready_to_call` they are
+//! only ever set by a person or by the design commands, so no fact implies them. A later reply or
+//! tap never pulls a lead back out of them; a call booked after `shown` moves it on.
+//!
 //! A manual stage is never moved backwards automatically: a fact overrides it only when it is
 //! strictly later on the ladder AND newer than the manual change.
 
@@ -80,6 +85,14 @@ pub enum WhatsappStage {
     Replied,
     /// They asked for a call.
     WantsCall,
+    /// The owner approved a website design for them; an agent is making it. Set by hand only.
+    ApprovedForDesign,
+    /// The design exists and waits for the owner to approve it. Set by the designer agent.
+    DesignReady,
+    /// The approved design is online and can be shown to them. Set by the designer agent.
+    ReadyToShow,
+    /// The design was shown to them. Set by hand only.
+    Shown,
     /// The preparation is done: a person can phone them now. Set by hand only.
     ReadyToCall,
     /// A call is booked.
@@ -105,6 +118,10 @@ impl WhatsappStage {
             Self::Contacted => "contacted",
             Self::Replied => "replied",
             Self::WantsCall => "wants_call",
+            Self::ApprovedForDesign => "approved_for_design",
+            Self::DesignReady => "design_ready",
+            Self::ReadyToShow => "ready_to_show",
+            Self::Shown => "shown",
             Self::ReadyToCall => "ready_to_call",
             Self::CallBooked => "call_booked",
             Self::QuoteSent => "quote_sent",
@@ -122,6 +139,10 @@ impl WhatsappStage {
             "contacted" => Some(Self::Contacted),
             "replied" => Some(Self::Replied),
             "wants_call" => Some(Self::WantsCall),
+            "approved_for_design" => Some(Self::ApprovedForDesign),
+            "design_ready" => Some(Self::DesignReady),
+            "ready_to_show" => Some(Self::ReadyToShow),
+            "shown" => Some(Self::Shown),
             "ready_to_call" => Some(Self::ReadyToCall),
             "call_booked" => Some(Self::CallBooked),
             "quote_sent" => Some(Self::QuoteSent),
@@ -140,10 +161,14 @@ impl WhatsappStage {
             Self::Contacted => 1,
             Self::Replied | Self::NoThanks => 2,
             Self::WantsCall => 3,
-            Self::ReadyToCall => 4,
-            Self::CallBooked => 5,
-            Self::QuoteSent => 6,
-            Self::Client => 7,
+            Self::ApprovedForDesign => 4,
+            Self::DesignReady => 5,
+            Self::ReadyToShow => 6,
+            Self::Shown => 7,
+            Self::ReadyToCall => 8,
+            Self::CallBooked => 9,
+            Self::QuoteSent => 10,
+            Self::Client => 11,
             Self::Stopped | Self::NotOnWhatsapp => u8::MAX,
         }
     }
@@ -561,11 +586,155 @@ mod tests {
     }
 
     #[test]
+    fn the_design_stages_sit_between_wants_call_and_ready_to_call_in_ladder_order() {
+        // GUARD: R1 ladder order. Every later stage must rank strictly above the one before it,
+        // so a fact only moves a lead forward past a manual stage, never back.
+        let ladder = [
+            WhatsappStage::None,
+            WhatsappStage::Contacted,
+            WhatsappStage::Replied,
+            WhatsappStage::WantsCall,
+            WhatsappStage::ApprovedForDesign,
+            WhatsappStage::DesignReady,
+            WhatsappStage::ReadyToShow,
+            WhatsappStage::Shown,
+            WhatsappStage::ReadyToCall,
+            WhatsappStage::CallBooked,
+            WhatsappStage::QuoteSent,
+            WhatsappStage::Client,
+        ];
+        for pair in ladder.windows(2) {
+            assert!(
+                pair[0].rank() < pair[1].rank(),
+                "{} must rank below {}",
+                pair[0].as_str(),
+                pair[1].as_str()
+            );
+        }
+        // The documented names are exactly these strings.
+        assert_eq!(
+            WhatsappStage::ApprovedForDesign.as_str(),
+            "approved_for_design"
+        );
+        assert_eq!(WhatsappStage::DesignReady.as_str(), "design_ready");
+        assert_eq!(WhatsappStage::ReadyToShow.as_str(), "ready_to_show");
+        assert_eq!(WhatsappStage::Shown.as_str(), "shown");
+    }
+
+    #[test]
+    fn a_reply_or_tap_after_a_design_stage_does_not_move_the_lead_back() {
+        // GUARD: a reply (`replied`) or a "call me" tap (`wants_call`) is below every design
+        // stage, so a newer one never pulls the lead out of the design pipeline.
+        for design in [
+            WhatsappStage::ApprovedForDesign,
+            WhatsappStage::DesignReady,
+            WhatsappStage::ReadyToShow,
+            WhatsappStage::Shown,
+        ] {
+            let inputs = StageInputs {
+                manual: manual(design, 5),
+                wants_call: Some(Fact::at(t(7))),
+                replied: Some(Fact::at(t(8))),
+                contacted: Some(Fact::at(t(9))),
+                ..Default::default()
+            };
+            let held = derive_stage(&inputs);
+            assert_eq!(held.stage, design, "{}", design.as_str());
+            assert_eq!(held.set_by, StageSetBy::Manual("ab".repeat(32)));
+            assert_eq!(held.changed_at, Some(t(5)));
+        }
+    }
+
+    #[test]
+    fn a_booked_call_after_shown_moves_the_lead_to_call_booked() {
+        let shown = StageInputs {
+            manual: manual(WhatsappStage::Shown, 5),
+            call_booked: Some(Fact::at(t(9))),
+            ..Default::default()
+        };
+        let moved = derive_stage(&shown);
+        assert_eq!(moved.stage, WhatsappStage::CallBooked);
+        assert_eq!(moved.set_by, StageSetBy::Auto);
+        // A call booked BEFORE the lead was marked shown does not override it.
+        let older = StageInputs {
+            manual: manual(WhatsappStage::Shown, 5),
+            call_booked: Some(Fact::at(t(4))),
+            ..Default::default()
+        };
+        assert_eq!(derive_stage(&older).stage, WhatsappStage::Shown);
+        // A quote or a client record after a design stage moves it on too.
+        let client = StageInputs {
+            manual: manual(WhatsappStage::DesignReady, 5),
+            client: Some(Fact::at(t(9))),
+            ..Default::default()
+        };
+        assert_eq!(derive_stage(&client).stage, WhatsappStage::Client);
+    }
+
+    #[test]
+    fn an_opt_out_beats_every_design_stage() {
+        for design in [
+            WhatsappStage::ApprovedForDesign,
+            WhatsappStage::DesignReady,
+            WhatsappStage::ReadyToShow,
+            WhatsappStage::Shown,
+        ] {
+            let stopped = StageInputs {
+                opt_out: Some((OptOutKind::Stop, t(7))),
+                manual: manual(design, 9),
+                ..Default::default()
+            };
+            assert_eq!(derive_stage(&stopped).stage, WhatsappStage::Stopped);
+            let no_thanks = StageInputs {
+                opt_out: Some((OptOutKind::NoThanks, t(7))),
+                manual: manual(design, 9),
+                ..Default::default()
+            };
+            assert_eq!(derive_stage(&no_thanks).stage, WhatsappStage::NoThanks);
+            let undeliverable = StageInputs {
+                not_on_whatsapp: Some(Fact::at(t(7))),
+                manual: manual(design, 9),
+                ..Default::default()
+            };
+            assert_eq!(
+                derive_stage(&undeliverable).stage,
+                WhatsappStage::NotOnWhatsapp
+            );
+        }
+    }
+
+    #[test]
+    fn no_fact_alone_implies_a_design_stage() {
+        // Every fact set, no manual stage: the result is never one of the design stages.
+        let all = StageInputs {
+            client: None,
+            wants_call: Some(Fact::at(t(3))),
+            replied: Some(Fact::at(t(3))),
+            contacted: Some(Fact::at(t(2))),
+            queued: Some(Fact::at(t(1))),
+            ..Default::default()
+        };
+        let stage = derive_stage(&all).stage;
+        assert_eq!(stage, WhatsappStage::WantsCall);
+        assert!(!matches!(
+            stage,
+            WhatsappStage::ApprovedForDesign
+                | WhatsappStage::DesignReady
+                | WhatsappStage::ReadyToShow
+                | WhatsappStage::Shown
+        ));
+    }
+
+    #[test]
     fn only_deskable_stages_can_be_set_by_hand() {
         for ok in [
             "contacted",
             "replied",
             "wants_call",
+            "approved_for_design",
+            "design_ready",
+            "ready_to_show",
+            "shown",
             "ready_to_call",
             "call_booked",
             "quote_sent",

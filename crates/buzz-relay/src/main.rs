@@ -912,6 +912,15 @@ async fn run_relay_main(boot: BootTracker) -> anyhow::Result<()> {
         info!("WhatsApp outreach sender started");
     }
 
+    // WhatsApp design pipeline reconciler: tells a designer again when a request waits too long,
+    // releases a stale claim, stops a run after three tries and posts notices that could not be
+    // posted. Every timer is a stored timestamp, so a restart loses nothing.
+    {
+        let design_state = Arc::clone(&state);
+        tokio::spawn(async move { buzz_relay::whatsapp::design::run(design_state).await });
+        info!("WhatsApp design reconciler started");
+    }
+
     // Money rails job runner: creates payment links, sends the approved message, records
     // verified payments, expires links.
     {
