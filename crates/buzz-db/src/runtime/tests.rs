@@ -3645,3 +3645,81 @@ async fn whatsapp_numbers_migration_backfills_a_company_with_one_number() {
 
     drop_scratch_db(&admin, pool, &name).await;
 }
+
+// ---- Migration 0075: "Use this Mac" removed ---------------------------------
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn dropping_mac_hands_removes_its_table_and_columns_and_keeps_the_agent() {
+    // GUARD: migration 0075 drops the tasks-waiting-for-the-Mac table and the lent Mac columns
+    // of `cloud_agents`, with data in both, and leaves the agent row itself untouched.
+    use sqlx::Row;
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "drop_mac_hands", Some(74)).await;
+
+    let community = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+        .bind(community)
+        .bind(format!("drop-mac-hands-{}.example", community.simple()))
+        .execute(&pool)
+        .await
+        .expect("insert company");
+    sqlx::query(
+        "INSERT INTO cloud_agents (community_id, agent_pubkey, owner_pubkey, wrapped_dek, \
+             sealed_nsec, nonce, kek_id, config, mac_hands_device_id, mac_hands_device_name, \
+             mac_online) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'k', '{}'::jsonb, 'dev-1', 'Basheer''s MacBook', true)",
+    )
+    .bind(community)
+    .bind(vec![1u8; 32])
+    .bind(vec![2u8; 32])
+    .bind(vec![3u8; 28])
+    .bind(vec![4u8; 48])
+    .bind(vec![5u8; 12])
+    .execute(&pool)
+    .await
+    .expect("insert a lending agent");
+    sqlx::query(
+        "INSERT INTO cloud_mac_waits (community_id, agent_pubkey, channel_id, root_event, need) \
+         VALUES ($1, $2, $3, $4, 'Photos in Downloads')",
+    )
+    .bind(community)
+    .bind(vec![1u8; 32])
+    .bind(Uuid::new_v4())
+    .bind(vec![6u8; 32])
+    .execute(&pool)
+    .await
+    .expect("insert a waiting task");
+
+    migration::run_migrations(&pool)
+        .await
+        .expect("apply migration 0075 to a populated database");
+
+    let table: Option<String> = sqlx::query_scalar("SELECT to_regclass('cloud_mac_waits')::text")
+        .fetch_one(&pool)
+        .await
+        .expect("table lookup");
+    assert_eq!(table, None, "the waiting-task table is gone");
+    let leftovers: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'cloud_agents' AND column_name LIKE 'mac\\_%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("column lookup");
+    assert!(
+        leftovers.is_empty(),
+        "Mac columns left behind: {leftovers:?}"
+    );
+    let row = sqlx::query("SELECT home, generation FROM cloud_agents WHERE community_id = $1")
+        .bind(community)
+        .fetch_one(&pool)
+        .await
+        .expect("the agent row is kept");
+    assert_eq!(row.get::<String, _>("home"), "mac");
+    assert_eq!(row.get::<i64, _>("generation"), 0);
+
+    drop_scratch_db(&admin, pool, &name).await;
+}

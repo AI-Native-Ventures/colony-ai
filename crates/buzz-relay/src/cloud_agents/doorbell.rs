@@ -265,43 +265,6 @@ pub async fn wake_now(state: &Arc<AppState>, community: CommunityId, agent: &[u8
     start_wake(state, community, &candidate, 0).await == WakeOutcome::Woke
 }
 
-/// The owner's Mac is back and a task was waiting for it: wake the agent so it
-/// resumes the task (reason `macBack`). Same rules as a message: nothing to do
-/// while the agent is connected, and a wake already in flight is not started
-/// again, so a heartbeat every minute never piles wakes up.
-pub async fn ring_mac_back(
-    state: &Arc<AppState>,
-    presence: &dyn PresenceSource,
-    tenant: &TenantContext,
-    agent: &[u8],
-) -> WakeOutcome {
-    let config = &state.config.cloud_agents;
-    if config.mode == CloudMode::Off || config.fly.is_none() {
-        return WakeOutcome::Skipped;
-    }
-    let row = match state.db.get_cloud_agent(tenant.community(), agent).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return WakeOutcome::Skipped,
-        Err(error) => {
-            tracing::warn!(%error, "mac-back wake not started: agent unreadable");
-            return WakeOutcome::Skipped;
-        }
-    };
-    if row.home != buzz_core::agent_placement::Home::Cloud {
-        return WakeOutcome::Skipped;
-    }
-    let candidate = WakeCandidate {
-        agent_pubkey: row.agent_pubkey.clone(),
-        generation: row.generation,
-        status: row.status,
-        has_machine: row.fly_machine_id.is_some(),
-        last_wake_at: row.last_wake_at,
-    };
-    let outcome = wake_if_needed(state, presence, tenant, &candidate).await;
-    tracing::info!(reason = "macBack", ?outcome, "cloud agent doorbell");
-    outcome
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

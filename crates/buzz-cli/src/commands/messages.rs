@@ -994,9 +994,7 @@ fn step_tags_from_file(path: &std::path::Path) -> Vec<nostr::Tag> {
         .take(3)
         .filter_map(|step| {
             let label = step["label"].as_str()?;
-            let place = step["place"]
-                .as_str()
-                .filter(|p| matches!(*p, "mac" | "cloud"))?;
+            let place = step["place"].as_str().filter(|p| *p == "cloud")?;
             nostr::Tag::parse(["colony_step", label, place]).ok()
         })
         .collect();
@@ -2855,7 +2853,7 @@ mod tests {
     }
 
     #[test]
-    fn step_chips_come_from_the_step_file_and_only_from_a_valid_one() {
+    fn step_chips_come_from_the_step_file_and_only_cloud_steps_from_a_valid_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("steps.json");
         std::fs::write(
@@ -2870,7 +2868,6 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                vec!["colony_step", "Ran ls", "mac"],
                 vec!["colony_step", "Read a.txt", "cloud"],
                 vec!["colony_steps_more", "2"],
             ]

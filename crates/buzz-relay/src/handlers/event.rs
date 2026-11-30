@@ -696,12 +696,12 @@ pub async fn handle_event(event: Event, conn: Arc<ConnectionState>, state: Arc<A
 
     // "Use this Mac" was removed: its frames and heartbeats are dropped here, so
     // nothing is routed to a Mac and no heartbeat is tracked.
-    if crate::cloud_agents::mac_hands::is_mac_hands_kind(kind_u32) {
+    if buzz_core::kind::is_removed_mac_hands_kind(kind_u32) {
         reject("removed");
         conn.send(RelayMessage::ok(
             &event_id_hex,
             false,
-            crate::cloud_agents::mac_hands::REMOVED_MESSAGE,
+            super::agent_placement::REMOVED_MAC_MESSAGE,
         ));
         return;
     }

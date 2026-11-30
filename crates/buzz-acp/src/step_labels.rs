@@ -1,17 +1,16 @@
 //! Step chips: what a cloud agent did, shown above its reply.
 //!
 //! Every reply of a turn that used tools carries up to three
-//! `["colony_step", label, "mac" | "cloud"]` tags in the order the tools ran,
+//! `["colony_step", label, "cloud"]` tags in the order the tools ran,
 //! plus `["colony_steps_more", n]` when more ran. Labels are built here from the
 //! tool name and its arguments, with no model call. The log also goes to
 //! `steps.json` in the run directory, so the Colony CLI on the cloud machine
 //! (which is how the agent posts its replies) can tag them the same way.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use colony_mac_mcp::files::run_dir_from_env;
 use nostr::Tag;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,16 +21,28 @@ pub(crate) const MAX_STEPS: usize = 3;
 const MAX_LABEL_CHARS: usize = 60;
 /// Longest command shown in a "Ran" label, in characters.
 const MAX_COMMAND_CHARS: usize = 40;
+/// Variable that overrides the run directory (tests and unusual images).
+const RUN_DIR_VAR: &str = "COLONY_RUN_DIR";
+/// Where a cloud machine keeps the step log.
+const DEFAULT_RUN_DIR: &str = "/data/run";
 /// Name of the step log file.
 pub(crate) const STEPS_FILE: &str = "steps.json";
 /// Variable that tells the CLI where the log is (set for the cloud tool server).
 pub(crate) const STEPS_FILE_VAR: &str = "COLONY_STEPS_FILE";
 
+/// The run directory named by the environment.
+pub(crate) fn run_dir_from_env() -> PathBuf {
+    std::env::var(RUN_DIR_VAR)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_RUN_DIR), PathBuf::from)
+}
+
 /// One tool call, as a chip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Step {
     pub(crate) label: String,
-    /// `mac` or `cloud`.
+    /// Always `cloud`: the chip reads "in the cloud".
     pub(crate) place: String,
 }
 
@@ -48,7 +59,7 @@ static LOG: Mutex<StepLog> = Mutex::new(StepLog {
     more: 0,
 });
 
-/// Turns step recording on (a cloud machine). The Mac keeps its replies as they were.
+/// Turns step recording on (a cloud machine). A local agent keeps its replies as they were.
 pub(crate) fn enable() {
     ENABLED.store(true, Ordering::SeqCst);
 }
@@ -72,7 +83,7 @@ fn file_name(path: &str) -> String {
     shorten(name, MAX_LABEL_CHARS)
 }
 
-/// The part of a tool name after the server prefix (`mac__shell` is `shell`).
+/// The part of a tool name after the server prefix (`buzz-dev-mcp__shell` is `shell`).
 fn bare_name(name: &str) -> &str {
     // Server names never contain `__`, so the first one is the separator.
     name.split_once("__").map_or(name, |(_, bare)| bare)
@@ -104,13 +115,9 @@ pub(crate) fn label_for(name: &str, input: &Value) -> Option<String> {
     (!label.is_empty()).then_some(label)
 }
 
-/// `mac` for a tool of the `mac` MCP server, otherwise `cloud`.
-pub(crate) fn place_of(name: &str) -> &'static str {
-    if name.starts_with("mac__") {
-        "mac"
-    } else {
-        "cloud"
-    }
+/// Where a step ran: a cloud agent's tools all run in its cloud machine.
+pub(crate) fn place_of(_name: &str) -> &'static str {
+    "cloud"
 }
 
 impl StepLog {
@@ -196,7 +203,7 @@ mod tests {
     #[test]
     fn labels_follow_the_contract() {
         assert_eq!(
-            label_for("mac__shell", &json!({"command": "ls ~/Downloads"})).as_deref(),
+            label_for("buzz-dev-mcp__shell", &json!({"command": "ls ~/Downloads"})).as_deref(),
             Some("Ran ls ~/Downloads")
         );
         let long = "x".repeat(100);
@@ -206,7 +213,7 @@ mod tests {
         );
         assert_eq!(
             label_for(
-                "mac__read_file",
+                "buzz-dev-mcp__read_file",
                 &json!({"path": "/Users/a/Documents/plan.pdf"})
             )
             .as_deref(),
@@ -217,7 +224,11 @@ mod tests {
             Some("Edited main.rs")
         );
         assert_eq!(
-            label_for("mac__view_image", &json!({"source": "~/Pictures/logo.png"})).as_deref(),
+            label_for(
+                "buzz-dev-mcp__view_image",
+                &json!({"source": "~/Pictures/logo.png"})
+            )
+            .as_deref(),
             Some("Looked at logo.png")
         );
         assert_eq!(
@@ -248,22 +259,26 @@ mod tests {
     #[test]
     fn a_reply_carries_three_chips_in_order_and_a_count_of_the_rest() {
         let mut log = StepLog::default();
-        log.record("mac__shell", &json!({"command": "ls"}));
+        log.record("buzz-dev-mcp__shell", &json!({"command": "ls"}));
         log.record("buzz-dev-mcp__read_file", &json!({"path": "a.txt"}));
-        log.record("mac__read_file", &json!({"path": "b.txt"}));
-        log.record("mac__read_file", &json!({"path": "c.txt"}));
-        log.record("mac__read_file", &json!({"path": "d.txt"}));
+        log.record("buzz-dev-mcp__read_file", &json!({"path": "b.txt"}));
+        log.record("buzz-dev-mcp__read_file", &json!({"path": "c.txt"}));
+        log.record("buzz-dev-mcp__read_file", &json!({"path": "d.txt"}));
         let rows: Vec<Vec<String>> = log.tags().iter().map(|t| t.as_slice().to_vec()).collect();
         assert_eq!(
             rows,
             vec![
-                vec!["colony_step".to_owned(), "Ran ls".into(), "mac".into()],
+                vec!["colony_step".to_owned(), "Ran ls".into(), "cloud".into()],
                 vec![
                     "colony_step".to_owned(),
                     "Read a.txt".into(),
                     "cloud".into()
                 ],
-                vec!["colony_step".to_owned(), "Read b.txt".into(), "mac".into()],
+                vec![
+                    "colony_step".to_owned(),
+                    "Read b.txt".into(),
+                    "cloud".into()
+                ],
                 vec!["colony_steps_more".to_owned(), "2".into()],
             ]
         );
