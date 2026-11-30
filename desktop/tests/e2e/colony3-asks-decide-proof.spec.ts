@@ -55,7 +55,10 @@ test("Decision and Funding decision boards", async ({ page }) => {
   await expect(page.getByTestId("ask-detail-screen")).toBeVisible();
   await expect(page.getByTestId("ask-thread-root")).toBeVisible();
   await expect(page.getByTestId("ask-card")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Open work" })).toBeVisible();
+  // The linked-work block names the work; the Work screen is cut, so it has no
+  // link to open.
+  await expect(page.getByText("Linked work", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open work" })).toHaveCount(0);
   await page.waitForTimeout(1200);
   await capture(page, "AskDetail", "AskDetail", "Decision (general approval)");
 

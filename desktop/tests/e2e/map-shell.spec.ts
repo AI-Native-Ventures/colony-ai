@@ -71,9 +71,6 @@ async function seedUnreadChat(page: Page) {
     await expect(page.locator(".map-shell-chat-dot")).toBeVisible({
       timeout: 15_000,
     });
-    await expect(page.locator(".map-shell-bell-dot")).toBeVisible({
-      timeout: 15_000,
-    });
   }
   await page.goto("/#/");
   await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
@@ -234,7 +231,6 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
     page.getByTestId("map-shell-customers"),
     page.getByTestId("map-shell-team"),
     page.getByTestId("open-search"),
-    page.getByTestId("map-shell-bell"),
     page
       .locator(".map-shell-desktop-actions")
       .getByTestId("map-shell-needs-you"),
@@ -251,7 +247,7 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   );
   expect(controlBoxes[0]?.height).toBe(controlBoxes[1]?.height);
   expect(controlBoxes[0]?.y).toBe(controlBoxes[1]?.y);
-  for (const control of orderedControls.slice(0, 7)) {
+  for (const control of orderedControls.slice(0, 6)) {
     await expect(control).toHaveCSS("height", "44px");
   }
   await expect(page.getByTestId("map-shell-avatar")).toHaveCSS(
@@ -487,9 +483,8 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await expect(userResult).toBeVisible();
   await userResult.click();
   await expect.poll(() => pathname(page.url())).toMatch(/^\/channels\//);
-  // The bell opens Needs you; there is no Activity page to open.
-  await page.getByTestId("map-shell-bell").click();
-  await expect.poll(() => pathname(page.url())).toBe("/today/needs-you");
+  // There is no bell and no Activity page; the Needs you button opens Needs you.
+  await expect(page.getByTestId("map-shell-bell")).toHaveCount(0);
   await page.goto("/#/team");
   await page
     .locator(".map-shell-desktop-actions")

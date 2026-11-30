@@ -26,6 +26,10 @@ export type WhatsAppNumber = Readonly<{
   newChatsSentToday: number;
   /** Approved templates in this number's account. `null` from a relay that does not say. */
   templatesApproved: number | null;
+  /** This number's own daily cap on new chats. `null` from a relay with one company cap. */
+  dailyNewChatCap: number | null;
+  /** What is left of that cap today. `null` when the relay does not say. */
+  newChatsLeftToday: number | null;
 }>;
 
 /** The status singletons a one-number company is read from. */
@@ -109,6 +113,8 @@ function parseNumber(value: unknown): WhatsAppNumber {
     pauseDetail: nullableText(entry.pauseDetail, "number's pause detail"),
     newChatsSentToday: Math.max(0, Math.floor(sent)),
     templatesApproved: optionalCount(entry.templatesApproved),
+    dailyNewChatCap: optionalCount(entry.dailyNewChatCap),
+    newChatsLeftToday: optionalCount(entry.newChatsLeftToday),
   };
 }
 
@@ -143,6 +149,8 @@ export function synthesiseWhatsAppNumber(
       pauseDetail: status.pauseReason,
       newChatsSentToday: status.newChatsSentToday,
       templatesApproved: null,
+      dailyNewChatCap: null,
+      newChatsLeftToday: null,
     },
   ];
 }
@@ -239,6 +247,91 @@ export function summariseWhatsAppNumbers(
     paused,
     partlyPaused: paused.length > 0 && sendingCount > 0,
   };
+}
+
+/**
+ * True when the relay gives every number its own daily cap (Addendum 3). An older relay has one
+ * company cap and the company cap controls stay.
+ */
+export function whatsappHasPerNumberCaps(
+  numbers: readonly WhatsAppNumber[],
+  reported: boolean,
+): boolean {
+  return (
+    reported &&
+    numbers.length > 0 &&
+    numbers.every((number) => number.dailyNewChatCap !== null)
+  );
+}
+
+/** "12 of 30 today" with a per-number cap, "12 today" without one. */
+export function whatsappNumberTodayLabel(
+  number: Pick<WhatsAppNumber, "newChatsSentToday" | "dailyNewChatCap">,
+): string {
+  return number.dailyNewChatCap === null
+    ? `${number.newChatsSentToday} today`
+    : `${number.newChatsSentToday} of ${number.dailyNewChatCap} today`;
+}
+
+/** The caps of every number added up, for the company's "New chats today" line. */
+export function whatsappCapTotal(numbers: readonly WhatsAppNumber[]): number {
+  return numbers.reduce(
+    (sum, number) => sum + (number.dailyNewChatCap ?? 0),
+    0,
+  );
+}
+
+/**
+ * Whether a company-level stop notice (quality, payment, Meta, expired key) may show. With the
+ * relay's number list it shows only when NO number can send: one number's stop belongs on that
+ * number's row, never in a banner over numbers that still send. An older relay has no list, so
+ * its one notice stays.
+ */
+export function whatsappCompanyNoticesApply(status: {
+  numbers: readonly WhatsAppNumber[];
+  numbersReported: boolean;
+}): boolean {
+  return (
+    !status.numbersReported || !status.numbers.some((number) => number.sending)
+  );
+}
+
+/** One template's status on each number, from the merged list of a relay with numbers. */
+export type WhatsAppTemplateNumberStatus = Readonly<{
+  connectionId: string;
+  status: string;
+}>;
+
+/**
+ * Whether a template may be offered for a send. Where the relay says per number, only a number
+ * with the template APPROVED counts: the contact's own number when it is known, otherwise any
+ * number that can send. Without that detail (an older relay) the template's own status stands.
+ */
+export function whatsappTemplateSendable(
+  template: {
+    status: string;
+    numbers?: readonly WhatsAppTemplateNumberStatus[] | null;
+  },
+  numbers: readonly WhatsAppNumber[],
+  contactNumberId: string | null = null,
+): boolean {
+  const approved = (status: string) =>
+    status.toLocaleUpperCase() === "APPROVED";
+  if (!template.numbers) return approved(template.status);
+  const approvedOn = new Set(
+    template.numbers
+      .filter((entry) => approved(entry.status))
+      .map((entry) => entry.connectionId),
+  );
+  if (
+    contactNumberId !== null &&
+    numbers.some((number) => number.connectionId === contactNumberId)
+  ) {
+    return approvedOn.has(contactNumberId);
+  }
+  return numbers.some(
+    (number) => number.sending && approvedOn.has(number.connectionId),
+  );
 }
 
 /** The pill text, "1 number paused" or "2 numbers paused". */

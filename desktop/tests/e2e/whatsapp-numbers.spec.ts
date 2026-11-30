@@ -613,6 +613,288 @@ test.describe("several WhatsApp numbers", () => {
     await expect(page.getByTestId("whatsapp-numbers-pill")).toHaveCount(0);
   });
 
+  test("each number shows how much of its own cap it has used, and the total adds them up", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, {
+      start: "five",
+      perNumberCaps: true,
+    });
+    const today = (id: string) =>
+      settings.getByTestId(`whatsapp-number-row-${id}`);
+    await expect(today(SIGNAL_1)).toContainText("38 of 100 today");
+    await expect(today(HORIZON)).toContainText("0 of 100 today");
+    // The company line is every number's cap added up; the one company cap field is gone.
+    const progress = settings.getByRole("progressbar", {
+      name: "New chats today",
+    });
+    await expect(progress).toHaveAttribute("aria-valuenow", "146");
+    await expect(progress).toHaveAttribute("aria-valuemax", "500");
+    await expect(settings.getByText("146", { exact: true })).toBeVisible();
+    await expect(settings.getByTestId("whatsapp-daily-cap")).toHaveCount(0);
+    await expect(settings.getByText("Starts at 30")).toHaveCount(0);
+    await expect(
+      settings.getByRole("button", { name: "Save cap" }),
+    ).toHaveCount(0);
+  });
+
+  test("a relay with one company cap keeps the company cap field and the plain count", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, { start: "five" });
+    await expect(
+      settings.getByTestId(`whatsapp-number-row-${SIGNAL_1}`),
+    ).toContainText("38 today");
+    await expect(
+      settings.getByTestId(`whatsapp-number-row-${SIGNAL_1}`),
+    ).not.toContainText(" of ");
+    await expect(settings.getByTestId("whatsapp-daily-cap")).toBeVisible();
+    await expect(settings.getByText("Starts at 30")).toBeVisible();
+    await openNumberMenu(page, SIGNAL_1);
+    await expect(page.getByRole("menuitem", { name: "Daily cap" })).toHaveCount(
+      0,
+    );
+  });
+
+  test("sets one number's daily cap from its menu, with the pointer", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, {
+      start: "five",
+      perNumberCaps: true,
+    });
+    await openNumberMenu(page, SIGNAL_1);
+    await page.getByRole("menuitem", { name: "Daily cap" }).click();
+    const dialog = page.getByTestId("whatsapp-number-cap-dialog");
+    await expect(
+      dialog.getByRole("heading", { name: "Daily cap" }),
+    ).toBeVisible();
+    const input = dialog.getByLabel(`New chats per day for ${NUMBER_SIGNAL_1}`);
+    await expect(input).toHaveValue("100");
+
+    // Out of range is refused with no event sent.
+    await input.fill("1001");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("0 to 1,000");
+    expect(
+      (await commands(page)).filter(
+        (entry) => entry.kind === 47051 && "numberCap" in entry.body,
+      ),
+    ).toEqual([]);
+
+    await input.fill("60");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await commands(page)).toContainEqual({
+      kind: 47051,
+      body: {
+        v: 1,
+        numberCap: { connectionId: SIGNAL_1, dailyNewChatCap: 60 },
+      },
+    });
+    await expect(
+      settings.getByTestId(`whatsapp-number-row-${SIGNAL_1}`),
+    ).toContainText("38 of 60 today");
+    // Only that number moved: the total is 500 - 40.
+    await expect(
+      settings.getByRole("progressbar", { name: "New chats today" }),
+    ).toHaveAttribute("aria-valuemax", "460");
+  });
+
+  test("sets a daily cap with the keyboard only", async ({ page }) => {
+    await openSettings(page, { start: "five", perNumberCaps: true });
+    await page.getByTestId(`whatsapp-number-menu-${SIGNAL_2}`).focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("menuitem", { name: "Pause this number" }),
+    ).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      page.getByRole("menuitem", { name: "Daily cap" }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    const input = page.getByTestId("whatsapp-number-cap-input");
+    await expect(input).toBeVisible();
+    await input.fill("45");
+    // Enter in the field saves; Escape on the next open leaves without saving.
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("whatsapp-number-cap-dialog")).toHaveCount(0);
+    expect(await commands(page)).toContainEqual({
+      kind: 47051,
+      body: {
+        v: 1,
+        numberCap: { connectionId: SIGNAL_2, dailyNewChatCap: 45 },
+      },
+    });
+  });
+
+  test("the company stop banner does not show while other numbers still send", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, {
+      start: "five",
+      perNumberCaps: true,
+      redBanner: true,
+    });
+    await expect(
+      settings.getByTestId(`whatsapp-number-row-${SIGNAL_1}`),
+    ).toBeVisible();
+    // The one stopped number says so on its own row only.
+    await expect(
+      settings.getByTestId(`whatsapp-number-chip-${HORIZON}`),
+    ).toHaveText("Paused by Meta");
+    await expect(
+      settings.getByText("Quality rating is RED. Sending stopped."),
+    ).toHaveCount(0);
+  });
+
+  test("the company stop banner shows when no number can send", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, {
+      start: "one",
+      perNumberCaps: true,
+      redBanner: true,
+    });
+    await expect(
+      settings.getByText("Quality rating is RED. Sending stopped.").first(),
+    ).toBeVisible();
+  });
+
+  test("Outreach drops the company send-health banner while other numbers send, and keeps it when none does", async ({
+    page,
+  }) => {
+    await installWhatsAppMockBridge(page, "light", {
+      numbers: { start: "five", perNumberCaps: true, redBanner: true },
+    });
+    await gotoWhatsAppScreen(page, "/channels/e2e-whatsapp-outreach-channel");
+    await page.getByTestId("channel-whatsapp-chats-trigger").click();
+    await expect(page.getByTestId("whatsapp-outreach")).toBeVisible();
+    await expect(page.getByTestId("whatsapp-send-health-banner")).toHaveCount(
+      0,
+    );
+  });
+
+  test("Outreach keeps the send-health banner when no number can send", async ({
+    page,
+  }) => {
+    await installWhatsAppMockBridge(page, "light", {
+      numbers: { start: "one", perNumberCaps: true, redBanner: true },
+    });
+    await gotoWhatsAppScreen(page, "/channels/e2e-whatsapp-outreach-channel");
+    await page.getByTestId("channel-whatsapp-chats-trigger").click();
+    await expect(
+      page.getByTestId("whatsapp-send-health-banner").first(),
+    ).toBeVisible();
+  });
+
+  test("Templates has a number picker and lists that number's templates and statuses", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, {
+      start: "five",
+      perNumberTemplates: true,
+      approvedTemplates: { [SIGNAL_2]: ["hl_vb"], [SIGNAL_3]: [] },
+    });
+    const picker = settings.getByLabel("Templates for");
+    // Default: the first number that can send (the Meta-paused one is skipped).
+    await expect(picker).toHaveValue(SIGNAL_1);
+    await expect(
+      settings.getByRole("button", { name: "Sync from Meta" }),
+    ).toBeVisible();
+    const approvedCount = (scope: ReturnType<Page["locator"]>) =>
+      scope.getByText("✓ Approved", { exact: true }).count();
+    const allApproved = await approvedCount(settings);
+    expect(allApproved).toBeGreaterThan(3);
+    await expect(settings.getByTestId("whatsapp-templates-none")).toHaveCount(
+      0,
+    );
+
+    // A number with fewer approved templates shows its own statuses.
+    await picker.selectOption(SIGNAL_2);
+    await expect(settings.getByText("✓ Approved", { exact: true })).toHaveCount(
+      1,
+    );
+    await expect(
+      settings.getByTestId("whatsapp-template-hl_vb").getByText("✓ Approved"),
+    ).toBeVisible();
+    await expect(settings.getByText("pending").first()).toBeVisible();
+
+    // A number with none approved says so in one line.
+    await picker.selectOption(SIGNAL_3);
+    await expect(settings.getByTestId("whatsapp-templates-none")).toHaveText(
+      "No approved templates on this number yet.",
+    );
+    await expect(settings.getByTestId("whatsapp-template-hl_vb")).toHaveCount(
+      0,
+    );
+
+    // Back on the first number every template is approved again.
+    await picker.selectOption(SIGNAL_1);
+    await expect(settings.getByText("✓ Approved", { exact: true })).toHaveCount(
+      allApproved,
+    );
+  });
+
+  test("the number picker works from the keyboard, in the order of the Numbers list", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, {
+      start: "five",
+      perNumberTemplates: true,
+      approvedTemplates: { [SIGNAL_2]: ["hl_vb"] },
+    });
+    const picker = settings.getByLabel("Templates for");
+    const options = await picker
+      .locator("option")
+      .evaluateAll((items) =>
+        items.map((item) => (item as HTMLOptionElement).value),
+      );
+    expect(options).toEqual(await rowIds(page));
+    // A real select: reachable and named for the keyboard and screen readers.
+    await picker.focus();
+    await expect(picker).toBeFocused();
+    await expect(
+      settings.getByRole("combobox", { name: "Templates for" }),
+    ).toBeVisible();
+    await picker.selectOption(SIGNAL_2);
+    await expect(settings.getByText("✓ Approved", { exact: true })).toHaveCount(
+      1,
+    );
+  });
+
+  test("a relay without templates per number keeps the one merged list and no picker", async ({
+    page,
+  }) => {
+    const settings = await openSettings(page, { start: "five" });
+    await expect(settings.getByTestId("whatsapp-template-hl_vb")).toBeVisible();
+    await expect(settings.getByTestId("whatsapp-templates-number")).toHaveCount(
+      0,
+    );
+    await expect(settings.getByTestId("whatsapp-templates-none")).toHaveCount(
+      0,
+    );
+  });
+
+  test("the composer offers only templates approved on the number the chat sends from", async ({
+    page,
+  }) => {
+    await installWhatsAppMockBridge(page, "light", {
+      numbers: {
+        start: "five",
+        perNumberTemplates: true,
+        approvedTemplates: { [SIGNAL_1]: ["hl_vb"] },
+      },
+    });
+    await gotoWhatsAppScreen(page, "/channels/e2e-whatsapp-outreach-channel");
+    await page.getByTestId("channel-whatsapp-chats-trigger").click();
+    await page.getByTestId(`whatsapp-contact-${PLANE_TREE_WA_ID}`).click();
+    await page.getByRole("button", { name: "Use a template" }).first().click();
+    const choices = page.locator(".c3wa-template-picker-list button");
+    await expect(choices).toHaveCount(1);
+    await expect(choices.first()).toContainText("Built a site for you");
+  });
+
   test("an older relay shows its one number plainly, with no way to add or remove", async ({
     page,
   }) => {

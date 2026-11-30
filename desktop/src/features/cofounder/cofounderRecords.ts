@@ -468,13 +468,3 @@ export function workerEffectiveStatus(
     ? "failed"
     : run.status;
 }
-
-export function workerEffectiveFailureReason(
-  run: WorkerRun,
-  nowSeconds = Math.floor(Date.now() / 1000),
-): string | null {
-  if (run.status === "running" && run.deadlineAt < nowSeconds) {
-    return "The worker ran past its deadline without reporting an end.";
-  }
-  return run.failureReason;
-}

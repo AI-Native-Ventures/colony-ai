@@ -228,53 +228,6 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  // Stage 1 of "strip to core": these four screens are unreachable (their
-  // routes redirect to the map home). The helpers stay only so the dead screens
-  // still compile; stage 2 deletes the screens and these helpers together.
-  const goHireRoles = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation({ to: "/hire/roles" }, behavior),
-    [commitNavigation],
-  );
-
-  const goHireRolePack = React.useCallback(
-    (personaId?: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/hire/role-pack",
-          search: { personaId },
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goWork = React.useCallback(
-    (clientId?: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/$workSurface",
-          params: { workSurface: "work" },
-          search: clientId ? { client: clientId } : {},
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goWorkItem = React.useCallback(
-    (workItemId: string, clientId?: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/work/$workId",
-          params: { workId: workItemId },
-          search: clientId ? { client: clientId } : {},
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
   const goChannel = React.useCallback(
     (
       channelId: string,
@@ -440,10 +393,6 @@ export function useAppNavigation() {
     goTeamPause,
     goTeamArchive,
     goCompanyMap,
-    goHireRoles,
-    goHireRolePack,
-    goWork,
-    goWorkItem,
     goHireConfigure,
     goHireReview,
     goHireSuccess,

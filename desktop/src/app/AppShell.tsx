@@ -683,8 +683,6 @@ export function AppShell() {
       currentChannelId={selectedChannelId}
       currentPubkey={identityQuery.data?.pubkey}
       fallbackDisplayName={identityQuery.data?.displayName}
-      homeBadgeCount={homeBadgeCount}
-      onBell={() => void goNeedsYou()}
       onBrowseChannels={handleOpenBrowseChannels}
       onClients={() => void goClients()}
       onCopyWorkspaceLink={() => {

@@ -3645,3 +3645,181 @@ async fn whatsapp_numbers_migration_backfills_a_company_with_one_number() {
 
     drop_scratch_db(&admin, pool, &name).await;
 }
+
+// ---- Migration 0075: "Use this Mac" removed ---------------------------------
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn dropping_mac_hands_removes_its_table_and_columns_and_keeps_the_agent() {
+    // GUARD: migration 0075 drops the tasks-waiting-for-the-Mac table and the lent Mac columns
+    // of `cloud_agents`, with data in both, and leaves the agent row itself untouched.
+    use sqlx::Row;
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "drop_mac_hands", Some(74)).await;
+
+    let community = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+        .bind(community)
+        .bind(format!("drop-mac-hands-{}.example", community.simple()))
+        .execute(&pool)
+        .await
+        .expect("insert company");
+    sqlx::query(
+        "INSERT INTO cloud_agents (community_id, agent_pubkey, owner_pubkey, wrapped_dek, \
+             sealed_nsec, nonce, kek_id, config, mac_hands_device_id, mac_hands_device_name, \
+             mac_online) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'k', '{}'::jsonb, 'dev-1', 'Basheer''s MacBook', true)",
+    )
+    .bind(community)
+    .bind(vec![1u8; 32])
+    .bind(vec![2u8; 32])
+    .bind(vec![3u8; 28])
+    .bind(vec![4u8; 48])
+    .bind(vec![5u8; 12])
+    .execute(&pool)
+    .await
+    .expect("insert a lending agent");
+    sqlx::query(
+        "INSERT INTO cloud_mac_waits (community_id, agent_pubkey, channel_id, root_event, need) \
+         VALUES ($1, $2, $3, $4, 'Photos in Downloads')",
+    )
+    .bind(community)
+    .bind(vec![1u8; 32])
+    .bind(Uuid::new_v4())
+    .bind(vec![6u8; 32])
+    .execute(&pool)
+    .await
+    .expect("insert a waiting task");
+
+    migration::run_migrations(&pool)
+        .await
+        .expect("apply migration 0075 to a populated database");
+
+    let table: Option<String> = sqlx::query_scalar("SELECT to_regclass('cloud_mac_waits')::text")
+        .fetch_one(&pool)
+        .await
+        .expect("table lookup");
+    assert_eq!(table, None, "the waiting-task table is gone");
+    let leftovers: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'cloud_agents' AND column_name LIKE 'mac\\_%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("column lookup");
+    assert!(
+        leftovers.is_empty(),
+        "Mac columns left behind: {leftovers:?}"
+    );
+    let row = sqlx::query("SELECT home, generation FROM cloud_agents WHERE community_id = $1")
+        .bind(community)
+        .fetch_one(&pool)
+        .await
+        .expect("the agent row is kept");
+    assert_eq!(row.get::<String, _>("home"), "mac");
+    assert_eq!(row.get::<i64, _>("generation"), 0);
+
+    drop_scratch_db(&admin, pool, &name).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn whatsapp_number_caps_migration_gives_each_number_its_companys_cap() {
+    // GUARD: migration 0076 copies the company cap onto every existing number, and a number
+    // added afterwards starts at 30.
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "wa_caps", Some(75)).await;
+    let mut seeded = Vec::new();
+    for (cap, phone) in [(100_i32, "7001"), (45, "7002"), (0, "7003")] {
+        let community = Uuid::new_v4();
+        sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+            .bind(community)
+            .bind(format!("wa-caps-{}.example", community.simple()))
+            .execute(&pool)
+            .await
+            .expect("insert company");
+        sqlx::query(
+            "INSERT INTO whatsapp_settings (community_id, daily_new_chat_cap) VALUES ($1, $2)",
+        )
+        .bind(community)
+        .bind(cap)
+        .execute(&pool)
+        .await
+        .expect("insert settings");
+        // Two numbers in the first company: both take its cap.
+        let count = if cap == 100 { 2 } else { 1 };
+        for n in 0..count {
+            sqlx::query(
+                "INSERT INTO whatsapp_connections \
+                 (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+                  sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+                 VALUES ($1, gen_random_uuid(), $2, '8001', 'kek', decode('00', 'hex'), \
+                         decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                         decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                         decode(repeat('00', 32), 'hex'))",
+            )
+            .bind(community)
+            .bind(format!("{phone}{n}"))
+            .execute(&pool)
+            .await
+            .expect("insert connection");
+        }
+        seeded.push((community, cap));
+    }
+
+    migration::run_migrations(&pool)
+        .await
+        .expect("apply migration 0076 to a populated database");
+
+    for (community, cap) in &seeded {
+        let caps: Vec<i32> = sqlx::query_scalar(
+            "SELECT daily_new_chat_cap FROM whatsapp_connections WHERE community_id = $1",
+        )
+        .bind(community)
+        .fetch_all(&pool)
+        .await
+        .expect("number caps");
+        assert!(!caps.is_empty());
+        assert!(
+            caps.iter().all(|value| value == cap),
+            "every number takes its company's cap {cap}: {caps:?}"
+        );
+    }
+    // A number added later starts at 30, and the cap is bounded.
+    let (community, _) = seeded[0];
+    sqlx::query(
+        "INSERT INTO whatsapp_connections \
+         (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+          sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+         VALUES ($1, gen_random_uuid(), '7999', '8001', 'kek', decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(community)
+    .execute(&pool)
+    .await
+    .expect("add a number");
+    let cap: i32 = sqlx::query_scalar(
+        "SELECT daily_new_chat_cap FROM whatsapp_connections \
+         WHERE community_id = $1 AND phone_number_id = '7999'",
+    )
+    .bind(community)
+    .fetch_one(&pool)
+    .await
+    .expect("new number cap");
+    assert_eq!(cap, 30);
+    let too_big = sqlx::query(
+        "UPDATE whatsapp_connections SET daily_new_chat_cap = 1001 WHERE community_id = $1",
+    )
+    .bind(community)
+    .execute(&pool)
+    .await;
+    assert!(too_big.is_err(), "a cap above 1000 is refused by the table");
+
+    drop_scratch_db(&admin, pool, &name).await;
+}

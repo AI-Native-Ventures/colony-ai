@@ -57,6 +57,7 @@ import {
   useWhatsAppTemplatesQuery,
 } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
 import { MapOutreachDeskHeader } from "@/features/whatsapp-outreach/MapOutreachDesk";
+import { whatsappTemplateSendable } from "@/features/whatsapp-outreach/whatsappNumbers";
 
 import "./colony3-leads.css";
 
@@ -947,9 +948,11 @@ export function OutreachListScreen({
                     >
                       <option value="">Not set</option>
                       {(templatesQuery.data ?? whatsappStatus.data.templates)
-                        .filter(
-                          (item) =>
-                            item.status.toLocaleUpperCase() === "APPROVED",
+                        .filter((item) =>
+                          whatsappTemplateSendable(
+                            item,
+                            whatsappStatus.data?.numbers ?? [],
+                          ),
                         )
                         .map((item) => (
                           <option

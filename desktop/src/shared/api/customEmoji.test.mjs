@@ -6,7 +6,6 @@ import {
   customEmojiFromEvent,
   customEmojiFromTags,
   normalizeShortcode,
-  suggestShortcodeFromFilename,
 } from "./customEmoji.ts";
 
 function ev(tags, createdAt = 1) {
@@ -88,22 +87,6 @@ test("normalizeShortcode rejects invalid chars and empties", () => {
 test("normalizeShortcode enforces the 64-character boundary", () => {
   assert.equal(normalizeShortcode("a".repeat(64)), "a".repeat(64));
   assert.equal(normalizeShortcode("a".repeat(65)), null);
-});
-
-test("suggestShortcodeFromFilename derives a valid name from common filenames", () => {
-  assert.equal(
-    suggestShortcodeFromFilename("Party Parrot.gif"),
-    "party_parrot",
-  );
-  assert.equal(
-    suggestShortcodeFromFilename("ship-it.final.PNG"),
-    "ship-it_final",
-  );
-  assert.equal(
-    suggestShortcodeFromFilename(path.join("tmp", "Narf! Zort.webp")),
-    "narf_zort",
-  );
-  assert.equal(suggestShortcodeFromFilename("---.png"), null);
 });
 
 test("customEmojiFromTags normalizes shortcodes (case-fold)", () => {

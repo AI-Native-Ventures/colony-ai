@@ -17,7 +17,6 @@
  */
 
 import { relayClient } from "@/shared/api/relayClient";
-import { signRelayEvent } from "@/shared/api/tauri";
 import { getIdentity } from "@/shared/api/tauriIdentity";
 import type { RelayEvent } from "@/shared/api/types";
 import type { CustomEmoji } from "@/shared/lib/remarkCustomEmoji";
@@ -57,25 +56,6 @@ export function normalizeShortcode(raw: string): string | null {
     ? lower
     : null;
 }
-
-/**
- * Suggest a valid custom-emoji shortcode from an uploaded filename.
- * Mirrors Slack's file-first flow: strip the extension, lowercase, and collapse
- * runs of invalid characters into a single underscore.
- */
-export function suggestShortcodeFromFilename(filename: string): string | null {
-  const basename = filename
-    .trim()
-    .replace(/^.*[/\\]/, "")
-    .replace(/\.[^.]*$/, "");
-  const suggested = basename
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "_")
-    .replace(/_+/g, "_")
-    .replace(/^[_-]+|[_-]+$/g, "");
-  return normalizeShortcode(suggested);
-}
-
 /**
  * Parse NIP-30 `["emoji", shortcode, url]` tags from a single event into a
  * custom-emoji list. Shortcodes are normalized; malformed/duplicate entries
@@ -165,61 +145,4 @@ export async function fetchOwnEmoji(): Promise<CustomEmoji[]> {
     limit: 1,
   });
   return customEmojiFromEvent(events[events.length - 1] ?? null);
-}
-
-/** Publish the caller's (replaced) own 30030 set, signed as the caller. */
-async function publishOwnSet(
-  emojis: ReadonlyArray<CustomEmoji>,
-  timeoutMessage: string,
-  errorMessage: string,
-): Promise<void> {
-  const tags: string[][] = [["d", CUSTOM_EMOJI_SET_D_TAG]];
-  for (const { shortcode, url } of emojis) {
-    tags.push(["emoji", shortcode, url]);
-  }
-  const event = await signRelayEvent({
-    kind: KIND_EMOJI_SET,
-    content: "",
-    tags,
-  });
-  await relayClient.publishEvent(event, timeoutMessage, errorMessage);
-}
-
-/**
- * Add/update a custom emoji in the caller's OWN set (read-modify-write).
- * `url` should be a Blossom blob URL. Returns the normalized shortcode.
- */
-export async function setCustomEmoji(
-  shortcode: string,
-  url: string,
-): Promise<string> {
-  const normalized = normalizeShortcode(shortcode);
-  if (!normalized) {
-    throw new Error(
-      "Invalid emoji name. Use letters, numbers, hyphen, or underscore.",
-    );
-  }
-  const own = await fetchOwnEmoji();
-  const next = own.filter((e) => e.shortcode !== normalized);
-  next.push({ shortcode: normalized, url });
-  await publishOwnSet(
-    next,
-    "Timed out while adding emoji.",
-    "Failed to add emoji.",
-  );
-  return normalized;
-}
-
-/** Remove a custom emoji from the caller's OWN set by shortcode. */
-export async function removeCustomEmoji(shortcode: string): Promise<void> {
-  const normalized = normalizeShortcode(shortcode);
-  if (!normalized) return;
-  const own = await fetchOwnEmoji();
-  const next = own.filter((e) => e.shortcode !== normalized);
-  if (next.length === own.length) return; // not present — nothing to republish
-  await publishOwnSet(
-    next,
-    "Timed out while removing emoji.",
-    "Failed to remove emoji.",
-  );
 }

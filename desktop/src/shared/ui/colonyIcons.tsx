@@ -43,15 +43,6 @@ export function createIcon(
   Icon.displayName = displayName;
   return Icon;
 }
-
-export const TodayIcon = createIcon(
-  "TodayIcon",
-  <>
-    <path d="M3.5 11 12 4l8.5 7" />
-    <path d="M6 9.5V20h12V9.5" />
-  </>,
-);
-
 export const ActivityIcon = createIcon(
   "ActivityIcon",
   <>

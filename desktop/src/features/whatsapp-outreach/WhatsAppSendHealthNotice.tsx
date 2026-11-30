@@ -2,6 +2,7 @@ import type * as React from "react";
 
 import { Button } from "@/shared/ui/button";
 import { WhatsAppResumeAndRetryAction } from "./WhatsAppRetryActions";
+import { whatsappCompanyNoticesApply } from "./whatsappNumbers";
 import type { WhatsAppContact, WhatsAppStatus } from "./whatsappOutreachModels";
 
 type HealthProps = {
@@ -83,7 +84,8 @@ export function WhatsAppSendHealthBanner({
   showStop = true,
   status,
 }: HealthProps & { showStop?: boolean }) {
-  const health = status.sendHealth;
+  // One number's stop is told on that number's row; the company banner is for when none sends.
+  const health = whatsappCompanyNoticesApply(status) ? status.sendHealth : null;
   const resumeCount = health
     ? Math.max(health.waitingCount, status.accountRetryCount)
     : status.accountRetryCount;
@@ -136,7 +138,7 @@ export function WhatsAppSendHealthNeedsCard({
   canManage,
   status,
 }: HealthProps) {
-  const health = status.sendHealth;
+  const health = whatsappCompanyNoticesApply(status) ? status.sendHealth : null;
   const resumeCount = health
     ? Math.max(health.waitingCount, status.accountRetryCount)
     : status.accountRetryCount;

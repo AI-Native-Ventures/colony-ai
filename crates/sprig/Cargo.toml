@@ -17,4 +17,3 @@ path = "src/main.rs"
 buzz-acp = { path = "../buzz-acp" }
 buzz-agent = { path = "../buzz-agent" }
 buzz-dev-mcp = { path = "../buzz-dev-mcp" }
-colony-mac-mcp = { path = "../colony-mac-mcp" }

@@ -3,8 +3,8 @@
 Task C3-WA-RELAY-1. This is the contract between the relay, the `colony` CLI and the
 desktop UI (C3-WA-UI-1). A company (a community, host-bound like every other relay API) has
 one or more WhatsApp Business numbers. Each number is its own row with its own sealed
-secrets, webhook URL and pause state. The daily cap and the pacing stay one for the whole
-company, spread over the numbers that can send.
+secrets, webhook URL, pause state and daily cap on new chats. Each number paces itself, so the
+numbers send in parallel.
 
 The relay is the only place that calls the Graph API. Secrets (access token, app
 secret) are sealed with the relay KEK, never logged, never returned, never sent to agents.
@@ -154,7 +154,7 @@ Body `{ "what": "<name>", ... }`. Every response is JSON.
 | `what` | extra fields | roles | result |
 | --- | --- | --- | --- |
 | `status` | none | any member | status object |
-| `templates` | `refresh` (bool, owner/admin only) | any member | `{ "templates": [Template] }` |
+| `templates` | `refresh` (bool, owner/admin only), `connectionId` optional | any member | `{ "templates": [Template] }`. With `connectionId`: exactly that number's account's templates with their own status, category, language and title, plus `connectionId` (an unknown number is `404 whatsapp_number_not_found`). Without it: the merged list (one entry per name and language), each entry with `numbers: [{ connectionId, status }]` for the numbers whose account has it (a number that is not listed does not have it). A rename is kept per name and language, so it shows on every number. `refresh` syncs every connected account |
 | `batches` | `state` optional | owner/admin, Outreach member | `{ "batches": [BatchSummary] }` |
 | `batch` | `batchId` | owner/admin, Outreach member | `BatchDetail` |
 | `queue` | `batchId` optional | owner/admin, Outreach member | `{ "queued": n, "groups": [{ "industry", "vertical", "queued" }] }`: approved batch messages still waiting to be sent, grouped by the industry and vertical of their lead, largest group first. Messages whose contact has no lead record are the group `No lead record`. More than 5000 waiting messages are refused: name one batch |
@@ -241,7 +241,8 @@ Status object:
   "numbers": [{
     "connectionId": "uuid", "displayPhoneNumber": "+27 ...", "verifiedName": "Horizon Labs",
     "wabaId": "123", "quality": "GREEN", "phoneStatus": "CONNECTED", "sending": true,
-    "pauseReason": null, "pauseDetail": null, "newChatsSentToday": 4, "templatesApproved": 6 }]
+    "pauseReason": null, "pauseDetail": null, "newChatsSentToday": 4, "templatesApproved": 6,
+    "dailyNewChatCap": 30, "newChatsLeftToday": 26 }]
 }
 ```
 
@@ -259,8 +260,9 @@ The top level fields keep their meaning for desktops that know one number: `conn
 `displayPhoneNumber`, `verifiedName`, `quality`, `phoneStatus` and `webhookUrl` describe the first
 number that can send, else the oldest. `sendingPaused` is true only when the owner paused all
 sending or no number can send, and `pauseReason` then says why (the oldest number's reason when
-every number is stopped). `newChatsSentToday` is the company total and `dailyNewChatCap` the one
-company cap. `numbers` is additive, so a desktop that predates it ignores it; a desktop that
+every number is stopped). `newChatsSentToday` is the company total and `dailyNewChatCap` the sum
+of the caps of the numbers that can send (the sum over every number while none can send, and the
+company's own setting while no number is connected). `numbers` is additive, so a desktop that predates it ignores it; a desktop that
 reads it must treat a relay without it as one number made of the singletons.
 
 `issues[].code` is one of `token_expired`, `number_disconnected`, `quality_yellow`,
@@ -505,13 +507,17 @@ key: one request is at most one Graph send.
 
 ```json
 { "v": 1, "dailyNewChatCap": 30 }
+{ "v": 1, "numberCap": { "connectionId": "uuid", "dailyNewChatCap": 30 } }
 { "v": 1, "sendingPaused": true }
 { "v": 1, "numberPause": { "connectionId": "uuid", "paused": true } }
 { "v": 1, "syncTemplates": true }
 { "v": 1, "templateTitle": { "template": "hl_vb", "language": "en", "title": "Voice note offer", "propose": false } }
 ```
 
-Cap range 0 to 1000. Takes effect immediately. Default 30.
+Cap range 0 to 1000. Takes effect immediately. Default 30 for a number added later.
+`numberCap` is sent on its own (owner/admin) and sets ONE number's cap; an unknown
+`connectionId` is refused. The older company field `dailyNewChatCap` (older desktops and
+`colony whatsapp cap N`) sets that cap on EVERY number.
 `sendingPaused` is sent on its own to pause or resume all WhatsApp sending.
 `numberPause` is sent on its own (owner/admin) to pause or resume ONE number; the other numbers
 keep sending, and the rows of a contact that talks to the paused number wait for it. An unknown
@@ -627,11 +633,15 @@ asks for `primary_funding_id` (it needs BSP status).
 
 ## Sending, pacing, cap
 
-* Approved batch rows send between 08:00 and 18:00 Africa/Johannesburg, one new chat every 20
-  to 360 seconds (deterministic jitter per row), never past the daily cap of NEW chats
-  (a new chat is a template send to a contact with no open window). Unsent rows roll to
-  the next day automatically. The owner's `send_now` on an approved batch of at most 3 rows
-  skips the window and the gap (see `47049`); the cap still holds.
+* Approved batch rows send between 08:00 and 18:00 Africa/Johannesburg. Every number paces
+  itself: it spreads its OWN remaining cap over the rest of the window, one new chat every
+  `seconds left / (its cap - its sent today)` seconds (deterministic jitter per row, clamped to
+  20 to 360 seconds), using its own count for the day and the time of its own last new chat. The
+  numbers send in parallel. A number never starts more new chats than its own daily cap (a new
+  chat is a template send to a contact with no open window), and a number at its cap takes no
+  new chat today; a cap of 0 stops that number's new chats. Unsent rows roll to the next day
+  automatically. The owner's `send_now` on an approved batch of at most 3 rows skips the window
+  and the gap (see `47049`); the cap still holds.
 * Replies and follow-ups inside an open window are not capped and are not paced, but an agent's
   reply or follow-up waits for its own owner/admin approval (draft) before it is sent.
 * An owner or admin can set `sendingPaused` through the settings command. The relay stores that
@@ -647,12 +657,13 @@ asks for `primary_funding_id` (it needs BSP status).
   first message is claimed and moves to the receiving number on every inbound message. A row for
   a contact with a number goes only from that number, and waits while that number is paused (it is
   never moved to another number, because the 24 hour window belongs to the number the customer
-  wrote to). A row for a contact without a number goes from the sending number with the fewest new
-  chats today whose WhatsApp account has the row's template approved; a tie goes to the oldest
+  wrote to). A row for a contact without a number goes from the sending number with the MOST new
+  chats left today (its cap minus its sent today) whose WhatsApp account has the row's template
+  approved, among the numbers whose own pacing allows a new chat now; a tie goes to the oldest
   number. A template only leaves from a number whose account has it: a template that no connected
   account has, or that the contact's own number lacks, is skipped with a reason. The claim records
   the number on the message and on the contact in one transaction. The cap and the pacing gap are
-  company wide: one cap, one gap, spread over the numbers.
+  per number.
 * One row = at most one Graph send. A row moves `ready -> sending -> sent`. A crash between
   the Graph call and the record leaves it `sending`; after the lease expires it becomes
   `unconfirmed` and is NEVER resent automatically. The owner is told in the Outreach channel and

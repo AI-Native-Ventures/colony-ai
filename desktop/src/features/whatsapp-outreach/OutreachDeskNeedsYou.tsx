@@ -22,6 +22,7 @@ import type {
   WhatsAppContact,
   WhatsAppDraft,
 } from "./whatsappOutreachModels";
+import { whatsappCompanyNoticesApply } from "./whatsappNumbers";
 import {
   useWhatsAppCommand,
   useWhatsAppContactsQuery,
@@ -620,6 +621,7 @@ export function OutreachDeskNeedsYou({
   const hasSendHealthNeed =
     canManage &&
     Boolean(status?.sendHealth) &&
+    (status ? whatsappCompanyNoticesApply(status) : false) &&
     accountRecoveryCount(status) > 0;
   const needsCount =
     pendingBatches.length +

@@ -76,9 +76,9 @@ pub enum PlacementOp {
     RetryWake,
     /// Change the cloud model named in `cloud_model`.
     SetCloudModel,
-    /// Turn "Use this Mac when it's on" on (a Mac in `mac_hands`) or off (none).
-    /// Checks the generation but does not bump it, so lending never restarts
-    /// the cloud machine.
+    /// REMOVED: "Use this Mac when it's on". Parsed only so an old desktop (3.0.81
+    /// to 3.0.83) that still sends it gets a clean refusal from the relay, never
+    /// a parse error. The relay refuses a Mac and treats "off" as a no-op.
     SetMacHands,
 }
 
@@ -87,8 +87,9 @@ pub const MAX_MAC_DEVICE_ID_CHARS: usize = 64;
 /// Longest device name in [`MacHands`], in characters.
 pub const MAX_MAC_DEVICE_NAME_CHARS: usize = 80;
 
-/// The Mac an agent may borrow while it is on: the Mac's own device id and its
-/// computer name, as the owner's desktop reports them.
+/// The Mac named by a removed [`PlacementOp::SetMacHands`] command: the Mac's
+/// own device id and its computer name. Parsed and validated only so the relay
+/// can refuse the command with a plain message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct MacHands {
@@ -122,10 +123,6 @@ pub fn is_valid_mac_device_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_MAC_DEVICE_ID_CHARS
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// Cloud machine state the interface shows. `None` on a head means `home` is `mac`.
@@ -166,8 +163,8 @@ pub struct PlacementAction {
     /// Model for [`PlacementOp::SetCloudModel`]; ignored otherwise.
     #[serde(default)]
     pub cloud_model: Option<String>,
-    /// The Mac to lend for [`PlacementOp::SetMacHands`]; `None` turns lending
-    /// off. Ignored by every other op.
+    /// The Mac named by a removed [`PlacementOp::SetMacHands`] command (parse
+    /// only). Ignored by every other op.
     #[serde(default)]
     pub mac_hands: Option<MacHands>,
 }
@@ -176,9 +173,8 @@ pub struct PlacementAction {
 /// `KIND_AGENT_PLACEMENT_HEAD` event.
 ///
 /// Unknown fields are accepted so a harness that is older than the relay still
-/// reads the head. `macHands` and `macOnline` are written only while they carry
-/// something, so a head that does not use them is byte-for-byte what an older
-/// reader expects.
+/// reads the head, and a head stored before "Use this Mac" was removed (it may
+/// carry `macHands` and `macOnline`) still parses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlacementHead {
@@ -203,13 +199,6 @@ pub struct PlacementHead {
     pub status: Option<PlacementStatus>,
     /// Time of the last change, in Unix seconds.
     pub updated_at: i64,
-    /// The Mac the agent may borrow while it is on; absent when lending is off.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac_hands: Option<MacHands>,
-    /// `true` while that Mac's heartbeat is current. Changes only when the Mac
-    /// comes or goes (not on every heartbeat); absent while `false`.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub mac_online: bool,
 }
 
 /// The runnable part of a Mac agent record that a cloud machine boots from.
@@ -571,8 +560,6 @@ mod tests {
             cloud_model: None,
             status: None,
             updated_at: 1,
-            mac_hands: None,
-            mac_online: false,
         };
         let value = serde_json::to_value(&head).expect("serialize");
         assert_eq!(value["status"], serde_json::Value::Null);
@@ -738,32 +725,16 @@ mod tests {
         assert!(serde_json::from_str::<PlacementAction>(&extra).is_err());
     }
 
+    /// A head stored before "Use this Mac" was removed still parses, and a head
+    /// written now says nothing about a Mac.
     #[test]
-    fn head_carries_mac_hands_only_while_it_has_something_to_say() {
-        let mut head = PlacementHead {
-            schema: 1,
-            agent: AGENT.to_string(),
-            owner: OWNER.to_string(),
-            home: Home::Cloud,
-            generation: 4,
-            cloud_ready: true,
-            config_version: 7,
-            cloud_model: None,
-            status: Some(PlacementStatus::Asleep),
-            updated_at: 1,
-            mac_hands: None,
-            mac_online: false,
-        };
-        let plain = serde_json::to_value(&head).expect("serialize");
-        assert!(plain.get("macHands").is_none() && plain.get("macOnline").is_none());
-        head.mac_hands = Some(mac());
-        head.mac_online = true;
-        let lent = serde_json::to_value(&head).expect("serialize");
-        assert_eq!(lent["macHands"]["deviceName"], "Basheer's MacBook");
-        assert_eq!(lent["macHands"]["deviceId"], mac().device_id);
-        assert_eq!(lent["macOnline"], true);
-        let back: PlacementHead = serde_json::from_value(lent).expect("parse back");
-        assert_eq!(back, head);
+    fn a_head_stored_with_a_mac_still_parses_and_a_new_one_omits_it() {
+        let json = format!(
+            r#"{{"schema":1,"agent":"{AGENT}","owner":"{OWNER}","home":"cloud","generation":4,"cloudReady":true,"configVersion":7,"cloudModel":null,"status":"asleep","updatedAt":1,"macHands":{{"deviceId":"abc-123","deviceName":"Basheer's MacBook"}},"macOnline":true}}"#
+        );
+        let head: PlacementHead = serde_json::from_str(&json).expect("old head with a Mac");
+        let out = serde_json::to_value(&head).expect("serialize");
+        assert!(out.get("macHands").is_none() && out.get("macOnline").is_none());
     }
 
     #[test]
@@ -772,7 +743,7 @@ mod tests {
             r#"{{"schema":1,"agent":"{AGENT}","owner":"{OWNER}","home":"cloud","generation":4,"cloudReady":true,"configVersion":7,"cloudModel":null,"status":"asleep","updatedAt":1}}"#
         );
         let head: PlacementHead = serde_json::from_str(&json).expect("old head");
-        assert_eq!((head.mac_hands, head.mac_online), (None, false));
+        assert_eq!(head.generation, 4);
         let future = format!(
             r#"{{"schema":1,"agent":"{AGENT}","owner":"{OWNER}","home":"cloud","generation":4,"cloudReady":true,"configVersion":7,"cloudModel":null,"status":"asleep","updatedAt":1,"somethingNew":true}}"#
         );

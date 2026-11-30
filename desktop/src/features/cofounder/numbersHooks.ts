@@ -14,14 +14,7 @@ import {
   buildNumbersModel,
   parseNumbersHead,
 } from "./numbersRecords";
-import type {
-  FunctionScorecardView,
-  GoalView,
-  NumbersModel,
-  ReviewView,
-} from "./numbersRecords";
-import type { FunctionId } from "./cofounderRecords";
-
+import type { NumbersModel, ReviewView } from "./numbersRecords";
 export const numbersQueryKey = (
   communityId: string | null,
   relayUrl: string | null,
@@ -59,32 +52,6 @@ export function useNumbersQuery(enabled = true) {
     refetchOnWindowFocus: true,
   });
 }
-
-/** The scorecard of one function, with its approved goals. */
-export function useFunctionNumbers(functionId: FunctionId, enabled = true) {
-  const numbers = useNumbersQuery(enabled);
-  const card = useMemo<FunctionScorecardView | null>(
-    () =>
-      numbers.data?.scorecard?.functions.find(
-        (candidate) => candidate.functionId === functionId,
-      ) ?? null,
-    [numbers.data, functionId],
-  );
-  const goals = useMemo<GoalView[]>(
-    () =>
-      (numbers.data?.goals ?? []).filter(
-        (goal) => goal.functionId === functionId,
-      ),
-    [numbers.data, functionId],
-  );
-  return {
-    ...numbers,
-    scorecard: numbers.data?.scorecard ?? null,
-    card,
-    goals,
-  };
-}
-
 export function useReviewQuery(reviewDate: string | null) {
   const numbers = useNumbersQuery(reviewDate !== null);
   const review = useMemo<ReviewView | null>(
