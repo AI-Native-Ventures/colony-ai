@@ -2,103 +2,6 @@ import { KIND_AGENT_TURN_METRIC } from "@/shared/constants/kinds";
 
 import { invokeTauri } from "./tauri";
 
-// ── Agent usage wire types (NIP-AM, `get_agent_usage_series`) ────────────────
-//
-// Mirrors `desktop-src-tauri/src/archive/agent_usage.rs` field-for-field.
-// Token counters cross the Tauri boundary as decimal strings (JS cannot
-// exactly represent the full `u64` range); parse with `BigInt(...)` in the
-// feature slice, never `Number(...)`.
-
-export type UsageField = { value: string | null; incomplete: boolean };
-export type CostField = { value: number | null; incomplete: boolean };
-
-export type ReportedUsage = {
-  inputTokens: UsageField;
-  outputTokens: UsageField;
-  totalTokens: UsageField;
-  estimatedCostUsd: CostField;
-  /**
-   * Cache-read (served) token count. A `null` value with `incomplete: false`
-   * means no events in this scope reported the field. A non-empty scope where
-   * all events had absent cache-read tokens produces `incomplete: true`
-   * (unknown, not zero).
-   */
-  cacheReadTokens: UsageField;
-  /**
-   * Cache-write (creation) token count. Same absence semantics as
-   * `cacheReadTokens`.
-   */
-  cacheWriteTokens: UsageField;
-  /**
-   * Input tokens minus cache-served and cache-write subsets. Computed only
-   * when all three inputs are complete and the arithmetic succeeds
-   * (`cacheRead + cacheWrite ≤ input`). Otherwise `incomplete: true`.
-   */
-  freshInputTokens: UsageField;
-};
-
-export type AgentUsageSeriesBucket = {
-  start: number;
-  end: number;
-  usage: ReportedUsage;
-  reportCount: number;
-  hasUnknownUsage: boolean;
-};
-
-export type AgentUsageModel = {
-  harness: string | null;
-  model: string | null;
-  usage: ReportedUsage;
-  reportCount: number;
-  hasUnknownUsage: boolean;
-};
-
-export type AgentUsage = {
-  agentPubkey: string;
-  usage: ReportedUsage;
-  buckets: AgentUsageSeriesBucket[];
-  models: AgentUsageModel[];
-  reportCount: number;
-  hasUnknownUsage: boolean;
-};
-
-export type AgentUsageCoverage = {
-  firstArchivedAt: number | null;
-  lastArchivedAt: number | null;
-  firstReportedAt: number | null;
-  lastReportedAt: number | null;
-  reportCount: number;
-  invalidReportCount: number;
-  hasUnknownUsage: boolean;
-};
-
-export type AgentUsageSeries = {
-  collectionEnabled: boolean;
-  buckets: AgentUsageSeriesBucket[];
-  agents: AgentUsage[];
-  coverage: AgentUsageCoverage;
-  /**
-   * A13: `null` when the request had no `agentPubkey` filter; otherwise
-   * `true` iff at least one surviving `agent_metric_index` row (either
-   * `parseStatus`) exists for that author, independent of the requested
-   * bucket window. Drives profile focused-view eligibility for historical
-   * agents whose only evidence falls outside the current 7d/30d window.
-   */
-  hasArchivedEvidence: boolean | null;
-};
-
-export type AgentUsageSeriesRequest = {
-  /**
-   * Exact local-midnight Unix-second boundaries, inclusive start/exclusive
-   * end per adjacent pair. Exactly 8 entries (7 buckets) or 31 entries (30
-   * buckets) — build with the feature slice's DST-safe boundary helper,
-   * never `N * 86_400`.
-   */
-  bucketBoundaries: number[];
-  /** Normalized 64-hex author filter for the profile drill-in, or omit for the overview. */
-  agentPubkey?: string;
-};
-
 export type SubscriptionUsageWindow = {
   usedFraction: number;
   resetsAt: number;
@@ -511,19 +414,6 @@ export async function readUnindexedObserverRows(): Promise<
     createdAt: r.created_at,
   }));
 }
-
-/**
- * Read the locally archived NIP-AM usage series for the active identity +
- * relay (Rev 3 frozen contract). Rust owns identity/relay scoping, request
- * validation, backfill-before-read, and the accounting ladder — this is a
- * thin typed wrapper with no client-side logic.
- */
-export async function getAgentUsageSeries(
-  request: AgentUsageSeriesRequest,
-): Promise<AgentUsageSeries> {
-  return invokeTauri<AgentUsageSeries>("get_agent_usage_series", { request });
-}
-
 /** Read the latest structured subscription snapshot for one archived agent. */
 export async function getAgentSubscriptionUsage(
   agentPubkey: string,

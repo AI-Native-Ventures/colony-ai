@@ -904,7 +904,6 @@ type E2eConfig = {
     updateManagedAgentDelayMs?: number;
     /** Channel records used only to reproduce frozen visual reference data. */
     visualChannels?: VisualChannelSeed[];
-    agentUsageSeries?: import("@/shared/api/tauriArchive").AgentUsageSeries;
     agentSubscriptionUsage?:
       | import("@/shared/api/tauriArchive").AgentSubscriptionUsage
       | null;
@@ -26545,24 +26544,6 @@ export function maybeInstallE2eTauriMocks() {
         // `serialized_response_matches_the_typescript_contract`.
         return { channels: results };
       }
-      case "get_agent_usage_series":
-        return (
-          config?.mock?.agentUsageSeries ?? {
-            collectionEnabled: true,
-            buckets: [],
-            agents: [],
-            coverage: {
-              firstArchivedAt: null,
-              lastArchivedAt: null,
-              firstReportedAt: null,
-              lastReportedAt: null,
-              reportCount: 0,
-              invalidReportCount: 0,
-              hasUnknownUsage: false,
-            },
-            hasArchivedEvidence: null,
-          }
-        );
       case "get_agent_subscription_usage":
         return (
           config?.mock?.agentSubscriptionUsage ?? {
