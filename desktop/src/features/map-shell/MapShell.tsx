@@ -57,7 +57,6 @@ type MapShellProps = {
   currentChannelId: string | null;
   currentPubkey?: string;
   fallbackDisplayName?: string;
-  /** The bell opens the Needs you screen. */
   onBrowseChannels: () => void;
   onClients: () => void;
   onCopyWorkspaceLink: () => void;
