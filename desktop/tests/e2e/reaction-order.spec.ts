@@ -4,6 +4,7 @@ import * as path from "node:path";
 
 import { installMockBridge } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
+import { openChannel } from "../helpers/shell";
 
 // Reaction ordering end-to-end guard.
 //
@@ -31,7 +32,7 @@ function reactionTargetRow(page: import("@playwright/test").Page) {
 
 async function openGeneral(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 }
 

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const SHORTCODE = "buzz";
 
@@ -22,7 +23,7 @@ test.beforeEach(async ({ page }) => {
 
 test("composer renders a custom emoji inline", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   const input = page.getByTestId("message-input");
@@ -35,7 +36,7 @@ test("message list renders inline and emoji-only messages with Slack-style emoji
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   const input = page.getByTestId("message-input");

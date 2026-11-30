@@ -4,6 +4,7 @@ import * as path from "node:path";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const REACTION_TARGET_CONTENT = "React to me with a custom emoji";
 const REACTION_TARGET_EVENT_ID = "d".repeat(64);
@@ -71,7 +72,7 @@ test("reaction popover resolves a reactor with no authored message in the window
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await page.waitForFunction(
     () =>
@@ -119,7 +120,7 @@ test("maximum-length reaction name wraps inside a fixed-width popover", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await page.waitForFunction(
     () =>
