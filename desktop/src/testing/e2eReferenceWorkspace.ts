@@ -1572,7 +1572,9 @@ function referenceW10Event(
   content: unknown,
 ): RelayEvent {
   return {
-    id: id.toString(16).padStart(64, "0"),
+    // Fixture IDs must remain globally unique across event kinds, just like
+    // real Nostr event IDs, because a REQ can combine several kind filters.
+    id: `${kind.toString(16).padStart(8, "0")}${id.toString(16).padStart(56, "0")}`,
     pubkey,
     created_at: createdAt,
     kind,
