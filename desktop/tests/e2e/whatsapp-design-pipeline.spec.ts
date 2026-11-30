@@ -103,9 +103,7 @@ test.describe("Design pipeline", () => {
     await openPipeline(page);
 
     // Ladder order, SPEC R1.
-    await expect(
-      page.locator(".c3wa-pipeline-columns > .c3wa-pipeline-column"),
-    ).toHaveAttribute("data-stage", "queued", { timeout: 15_000 });
+    await expect(column(page, "queued")).toBeVisible({ timeout: 15_000 });
     const stages = await page
       .locator(".c3wa-pipeline-columns > .c3wa-pipeline-column")
       .evaluateAll((nodes) =>
@@ -197,20 +195,22 @@ test.describe("Design pipeline", () => {
     await dialog
       .getByLabel("What you found")
       .fill("No website.\nBusy Facebook page.");
-    await dialog.getByLabel("Link 1").fill("facebook.com/cornercottage");
+    await dialog
+      .getByLabel("Link 1", { exact: true })
+      .fill("facebook.com/cornercottage");
     await dialog.getByRole("button", { name: "Add a link" }).click();
-    await dialog.getByLabel("Link 2").fill("my page");
+    await dialog.getByLabel("Link 2", { exact: true }).fill("my page");
     await dialog.getByRole("button", { name: "Approve for design" }).click();
     await expect(dialog.getByRole("alert")).toContainText(
       "is not a full web address",
     );
     expect(await updatesFor(page, CORNER_COTTAGE_WA_ID)).toEqual([]);
     await dialog
-      .getByLabel("Link 2")
+      .getByLabel("Link 2", { exact: true })
       .fill("https://instagram.com/cornercottage");
     await proofShot(page, dialog, "02-approved-for-design-form.png");
     // The keyboard path: Enter in a link field saves the form.
-    await dialog.getByLabel("Link 2").press("Enter");
+    await dialog.getByLabel("Link 2", { exact: true }).press("Enter");
     await expect(dialog).toBeHidden();
 
     // One request carried the stage and the whole brief.
