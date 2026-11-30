@@ -3473,7 +3473,9 @@ async fn whatsapp_numbers_migration_backfills_a_company_with_one_number() {
     .await
     .expect("insert orphan template");
 
-    migration::run_migrations(&pool)
+    // Stop at 0074: this guard is about what 0074 itself does. Migration 0078 later takes
+    // the number back from contacts that have no conversation (see its own guard below).
+    migration::run_migrations_through(&pool, 74)
         .await
         .expect("apply migration 0074 to a populated database");
 
@@ -3820,6 +3822,228 @@ async fn whatsapp_number_caps_migration_gives_each_number_its_companys_cap() {
     .execute(&pool)
     .await;
     assert!(too_big.is_err(), "a cap above 1000 is refused by the table");
+
+    drop_scratch_db(&admin, pool, &name).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn whatsapp_free_unsent_contacts_migration_frees_only_contacts_without_a_conversation() {
+    // GUARD: migration 0074 gave every existing contact the company's then-only number, so a
+    // paused number held first messages that another number could send. Migration 0078 takes
+    // the number away from contacts nobody has a conversation with, and from their rows that
+    // are still waiting. A contact with a conversation, and every row that was already
+    // attempted, keeps its number.
+    const NEVER: &str = "27000000001";
+    const FAILED_ONLY: &str = "27000000002";
+    const NO_ROWS: &str = "27000000003";
+    const DRAFT_ONLY: &str = "27000000004";
+    const SKIPPED_ONLY: &str = "27000000005";
+    const DELIVERED: &str = "27000000006";
+    const SENT: &str = "27000000007";
+    const WROTE_IN: &str = "27000000008";
+    const REMOVED: &str = "27000000009";
+
+    async fn contact(pool: &PgPool, community: Uuid, wa_id: &str, number: Option<Uuid>) {
+        sqlx::query(
+            "INSERT INTO whatsapp_contacts (community_id, wa_id, connection_id) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(community)
+        .bind(wa_id)
+        .bind(number)
+        .execute(pool)
+        .await
+        .expect("insert contact");
+    }
+    async fn message(
+        pool: &PgPool,
+        community: Uuid,
+        wa_id: &str,
+        direction: &str,
+        state: &str,
+        number: Option<Uuid>,
+    ) {
+        sqlx::query(
+            "INSERT INTO whatsapp_messages \
+             (community_id, id, wa_id, direction, state, new_chat, connection_id) \
+             VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, $6)",
+        )
+        .bind(community)
+        .bind(wa_id)
+        .bind(direction)
+        .bind(state)
+        .bind(direction == "out")
+        .bind(number)
+        .execute(pool)
+        .await
+        .expect("insert message");
+    }
+    async fn contact_number(pool: &PgPool, community: Uuid, wa_id: &str) -> Option<Uuid> {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT connection_id FROM whatsapp_contacts WHERE community_id = $1 AND wa_id = $2",
+        )
+        .bind(community)
+        .bind(wa_id)
+        .fetch_one(pool)
+        .await
+        .expect("contact number")
+    }
+    async fn message_number(
+        pool: &PgPool,
+        community: Uuid,
+        wa_id: &str,
+        state: &str,
+    ) -> Option<Uuid> {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT connection_id FROM whatsapp_messages \
+             WHERE community_id = $1 AND wa_id = $2 AND state = $3",
+        )
+        .bind(community)
+        .bind(wa_id)
+        .bind(state)
+        .fetch_one(pool)
+        .await
+        .expect("message number")
+    }
+
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "wa_free", Some(77)).await;
+    let community = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+        .bind(community)
+        .bind(format!("wa-free-{}.example", community.simple()))
+        .execute(&pool)
+        .await
+        .expect("insert company");
+    let number = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO whatsapp_connections \
+         (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+          sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+         VALUES ($1, $2, '7001', '8001', 'kek', decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(community)
+    .bind(number)
+    .execute(&pool)
+    .await
+    .expect("insert number");
+    // A number that was removed later: its contacts were cleared, its history kept.
+    let removed_number = Uuid::new_v4();
+
+    // No conversation: these lose the number.
+    contact(&pool, community, NEVER, Some(number)).await;
+    message(&pool, community, NEVER, "out", "ready", Some(number)).await;
+    contact(&pool, community, FAILED_ONLY, Some(number)).await;
+    message(&pool, community, FAILED_ONLY, "out", "failed", Some(number)).await;
+    message(&pool, community, FAILED_ONLY, "out", "queued", Some(number)).await;
+    contact(&pool, community, NO_ROWS, Some(number)).await;
+    contact(&pool, community, DRAFT_ONLY, Some(number)).await;
+    message(&pool, community, DRAFT_ONLY, "out", "draft", Some(number)).await;
+    contact(&pool, community, SKIPPED_ONLY, Some(number)).await;
+    message(
+        &pool,
+        community,
+        SKIPPED_ONLY,
+        "out",
+        "skipped",
+        Some(number),
+    )
+    .await;
+
+    // A conversation: these keep the number, and so does a follow-up that is waiting.
+    contact(&pool, community, DELIVERED, Some(number)).await;
+    message(
+        &pool,
+        community,
+        DELIVERED,
+        "out",
+        "delivered",
+        Some(number),
+    )
+    .await;
+    message(&pool, community, DELIVERED, "out", "ready", Some(number)).await;
+    contact(&pool, community, SENT, Some(number)).await;
+    message(&pool, community, SENT, "out", "sent", Some(number)).await;
+    contact(&pool, community, WROTE_IN, Some(number)).await;
+    message(&pool, community, WROTE_IN, "in", "received", Some(number)).await;
+    message(&pool, community, WROTE_IN, "out", "held", Some(number)).await;
+
+    // Already without a number, with history from a number that was removed: untouched.
+    contact(&pool, community, REMOVED, None).await;
+    message(
+        &pool,
+        community,
+        REMOVED,
+        "out",
+        "read",
+        Some(removed_number),
+    )
+    .await;
+
+    migration::run_migrations(&pool)
+        .await
+        .expect("apply migration 0078 to a populated database");
+
+    for wa_id in [NEVER, FAILED_ONLY, NO_ROWS, DRAFT_ONLY, SKIPPED_ONLY] {
+        assert_eq!(
+            contact_number(&pool, community, wa_id).await,
+            None,
+            "{wa_id}: a contact with no conversation is free to go from any number"
+        );
+    }
+    // Rows still waiting are freed with the contact.
+    assert_eq!(message_number(&pool, community, NEVER, "ready").await, None);
+    assert_eq!(
+        message_number(&pool, community, FAILED_ONLY, "queued").await,
+        None
+    );
+    assert_eq!(
+        message_number(&pool, community, DRAFT_ONLY, "draft").await,
+        None
+    );
+    // Rows that were already attempted or settled keep the number they belong to.
+    assert_eq!(
+        message_number(&pool, community, FAILED_ONLY, "failed").await,
+        Some(number)
+    );
+    assert_eq!(
+        message_number(&pool, community, SKIPPED_ONLY, "skipped").await,
+        Some(number)
+    );
+
+    for wa_id in [DELIVERED, SENT, WROTE_IN] {
+        assert_eq!(
+            contact_number(&pool, community, wa_id).await,
+            Some(number),
+            "{wa_id}: a contact with a conversation keeps its number"
+        );
+    }
+    assert_eq!(
+        message_number(&pool, community, DELIVERED, "ready").await,
+        Some(number),
+        "a follow-up to a conversation waits for that conversation's number"
+    );
+    assert_eq!(
+        message_number(&pool, community, DELIVERED, "delivered").await,
+        Some(number)
+    );
+    assert_eq!(
+        message_number(&pool, community, WROTE_IN, "held").await,
+        Some(number)
+    );
+
+    assert_eq!(contact_number(&pool, community, REMOVED).await, None);
+    assert_eq!(
+        message_number(&pool, community, REMOVED, "read").await,
+        Some(removed_number),
+        "history of a removed number is left as it was"
+    );
 
     drop_scratch_db(&admin, pool, &name).await;
 }
