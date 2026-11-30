@@ -13,6 +13,7 @@ import { expect, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const SHOTS = "test-results/message-author-overlap";
 
@@ -40,7 +41,7 @@ test.describe("message author name overflow", () => {
     });
 
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await page.getByTestId("channel-general").click();
+    await openChannel(page, "general");
     await expect(page.getByTestId("chat-title")).toHaveText("general");
     await page.waitForFunction(
       () => typeof window.__BUZZ_E2E_EMIT_MOCK_MESSAGE__ === "function",

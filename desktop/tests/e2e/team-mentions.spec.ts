@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
+import { openChannel } from "../helpers/shell";
 
 const SHOTS = "test-results/team-mentions";
 
@@ -37,7 +38,7 @@ test("owned team mention unfurls into its agents", async ({ page }) => {
   });
 
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
 
   const composer = page.getByTestId("message-composer");
   const input = composer.getByTestId("message-input");

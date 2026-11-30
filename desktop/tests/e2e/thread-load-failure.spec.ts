@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { TEST_IDENTITIES, installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 /**
  * End-to-end guard for the false-empty thread-load bug (PR #6447). A terminal
@@ -125,7 +126,7 @@ test.describe("thread load failure", () => {
       });
     }, TEST_IDENTITIES.alice.pubkey);
 
-    await page.getByTestId("channel-general").click();
+    await openChannel(page, "general");
     await expect(page.getByTestId("chat-title")).toHaveText("general");
     await installThreadFailureSwitch(page);
 
