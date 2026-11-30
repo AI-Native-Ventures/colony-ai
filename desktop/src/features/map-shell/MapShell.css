@@ -84,6 +84,32 @@
   object-fit: contain;
 }
 
+.map-shell-company-trigger {
+  position: relative;
+}
+
+/* The unread dot for other workspaces: it floats on a corner and never takes
+   room, so the button keeps its width and nothing beside it moves. */
+.map-shell-unread-dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: hsl(var(--colony-accent));
+  box-shadow: 0 0 0 2px hsl(var(--colony-surface));
+  pointer-events: none;
+}
+
+.map-shell-unread-dot-trigger {
+  top: -1px;
+  left: 31px;
+}
+
+.map-shell-unread-dot-choice {
+  top: -3px;
+  right: -3px;
+}
+
 .map-shell-company-name {
   overflow: hidden;
   color: hsl(var(--colony-fg));
