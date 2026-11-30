@@ -698,6 +698,7 @@ export function AppShell() {
       onInvitePeople={() => handleOpenSettings("community-members")}
       onJoinWorkspace={() => openWorkspaceDialog("join")}
       onNeedsYou={() => void goNeedsYou()}
+      onNewMessage={() => void goNewMessage()}
       onOpenChannel={handleSidebarChannelSelect}
       onOpenResult={handleOpenSearchResult}
       onOpenSearch={handleOpenSearch}
@@ -706,6 +707,16 @@ export function AppShell() {
       onOpenWhatsAppContact={handleOpenWhatsAppContact}
       onOpenWorkspaceSettings={openWorkspaceSettings}
       onRemoveChat={handleHideDm}
+      rowActions={{
+        mutedChannelIds,
+        starredChannelIds,
+        onMuteChannel: muteChannel,
+        onUnmuteChannel: unmuteChannel,
+        onStarChannel: starChannel,
+        onUnstarChannel: unstarChannel,
+        onMarkChannelRead: markChannelRead,
+        onMarkChannelUnread: markChannelUnread,
+      }}
       onSendFeedback={() => setIsSendFeedbackOpen(true)}
       onSetPresenceStatus={(status) => presenceSession.setStatus(status)}
       onSetUserStatus={setUserStatusMutation.mutate}

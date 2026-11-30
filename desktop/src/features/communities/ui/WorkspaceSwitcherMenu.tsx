@@ -40,6 +40,8 @@ type WorkspaceSwitcherMenuProps = {
     mobile: boolean;
   }) => React.ReactElement;
   renderWorkspaceMark: (workspace: Community) => React.ReactNode;
+  /** Workspaces to flag with an unread dot. Omit to show none. */
+  unreadWorkspaceIds?: ReadonlySet<string>;
   onSwitchWorkspace: (id: string) => void;
   onCreateWorkspace: () => void;
   onJoinWorkspace: () => void;
@@ -57,6 +59,30 @@ function workspaceAddress(relayUrl: string): string {
   }
 }
 
+/** A workspace's picture, with the unread dot on its corner when flagged. */
+function WorkspaceChoiceMark({
+  mark,
+  unread,
+}: {
+  mark: React.ReactNode;
+  unread: boolean | undefined;
+}) {
+  if (unread === undefined) return <>{mark}</>;
+  return (
+    <span className="relative shrink-0">
+      {mark}
+      {unread ? (
+        <span
+          className="map-shell-unread-dot map-shell-unread-dot-choice"
+          data-testid="workspace-unread-dot"
+        >
+          <span className="sr-only">unread</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function workspaceShortcut(index: number): string | null {
   if (index >= 9) return null;
   return `${isMacPlatform() ? "⌘" : "Ctrl+"}${index + 1}`;
@@ -66,11 +92,13 @@ function WorkspaceChoices({
   activeWorkspace,
   workspaces,
   renderWorkspaceMark,
+  unreadWorkspaceIds,
   onChoose,
 }: {
   activeWorkspace: Community | null;
   workspaces: Community[];
   renderWorkspaceMark: (workspace: Community) => React.ReactNode;
+  unreadWorkspaceIds?: ReadonlySet<string>;
   onChoose: (id: string) => void;
 }) {
   return (
@@ -78,17 +106,21 @@ function WorkspaceChoices({
       {workspaces.map((workspace) => {
         const isActive = workspace.id === activeWorkspace?.id;
         const address = workspaceAddress(workspace.relayUrl);
+        const unread = unreadWorkspaceIds?.has(workspace.id);
         return (
           <button
             aria-current={isActive ? "true" : undefined}
-            aria-label={`Open workspace ${workspace.name}, ${address}${isActive ? ", current workspace" : ""}`}
+            aria-label={`Open workspace ${workspace.name}, ${address}${isActive ? ", current workspace" : ""}${unread ? ", unread" : ""}`}
             className="flex min-h-16 w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left outline-hidden transition-colors hover:bg-accent focus-visible:bg-accent"
             data-testid={`workspace-menu-item-${workspace.id}`}
             key={workspace.id}
             onClick={() => onChoose(workspace.id)}
             type="button"
           >
-            {renderWorkspaceMark(workspace)}
+            <WorkspaceChoiceMark
+              mark={renderWorkspaceMark(workspace)}
+              unread={unreadWorkspaceIds ? Boolean(unread) : undefined}
+            />
             <span className="flex min-w-0 flex-1 flex-col leading-tight">
               <span className="truncate text-sm font-semibold">
                 {workspace.name}
@@ -264,6 +296,7 @@ export function WorkspaceSwitcherMenu({
   workspaces,
   renderTrigger,
   renderWorkspaceMark,
+  unreadWorkspaceIds,
   onSwitchWorkspace,
   onCreateWorkspace,
   onJoinWorkspace,
@@ -372,6 +405,7 @@ export function WorkspaceSwitcherMenu({
               activeWorkspace={activeWorkspace}
               onChoose={chooseWorkspace}
               renderWorkspaceMark={renderWorkspaceMark}
+              unreadWorkspaceIds={unreadWorkspaceIds}
               workspaces={workspaces}
             />
             <div className="flex flex-col gap-1 px-1 pb-1">
@@ -444,16 +478,20 @@ export function WorkspaceSwitcherMenu({
           const isActive = workspace.id === activeWorkspace?.id;
           const shortcut = workspaceShortcut(index);
           const address = workspaceAddress(workspace.relayUrl);
+          const unread = unreadWorkspaceIds?.has(workspace.id);
           return (
             <DropdownMenuItem
               aria-current={isActive ? "true" : undefined}
-              aria-label={`Open workspace ${workspace.name}, ${address}${isActive ? ", current workspace" : ""}${shortcut ? `, ${shortcut}` : ""}`}
+              aria-label={`Open workspace ${workspace.name}, ${address}${isActive ? ", current workspace" : ""}${unread ? ", unread" : ""}${shortcut ? `, ${shortcut}` : ""}`}
               className="min-h-12 rounded-xl px-2.5 py-2 focus:bg-accent"
               data-testid={`workspace-menu-item-${workspace.id}`}
               key={workspace.id}
               onSelect={() => onSwitchWorkspace(workspace.id)}
             >
-              {renderWorkspaceMark(workspace)}
+              <WorkspaceChoiceMark
+                mark={renderWorkspaceMark(workspace)}
+                unread={unreadWorkspaceIds ? Boolean(unread) : undefined}
+              />
               <span className="flex min-w-0 flex-1 flex-col leading-tight">
                 <span className="truncate text-sm font-semibold">
                   {workspace.name}

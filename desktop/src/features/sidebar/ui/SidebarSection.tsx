@@ -12,7 +12,7 @@ import {
 } from "@/shared/ui/context-menu";
 
 import { AgentManagementMarker } from "@/features/agents/ui/OtherSetupAgentMarker";
-import { ChannelContextMenuItems } from "@/features/sidebar/ui/ChannelContextMenu";
+import { ChannelContextMenuItems } from "@/features/channels/ui/ChannelContextMenu";
 import type { ActiveChannelTurnSummary } from "@/features/agents/activeAgentTurnsStore";
 import { formatElapsedClock } from "@/features/agents/ui/agentSessionUtils";
 import { ChannelGlyph } from "@/features/channels/ui/ChannelGlyph";

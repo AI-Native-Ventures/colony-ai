@@ -1,11 +1,10 @@
 import * as React from "react";
-import { LockKeyhole } from "lucide-react";
+import { BellOff } from "lucide-react";
 
 import { useOpenDmMutation } from "@/features/channels/hooks";
 import { useFunctionSlotsQuery } from "@/features/cofounder/hooks";
 import { useCommunities } from "@/features/communities/useCommunities";
 import { useCompanyTeamQuery } from "@/features/company-team/teamRelay";
-import { EmployeeAvatar } from "@/features/company-team/ui/EmployeeAvatar";
 import { useUsersBatchQuery } from "@/features/profile/hooks";
 import { useDmSidebarMetadata } from "@/features/sidebar/useDmSidebarMetadata";
 import { sortDmChannelsForSidebar } from "@/features/sidebar/lib/dmSidebarSort";
@@ -15,12 +14,29 @@ import {
 } from "@/features/sidebar/lib/channelSortPreference";
 import { useChannelSortPreference } from "@/features/sidebar/lib/useChannelSortPreference";
 import { useChannelSections } from "@/features/sidebar/lib/useChannelSections";
-import { useChannelStars } from "@/features/sidebar/lib/useChannelStars";
-import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
 import { useWhatsAppContactsQuery } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
 import type { WhatsAppContact } from "@/features/whatsapp-outreach/whatsappOutreachModels";
 import type { Channel, Profile } from "@/shared/api/types";
+import {
+  ChatBubbleIcon,
+  DirectMessageIcon,
+  GroupHeading,
+  HeadingPlusButton,
+  RemoveIcon,
+  RoomIcon,
+  RoomIconGlyph,
+  TeammateIcon,
+} from "./ChatMenuParts";
 import { buildChatsTeamRows, splitChatsTeamRows } from "./chatsMenuTeam";
+import {
+  ChatRowMenu,
+  ChatRowMoreButton,
+  RowMenuOpenContext,
+  rememberRowFocus,
+  takeRememberedRowFocus,
+  type ChannelRowActions,
+  type ChatRowMenuTarget,
+} from "./ChatRowMenu";
 import {
   DEFAULT_POPOVER_HOVER_OPEN_DELAY_MS,
   Popover,
@@ -41,47 +57,18 @@ export type ChatsMenuProps = {
   unreadChannelCounts: ReadonlyMap<string, number>;
   onOpenChannel: (channelId: string) => void;
   onOpenWhatsAppContact: (channelId: string, waId: string) => void;
+  /** Mute, star and read state, shared with the rest of the app. */
+  rowActions: ChannelRowActions;
+  /** The "+" beside Channels: the channel browser, which also creates. */
+  onBrowseChannels?: () => void;
+  /** The "+" beside Chats: the new-message page. */
+  onNewMessage?: () => void;
   /**
    * Take a direct chat out of the person's chats. Resolves `false` when it could not be done.
    * The chat's history is kept; it comes back when the other person writes again.
    */
   onRemoveChat?: (channelId: string) => Promise<boolean>;
 };
-
-function ChatBubbleIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="2.1"
-      viewBox="0 0 24 24"
-    >
-      <path d="M4 5h16v11H9l-5 4z" />
-    </svg>
-  );
-}
-
-function RoomIconGlyph() {
-  return (
-    <svg
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="2.1"
-      viewBox="0 0 24 24"
-    >
-      <circle cx="9" cy="9" r="3" />
-      <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
-      <circle cx="17" cy="10" r="2.4" />
-      <path d="M16 14.6a4.5 4.5 0 0 1 4.5 4.4" />
-    </svg>
-  );
-}
 
 function displayCustomerName(contact: WhatsAppContact): string {
   const name =
@@ -90,28 +77,13 @@ function displayCustomerName(contact: WhatsAppContact): string {
   return businessName ? `${name}, ${businessName}` : name;
 }
 
-function RemoveIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      fill="none"
-      height="14"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeWidth="1.8"
-      viewBox="0 0 16 16"
-      width="14"
-    >
-      <path d="M4 4l8 8M12 4l-8 8" />
-    </svg>
-  );
-}
-
 function ChatRow({
   channelRow = false,
   icon,
+  isMuted = false,
   isUnread = false,
   label,
+  menu,
   onClick,
   onRemove,
   removeTestId,
@@ -120,8 +92,11 @@ function ChatRow({
 }: {
   channelRow?: boolean;
   icon: React.ReactNode;
+  isMuted?: boolean;
   isUnread?: boolean;
   label: string;
+  /** Gives the row its mute, star and read menu (right-click, or its "more" button). */
+  menu?: ChatRowMenuTarget;
   onClick: () => void;
   /** Shows a second control beside the row that takes the chat out of the list. */
   onRemove?: () => void;
@@ -129,19 +104,40 @@ function ChatRow({
   testId?: string;
   unread?: number;
 }) {
+  const itemRef = React.useRef<HTMLDivElement>(null);
+  const rowRef = React.useRef<HTMLButtonElement>(null);
+  const menuChannelId = menu?.channel.id;
+  React.useEffect(() => {
+    if (menuChannelId && takeRememberedRowFocus(menuChannelId)) {
+      rowRef.current?.focus();
+    }
+  }, [menuChannelId]);
+  const accessibleName = [
+    label,
+    unread ? `${unread} unread` : null,
+    isMuted ? "muted" : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
   const row = (
     <button
-      aria-label={unread ? `${label}, ${unread} unread` : label}
+      aria-label={accessibleName}
       className="map-shell-chat-row"
       data-map-shell-channel-row={channelRow ? "true" : undefined}
+      data-muted={isMuted ? "true" : undefined}
       data-testid={testId}
+      data-unread={isUnread ? "true" : undefined}
       onClick={onClick}
+      ref={rowRef}
       type="button"
     >
       {icon}
       <span className={`map-shell-row-label${isUnread ? " is-unread" : ""}`}>
         {label}
       </span>
+      {isMuted ? (
+        <BellOff aria-hidden="true" className="map-shell-muted-mark" />
+      ) : null}
       {typeof unread === "number" && unread > 0 ? (
         <span aria-hidden="true" className="map-shell-count">
           {unread > 99 ? "99+" : unread}
@@ -149,119 +145,61 @@ function ChatRow({
       ) : null}
     </button>
   );
-  if (!onRemove) return row;
-  // Two controls side by side, never one inside the other: the row opens the chat, the
-  // second one removes it. Both are reached by Tab.
-  return (
-    <div className="map-shell-chat-item">
+  if (!onRemove && !menu) return row;
+  // Controls side by side, never one inside another: the row opens the chat, the
+  // "more" control opens its menu, the last one removes the chat. All are reached by Tab.
+  const item = (
+    <div
+      className="map-shell-chat-item"
+      data-has-menu={menu ? "true" : undefined}
+      data-removable={onRemove ? "true" : undefined}
+      ref={itemRef}
+    >
       {row}
-      <button
-        aria-label={`Remove chat with ${label}`}
-        className="map-shell-chat-remove"
-        data-map-shell-chat-remove="true"
-        data-testid={removeTestId}
-        onClick={onRemove}
-        title="Remove from your chats"
-        type="button"
-      >
-        <RemoveIcon />
-      </button>
+      {menu ? (
+        <ChatRowMoreButton
+          itemRef={itemRef}
+          label={label}
+          testId={menu.channel.id}
+        />
+      ) : null}
+      {onRemove ? (
+        <button
+          aria-label={`Remove chat with ${label}`}
+          className="map-shell-chat-remove"
+          data-map-shell-chat-remove="true"
+          data-testid={removeTestId}
+          onClick={onRemove}
+          title="Remove from your chats"
+          type="button"
+        >
+          <RemoveIcon />
+        </button>
+      ) : null}
     </div>
   );
-}
-
-function GroupHeading({ children }: { children: React.ReactNode }) {
-  return <h2 className="map-shell-group-heading">{children}</h2>;
-}
-
-function DirectMessageIcon({
-  channel,
-  currentPubkey,
-  profile,
-  participants,
-}: {
-  channel: Channel;
-  currentPubkey?: string;
-  profile?: Profile;
-  participants:
-    | Array<{
-        avatarUrl: string | null;
-        isAgent?: boolean;
-        label: string;
-        pubkey: string;
-      }>
-    | undefined;
-}) {
-  const participant = participants?.[0];
-  if (!participant) {
-    return (
-      <span aria-hidden="true" className="map-shell-icon-tile">
-        <ChatBubbleIcon />
-      </span>
-    );
-  }
-
-  if (participant.isAgent) {
-    return (
-      <EmployeeAvatar
-        className="map-shell-person-avatar"
-        name={participant.label}
-        profile={participant.avatarUrl}
-        pubkey={participant.pubkey}
-        testId={`map-shell-dm-avatar-${channel.id}`}
-      />
-    );
-  }
-
+  if (!menu) return item;
   return (
-    <ProfileAvatar
-      avatarUrl={participant.avatarUrl}
-      className="map-shell-person-avatar"
-      label={participant.label}
-      pubkey={participant.pubkey || currentPubkey || profile?.pubkey}
-      testId={`map-shell-dm-avatar-${channel.id}`}
-    />
-  );
-}
-
-/** The picture of a teammate who has no chat yet. */
-function TeammateIcon({
-  isAgent,
-  label,
-  profileAvatarUrl,
-  pubkey,
-}: {
-  isAgent: boolean;
-  label: string;
-  profileAvatarUrl: string | null;
-  pubkey: string;
-}) {
-  return isAgent ? (
-    <EmployeeAvatar
-      className="map-shell-person-avatar"
-      name={label}
-      profile={profileAvatarUrl}
-      pubkey={pubkey}
-    />
-  ) : (
-    <ProfileAvatar
-      avatarUrl={profileAvatarUrl}
-      className="map-shell-person-avatar"
+    <ChatRowMenu
       label={label}
-      pubkey={pubkey}
-    />
-  );
-}
-
-function RoomIcon({ channel }: { channel: Channel }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="map-shell-icon-tile"
-      data-private={channel.visibility === "private" ? "true" : undefined}
+      onClosed={() => {
+        if (rowRef.current?.isConnected) {
+          rowRef.current.focus();
+          return;
+        }
+        // The action moved the row (a star changes its group): its rebuilt
+        // self takes the focus, whether it is already there or comes next.
+        rememberRowFocus(menu.channel.id);
+        window.requestAnimationFrame(() =>
+          document
+            .querySelector<HTMLElement>(`[data-testid="${testId}"]`)
+            ?.focus(),
+        );
+      }}
+      target={menu}
     >
-      {channel.visibility === "private" ? <LockKeyhole /> : <RoomIconGlyph />}
-    </span>
+      {item}
+    </ChatRowMenu>
   );
 }
 
@@ -282,7 +220,8 @@ type ChannelMenuGroup = {
 
 function useChannelMenuGroups(
   channels: Channel[],
-  currentPubkey?: string,
+  currentPubkey: string | undefined,
+  starredChannelIds: ReadonlySet<string>,
 ): ChannelMenuGroup[] {
   const { activeCommunity } = useCommunities();
   const rooms = React.useMemo(
@@ -301,10 +240,6 @@ function useChannelMenuGroups(
     currentPubkey,
     activeCommunity?.relayUrl,
     sectionIds,
-  );
-  const { starredChannelIds } = useChannelStars(
-    currentPubkey,
-    activeCommunity?.relayUrl,
   );
 
   return React.useMemo(() => {
@@ -358,6 +293,8 @@ export function ChatsMenuContent({
   onOpenChannel,
   onOpenWhatsAppContact,
   onRemoveChat,
+  onNewMessage,
+  rowActions,
 }: ChatsMenuProps) {
   const { activeCommunity } = useCommunities();
   const directMessages = React.useMemo(
@@ -589,7 +526,17 @@ export function ChatsMenuContent({
   return (
     <div className="map-shell-chats-list" ref={listRef} tabIndex={-1}>
       <section aria-labelledby="map-shell-team-heading">
-        <GroupHeading>
+        <GroupHeading
+          action={
+            onNewMessage ? (
+              <HeadingPlusButton
+                label="New message"
+                onClick={onNewMessage}
+                testId="map-shell-chats-plus"
+              />
+            ) : undefined
+          }
+        >
           <span id="map-shell-team-heading">Your team</span>
         </GroupHeading>
         {teamOnlyRows.map((row) => {
@@ -630,9 +577,16 @@ export function ChatsMenuContent({
                   profile={profile}
                 />
               }
+              isMuted={rowActions.mutedChannelIds.has(channel.id)}
               isUnread={unreadCount > 0}
               key={channel.id}
               label={row.label}
+              menu={{
+                actions: rowActions,
+                allowStar: false,
+                channel,
+                hasUnread: unreadChannelIds.has(channel.id),
+              }}
               onClick={() => onOpenChannel(channel.id)}
               testId={`map-shell-dm-${channel.id}`}
               unread={unreadCount}
@@ -672,9 +626,16 @@ export function ChatsMenuContent({
                       profile={profile}
                     />
                   }
+                  isMuted={rowActions.mutedChannelIds.has(channel.id)}
                   isUnread={unreadCount > 0}
                   key={channel.id}
                   label={row.label}
+                  menu={{
+                    actions: rowActions,
+                    allowStar: false,
+                    channel,
+                    hasUnread: unreadChannelIds.has(channel.id),
+                  }}
                   onClick={() => onOpenChannel(channel.id)}
                   onRemove={
                     onRemoveChat
@@ -703,6 +664,8 @@ export function ChannelsMenuContent({
   channels,
   currentPubkey,
   hideDefaultGroupHeading = false,
+  onBrowseChannels,
+  rowActions,
   unreadChannelIds,
   unreadChannelCounts,
   onOpenChannel,
@@ -710,13 +673,19 @@ export function ChannelsMenuContent({
   ChatsMenuProps,
   | "channels"
   | "currentPubkey"
+  | "onBrowseChannels"
+  | "rowActions"
   | "unreadChannelIds"
   | "unreadChannelCounts"
   | "onOpenChannel"
 > & {
   hideDefaultGroupHeading?: boolean;
 }) {
-  const channelGroups = useChannelMenuGroups(channels, currentPubkey);
+  const channelGroups = useChannelMenuGroups(
+    channels,
+    currentPubkey,
+    rowActions.starredChannelIds,
+  );
 
   return (
     <div className="map-shell-channels-list">
@@ -726,7 +695,19 @@ export function ChannelsMenuContent({
         channelGroups.map((group) => (
           <section key={group.id}>
             {hideDefaultGroupHeading && group.id === "channels" ? null : (
-              <GroupHeading>{group.label}</GroupHeading>
+              <GroupHeading
+                action={
+                  group.id === "channels" && onBrowseChannels ? (
+                    <HeadingPlusButton
+                      label="Browse channels"
+                      onClick={onBrowseChannels}
+                      testId="map-shell-channels-plus"
+                    />
+                  ) : undefined
+                }
+              >
+                {group.label}
+              </GroupHeading>
             )}
             {group.items.map((channel) => {
               const unreadCount = unreadCountFor(
@@ -738,9 +719,16 @@ export function ChannelsMenuContent({
                 <ChatRow
                   channelRow
                   icon={<RoomIcon channel={channel} />}
+                  isMuted={rowActions.mutedChannelIds.has(channel.id)}
                   isUnread={unreadCount > 0}
                   key={channel.id}
                   label={channel.name}
+                  menu={{
+                    actions: rowActions,
+                    allowStar: true,
+                    channel,
+                    hasUnread: unreadChannelIds.has(channel.id),
+                  }}
                   onClick={() => onOpenChannel(channel.id)}
                   testId={`map-shell-channel-${channel.id}`}
                   unread={unreadCount}
@@ -757,6 +745,8 @@ export function ChannelsMenuContent({
 export function ChannelsMenu({
   channels,
   currentPubkey,
+  onBrowseChannels,
+  rowActions,
   unreadChannelIds,
   unreadChannelCounts,
   onOpenChannel,
@@ -774,6 +764,11 @@ export function ChannelsMenu({
     null,
   );
   const openedByHoverRef = React.useRef(false);
+  /** A row menu is open: the popover stays, wherever the pointer went. */
+  const rowMenuOpenRef = React.useRef(false);
+  const setRowMenuOpen = React.useCallback((menuOpen: boolean) => {
+    rowMenuOpenRef.current = menuOpen;
+  }, []);
   const hasUnread = channels.some(
     (channel) =>
       channel.channelType !== "dm" && unreadChannelIds.has(channel.id),
@@ -816,7 +811,7 @@ export function ChannelsMenu({
   const closeWithDelay = React.useCallback(() => {
     clearHoverOpenTimer();
     clearHoverCloseTimer();
-    if (!open) return;
+    if (!open || rowMenuOpenRef.current) return;
     hoverCloseTimerRef.current = setTimeout(() => {
       openedByHoverRef.current = false;
       setOpen(false);
@@ -904,6 +899,14 @@ export function ChannelsMenu({
   );
   const handleContentKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      // A row menu sits inside this popover in the React tree. Its Escape and
+      // arrow keys are the menu's.
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[role="menu"]')
+      ) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         closeAndReturnFocus();
@@ -974,18 +977,31 @@ export function ChannelsMenu({
         side="bottom"
         sideOffset={6}
       >
-        <ChannelsMenuContent
-          channels={channels}
-          currentPubkey={currentPubkey}
-          onOpenChannel={(channelId) => {
-            clearHoverTimers();
-            openedByHoverRef.current = false;
-            setOpen(false);
-            onOpenChannel(channelId);
-          }}
-          unreadChannelCounts={unreadChannelCounts}
-          unreadChannelIds={unreadChannelIds}
-        />
+        <RowMenuOpenContext.Provider value={setRowMenuOpen}>
+          <ChannelsMenuContent
+            channels={channels}
+            currentPubkey={currentPubkey}
+            onOpenChannel={(channelId) => {
+              clearHoverTimers();
+              openedByHoverRef.current = false;
+              setOpen(false);
+              onOpenChannel(channelId);
+            }}
+            onBrowseChannels={
+              onBrowseChannels
+                ? () => {
+                    clearHoverTimers();
+                    openedByHoverRef.current = false;
+                    setOpen(false);
+                    onBrowseChannels();
+                  }
+                : undefined
+            }
+            rowActions={rowActions}
+            unreadChannelCounts={unreadChannelCounts}
+            unreadChannelIds={unreadChannelIds}
+          />
+        </RowMenuOpenContext.Provider>
       </PopoverContent>
     </Popover>
   );
@@ -1001,6 +1017,8 @@ export function ChatsMenu({
   onOpenChannel,
   onOpenWhatsAppContact,
   onRemoveChat,
+  onNewMessage,
+  rowActions,
 }: ChatsMenuProps) {
   const [open, setOpen] = React.useState(false);
   const hasUnread = channels.some(
@@ -1019,6 +1037,7 @@ export function ChatsMenu({
     onOpenChannel,
     onOpenWhatsAppContact,
     onRemoveChat,
+    rowActions,
   };
 
   return (
@@ -1054,6 +1073,14 @@ export function ChatsMenu({
             setOpen(false);
             onOpenChannel(channelId);
           }}
+          onNewMessage={
+            onNewMessage
+              ? () => {
+                  setOpen(false);
+                  onNewMessage();
+                }
+              : undefined
+          }
           onOpenWhatsAppContact={(channelId, waId) => {
             setOpen(false);
             onOpenWhatsAppContact(channelId, waId);

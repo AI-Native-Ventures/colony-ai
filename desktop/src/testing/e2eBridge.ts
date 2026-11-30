@@ -1199,6 +1199,13 @@ type E2eConfig = {
     /** Reject company work tracking action publishes in order, then accept them. */
     companyWorkTrackingActionErrors?: string[];
     oaOwnerIsMe?: boolean;
+    /**
+     * What the read-only observer (other workspaces' unread) finds, keyed by
+     * relay URL: one channel the user belongs to, and whether it holds an
+     * unread mention. Only the observer's own history requests are answered
+     * from this; the app's own sockets are unaffected.
+     */
+    observedWorkspaces?: Record<string, { channelId: string; unread: boolean }>;
     /** Whether the mock relay advertises NIP-43 membership support. Defaults to false. */
     relayRequiresMembership?: boolean;
     /** Delay EOSE for membership snapshots after delivering the event. */
@@ -1954,6 +1961,8 @@ type MockFilter = {
 type MockSocket = {
   handler: WsHandler;
   subscriptions: Map<string, MockSubscription>;
+  /** The relay URL the socket was opened for. */
+  url?: string;
 };
 
 const REFERENCE_BUSINESS_COMMAND_KINDS = new Set([
@@ -20440,7 +20449,7 @@ async function connectRealSocket(args: { url?: string; onMessage: unknown }) {
   });
 }
 
-async function connectMockSocket(args: { onMessage: unknown }) {
+async function connectMockSocket(args: { onMessage: unknown; url?: string }) {
   relayWebsocketConnectAttemptStarts.push(Date.now());
   if (mockWebsocketUnavailable) {
     throw new Error("mock relay unavailable");
@@ -20460,6 +20469,7 @@ async function connectMockSocket(args: { onMessage: unknown }) {
   mockSockets.set(wsId, {
     handler,
     subscriptions: new Map(),
+    url: args.url,
   });
 
   if (getConfig()?.mock?.websocketAuthBeforeConnectResolves) {
@@ -20494,6 +20504,44 @@ async function sendToRealSocket(args: {
   if (args.message?.type === "Text") {
     socket.send(args.message.data ?? "");
   }
+}
+
+/** The relay's answers to the read-only observer's queries for one workspace. */
+function observedWorkspaceEvents(
+  filter: MockFilter,
+  observed: { channelId: string; unread: boolean },
+): RelayEvent[] {
+  const other = "b".repeat(64);
+  if (filter.kinds?.includes(39002)) {
+    return [
+      createMockEvent(39002, "", [
+        ["d", observed.channelId],
+        ["p", MOCK_IDENTITY_PUBKEY],
+      ]),
+    ];
+  }
+  if (filter.kinds?.includes(39000)) {
+    return [
+      createMockEvent(39000, "", [
+        ["d", observed.channelId],
+        ["name", "general"],
+      ]),
+    ];
+  }
+  if (observed.unread && filter["#h"]?.includes(observed.channelId)) {
+    return [
+      createMockEvent(
+        KIND_STREAM_MESSAGE,
+        "hello from the other workspace",
+        [
+          ["h", observed.channelId],
+          ["p", MOCK_IDENTITY_PUBKEY],
+        ],
+        other,
+      ),
+    ];
+  }
+  return [];
 }
 
 function sendToMockSocket(args: {
@@ -20597,6 +20645,18 @@ function sendToMockSocket(args: {
     }
 
     const filter = rest[1] as MockFilter;
+    const observed =
+      subId.startsWith("observer-history-") && socket.url
+        ? getConfig()?.mock?.observedWorkspaces?.[socket.url]
+        : undefined;
+    if (observed) {
+      for (const event of observedWorkspaceEvents(filter, observed)) {
+        sendWsText(socket.handler, ["EVENT", subId, event]);
+      }
+      sendWsText(socket.handler, ["EOSE", subId]);
+      return;
+    }
+
     if (filter.kinds?.includes(13534)) {
       sendWsText(socket.handler, [
         "EVENT",
