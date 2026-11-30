@@ -57,9 +57,7 @@ type MapShellProps = {
   currentChannelId: string | null;
   currentPubkey?: string;
   fallbackDisplayName?: string;
-  homeBadgeCount: number;
   /** The bell opens the Needs you screen. */
-  onBell: () => void;
   onBrowseChannels: () => void;
   onClients: () => void;
   onCopyWorkspaceLink: () => void;
@@ -144,23 +142,6 @@ function MapMark({ activePart }: { activePart?: string }) {
         data-part="Brand"
         fill={partFill("Brand", "--colony-border-strong")}
       />
-    </svg>
-  );
-}
-
-function ActivityBellIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="2.1"
-      viewBox="0 0 24 24"
-    >
-      <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" />
-      <path d="M10 20.5a2 2 0 0 0 4 0" />
     </svg>
   );
 }
@@ -323,8 +304,6 @@ export function MapShell({
   currentChannelId,
   currentPubkey,
   fallbackDisplayName,
-  homeBadgeCount,
-  onBell,
   onBrowseChannels,
   onClients,
   onCopyWorkspaceLink,
@@ -566,18 +545,6 @@ export function MapShell({
             variant="icon"
           />
         </div>
-        <button
-          aria-label="Open Needs you"
-          className="map-shell-icon-button"
-          data-testid="map-shell-bell"
-          onClick={onBell}
-          type="button"
-        >
-          <ActivityBellIcon />
-          {homeBadgeCount > 0 ? (
-            <span aria-hidden="true" className="map-shell-bell-dot" />
-          ) : null}
-        </button>
         <MapShellUpdateButton />
         <NeedYouButton count={needsYouTotal} onClick={onNeedsYou} />
         {profileMenu}

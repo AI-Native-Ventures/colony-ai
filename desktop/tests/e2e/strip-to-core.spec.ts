@@ -188,8 +188,15 @@ test.describe("no way into a cut screen from the shell", () => {
       ).toHaveCount(0);
     }
 
-    // The bell used to open Activity. It opens Needs you.
-    await page.getByTestId("map-shell-bell").click();
+    // The bell is gone from the top bar; the Needs you button opens Needs you.
+    await expect(page.getByTestId("map-shell-bell")).toHaveCount(0);
+    await expect(
+      bar.getByRole("button", { name: "Open Needs you", exact: true }),
+    ).toHaveCount(0);
+    await page
+      .locator(".map-shell-desktop-actions")
+      .getByTestId("map-shell-needs-you")
+      .click();
     await expect.poll(() => hashPath(page)).toBe("/today/needs-you");
 
     await page.goto("/#/team");
@@ -339,10 +346,13 @@ test.describe("parts that are people", () => {
     // The keyboard path reports the same failure.
     await finance.focus();
     await page.keyboard.press("Enter");
+    // The first message can still be on screen, so there may be two.
     await expect(
-      page.getByText(
-        "The chat with the head of Finance could not be opened. Try again.",
-      ),
+      page
+        .getByText(
+          "The chat with the head of Finance could not be opened. Try again.",
+        )
+        .first(),
     ).toBeVisible();
     expect(hashPath(page)).toBe("/");
   });
