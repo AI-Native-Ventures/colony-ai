@@ -212,7 +212,7 @@ export function TeamScreen() {
   const teamQuery = useCompanyTeamQuery();
   const identityQuery = useIdentityQuery();
   const personasQuery = usePersonasQuery();
-  const { goCompanyMap } = useAppNavigation();
+  const { goHireChooser } = useAppNavigation();
   const members = teamQuery.data?.members ?? [];
   const memberPubkeys = React.useMemo(
     () => members.map((member) => member.pubkey),
@@ -291,7 +291,7 @@ export function TeamScreen() {
           <button
             className="team-hire-button"
             data-testid="team-hire-button"
-            onClick={() => void goCompanyMap()}
+            onClick={() => void goHireChooser()}
             type="button"
           >
             <PlusIcon aria-hidden="true" size={17} strokeWidth={2.4} />

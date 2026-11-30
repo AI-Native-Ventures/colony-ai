@@ -247,18 +247,60 @@ test.describe("co-founder mode desktop", () => {
     );
   });
 
-  test("Team starts a new hire on the map even when map mode is off", async ({
+  test("Team > Hire an agent opens the hire chooser and then the hire form", async ({
     page,
   }) => {
     await installMockBridge(page, fixture({ enabled: false }));
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/#/team");
     await page.getByTestId("team-hire-button").click();
-    await expect(page).toHaveURL(/#\/company\/map$/);
+    // Not a bare trip to the map: the chooser of parts is open.
+    const chooser = page.getByTestId("hire-chooser-dialog");
+    await expect(chooser).toBeVisible();
     await expect(
-      page.getByTestId("cofounder-map-mode-off-notice"),
+      chooser.getByRole("heading", { name: "Hire an agent" }),
     ).toBeVisible();
+    await expect(chooser.getByTestId("hire-chooser-finance")).toBeEnabled();
+    // The request is cleared from the address, so a reload does not open it again.
+    await expect(page).toHaveURL(/#\/company\/map$/);
+    const directory = process.env.DESIGN_PROOF_DIR;
+    if (directory) {
+      await waitForAnimations(page);
+      await chooser.screenshot({
+        path: join(directory, "03-team-hire-chooser.png"),
+      });
+    }
+    await chooser.getByTestId("hire-chooser-finance").click();
+    await expect(chooser).toBeHidden();
+    await expect(page.getByTestId("prebuilt-head-hire-dialog")).toBeVisible();
+    await page
+      .getByTestId("prebuilt-head-hire-dialog")
+      .getByRole("button", { name: "Cancel" })
+      .click();
+    await expect(page.getByTestId("prebuilt-head-hire-dialog")).toBeHidden();
+    // The map is still the way to hire from a part's own card.
     await selectMapPart(page, "finance", "Finance");
     await expect(page.getByTestId("cofounder-hire-head-finance")).toBeVisible();
+  });
+
+  test("Team > Hire an agent also opens the chooser over the map home", async ({
+    page,
+  }) => {
+    await installMockBridge(page, fixture({ enabled: true }));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/#/team");
+    await page.getByTestId("team-hire-button").click();
+    await expect(page.getByTestId("hire-chooser-dialog")).toBeVisible();
+    await page.getByTestId("hire-chooser-brand").click();
+    await expect(page.getByTestId("prebuilt-head-hire-dialog")).toBeVisible();
+  });
+
+  test("a member is told only the owner hires", async ({ page }) => {
+    await installMockBridge(page, fixture({ role: "member" }));
+    await page.goto("/#/company/map?hire=1");
+    const chooser = page.getByTestId("hire-chooser-dialog");
+    await expect(chooser).toContainText("Only the owner can hire an agent.");
+    await expect(chooser.getByTestId("hire-chooser-finance")).toHaveCount(0);
   });
 
   test("the map card does not cover the company hub at desktop board sizes", async ({
