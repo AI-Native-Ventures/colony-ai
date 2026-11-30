@@ -181,6 +181,9 @@ struct SettingsCommand {
     /// Owner or admin pause (or resume) of ONE number. The other numbers keep sending.
     #[serde(default)]
     number_pause: Option<NumberPauseCommand>,
+    /// Owner or admin change of ONE number's daily cap on new chats.
+    #[serde(default)]
+    number_cap: Option<NumberCapCommand>,
 }
 
 impl SettingsCommand {
@@ -191,7 +194,18 @@ impl SettingsCommand {
             && self.template_title.is_none()
             && !self.resume_and_retry
             && self.number_pause.is_none()
+            && self.number_cap.is_none()
     }
+}
+
+/// Set one number's daily cap.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NumberCapCommand {
+    /// Connection id of the number.
+    connection_id: String,
+    /// New cap on NEW chats per day, 0 through 1000.
+    daily_new_chat_cap: i32,
 }
 
 /// Pause or resume one number.
@@ -2118,7 +2132,8 @@ async fn handle_settings(
             || command.sync_templates.is_some()
             || command.template_title.is_some()
             || command.sending_paused.is_some()
-            || command.number_pause.is_some())
+            || command.number_pause.is_some()
+            || command.number_cap.is_some())
     {
         return Err(invalid("resumeAndRetry is sent on its own"));
     }
@@ -2126,16 +2141,25 @@ async fn handle_settings(
         && (command.daily_new_chat_cap.is_some()
             || command.sync_templates.is_some()
             || command.template_title.is_some()
-            || command.number_pause.is_some())
+            || command.number_pause.is_some()
+            || command.number_cap.is_some())
     {
         return Err(invalid("sendingPaused is sent on its own"));
     }
     if command.number_pause.is_some()
         && (command.daily_new_chat_cap.is_some()
             || command.sync_templates.is_some()
-            || command.template_title.is_some())
+            || command.template_title.is_some()
+            || command.number_cap.is_some())
     {
         return Err(invalid("numberPause is sent on its own"));
+    }
+    if command.number_cap.is_some()
+        && (command.daily_new_chat_cap.is_some()
+            || command.sync_templates.is_some()
+            || command.template_title.is_some())
+    {
+        return Err(invalid("numberCap is sent on its own"));
     }
     let community = tenant.community();
     let proposing_only = command.daily_new_chat_cap.is_none()
@@ -2143,6 +2167,7 @@ async fn handle_settings(
         && command.template_title.as_ref().is_some_and(|t| t.propose)
         && !command.resume_and_retry
         && command.number_pause.is_none()
+        && command.number_cap.is_none()
         && command.sending_paused.is_none();
     // GUARD: only the owner or an admin changes settings or renames; any member who can send
     // may only PROPOSE a template title.
@@ -2159,7 +2184,7 @@ async fn handle_settings(
     }
     if command.is_empty() {
         return Err(invalid(
-            "nothing to change: set sendingPaused, numberPause, dailyNewChatCap, syncTemplates, templateTitle or resumeAndRetry",
+            "nothing to change: set sendingPaused, numberPause, numberCap, dailyNewChatCap, syncTemplates, templateTitle or resumeAndRetry",
         ));
     }
     let mut changes = Vec::new();
@@ -2200,6 +2225,41 @@ async fn handle_settings(
             "number resumed by owner".to_string()
         });
     }
+    if let Some(change) = command.number_cap.as_ref() {
+        let connection_id =
+            parse_uuid(&change.connection_id, "numberCap.connectionId").map_err(invalid)?;
+        let cap = change.daily_new_chat_cap;
+        if !(0..=MAX_DAILY_NEW_CHAT_CAP).contains(&cap) {
+            return Err(invalid(format!(
+                "numberCap.dailyNewChatCap must be 0 through {MAX_DAILY_NEW_CHAT_CAP}"
+            )));
+        }
+        let number = state
+            .db
+            .whatsapp_get_connection_by_id(community, connection_id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| invalid("no such number"))?;
+        state
+            .db
+            .whatsapp_set_number_daily_cap(community, connection_id, cap)
+            .await
+            .map_err(internal)?;
+        channel::post_notice(
+            state,
+            tenant,
+            "cap_changed",
+            &format!(
+                "Daily cap on new chats for {} is now {cap}.",
+                number
+                    .display_phone_number
+                    .as_deref()
+                    .unwrap_or("a WhatsApp number")
+            ),
+        )
+        .await;
+        changes.push(format!("number cap {cap}"));
+    }
     if let Some(cap) = command.daily_new_chat_cap {
         if !(0..=MAX_DAILY_NEW_CHAT_CAP).contains(&cap) {
             return Err(invalid(format!(
@@ -2215,7 +2275,7 @@ async fn handle_settings(
             state,
             tenant,
             "cap_changed",
-            &format!("Daily cap on new chats is now {cap}."),
+            &format!("Daily cap on new chats is now {cap} for every number."),
         )
         .await;
         changes.push(format!("cap {cap}"));

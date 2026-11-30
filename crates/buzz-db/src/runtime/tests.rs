@@ -3723,3 +3723,103 @@ async fn dropping_mac_hands_removes_its_table_and_columns_and_keeps_the_agent() 
 
     drop_scratch_db(&admin, pool, &name).await;
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn whatsapp_number_caps_migration_gives_each_number_its_companys_cap() {
+    // GUARD: migration 0076 copies the company cap onto every existing number, and a number
+    // added afterwards starts at 30.
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "wa_caps", Some(75)).await;
+    let mut seeded = Vec::new();
+    for (cap, phone) in [(100_i32, "7001"), (45, "7002"), (0, "7003")] {
+        let community = Uuid::new_v4();
+        sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+            .bind(community)
+            .bind(format!("wa-caps-{}.example", community.simple()))
+            .execute(&pool)
+            .await
+            .expect("insert company");
+        sqlx::query(
+            "INSERT INTO whatsapp_settings (community_id, daily_new_chat_cap) VALUES ($1, $2)",
+        )
+        .bind(community)
+        .bind(cap)
+        .execute(&pool)
+        .await
+        .expect("insert settings");
+        // Two numbers in the first company: both take its cap.
+        let count = if cap == 100 { 2 } else { 1 };
+        for n in 0..count {
+            sqlx::query(
+                "INSERT INTO whatsapp_connections \
+                 (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+                  sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+                 VALUES ($1, gen_random_uuid(), $2, '8001', 'kek', decode('00', 'hex'), \
+                         decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                         decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                         decode(repeat('00', 32), 'hex'))",
+            )
+            .bind(community)
+            .bind(format!("{phone}{n}"))
+            .execute(&pool)
+            .await
+            .expect("insert connection");
+        }
+        seeded.push((community, cap));
+    }
+
+    migration::run_migrations(&pool)
+        .await
+        .expect("apply migration 0076 to a populated database");
+
+    for (community, cap) in &seeded {
+        let caps: Vec<i32> = sqlx::query_scalar(
+            "SELECT daily_new_chat_cap FROM whatsapp_connections WHERE community_id = $1",
+        )
+        .bind(community)
+        .fetch_all(&pool)
+        .await
+        .expect("number caps");
+        assert!(!caps.is_empty());
+        assert!(
+            caps.iter().all(|value| value == cap),
+            "every number takes its company's cap {cap}: {caps:?}"
+        );
+    }
+    // A number added later starts at 30, and the cap is bounded.
+    let (community, _) = seeded[0];
+    sqlx::query(
+        "INSERT INTO whatsapp_connections \
+         (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+          sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+         VALUES ($1, gen_random_uuid(), '7999', '8001', 'kek', decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(community)
+    .execute(&pool)
+    .await
+    .expect("add a number");
+    let cap: i32 = sqlx::query_scalar(
+        "SELECT daily_new_chat_cap FROM whatsapp_connections \
+         WHERE community_id = $1 AND phone_number_id = '7999'",
+    )
+    .bind(community)
+    .fetch_one(&pool)
+    .await
+    .expect("new number cap");
+    assert_eq!(cap, 30);
+    let too_big = sqlx::query(
+        "UPDATE whatsapp_connections SET daily_new_chat_cap = 1001 WHERE community_id = $1",
+    )
+    .bind(community)
+    .execute(&pool)
+    .await;
+    assert!(too_big.is_err(), "a cap above 1000 is refused by the table");
+
+    drop_scratch_db(&admin, pool, &name).await;
+}

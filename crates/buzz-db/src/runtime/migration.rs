@@ -725,7 +725,7 @@ mod postgres_tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 75);
+        assert_eq!(migrations.len(), 76);
         assert_eq!(migrations[53].version, 54);
         assert_eq!(migrations[54].version, 55);
         assert_eq!(migrations[55].version, 56);
@@ -1488,6 +1488,11 @@ mod postgres_tests {
             );
         }
         assert_eq!(migrations[72].version, 73);
+        assert_eq!(migrations[75].version, 76);
+        let number_caps = migrations[75].sql.as_str();
+        assert!(number_caps.contains("ADD COLUMN daily_new_chat_cap INTEGER"));
+        assert!(include_str!("../../../../schema/schema.sql")
+            .contains("daily_new_chat_cap INTEGER NOT NULL DEFAULT 30\n        CHECK"));
         assert_eq!(migrations[74].version, 75);
         let drop_mac = migrations[74].sql.as_str();
         assert!(drop_mac.contains("DROP TABLE cloud_mac_waits"));

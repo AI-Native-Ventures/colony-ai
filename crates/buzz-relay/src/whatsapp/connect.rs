@@ -1198,7 +1198,61 @@ fn number_view(
         "pauseDetail": detail,
         "newChatsSentToday": new_chats_today,
         "templatesApproved": templates_approved,
+        "dailyNewChatCap": connection.daily_new_chat_cap,
+        "newChatsLeftToday": (i64::from(connection.daily_new_chat_cap) - new_chats_today).max(0),
     })
+}
+
+/// The cap older desktops show: the sum of the caps of the numbers that can send. When no
+/// number can send it is the sum over every number, so the figure never drops to a misleading
+/// 0, and a company with no number shows its own setting.
+pub fn total_daily_cap(settings: &WhatsappSettings, connections: &[WhatsappConnection]) -> i64 {
+    if connections.is_empty() {
+        return i64::from(settings.daily_new_chat_cap);
+    }
+    let any_sending = connections.iter().any(WhatsappConnection::can_send);
+    connections
+        .iter()
+        .filter(|connection| !any_sending || connection.can_send())
+        .map(|connection| i64::from(connection.daily_new_chat_cap))
+        .sum()
+}
+
+/// The merged template list with, for each template, the numbers whose account has it and what
+/// Meta says there: `numbers: [{connectionId, status}]`. A number that is not listed does not
+/// have the template. Older desktops ignore the field.
+pub fn merged_templates_json(
+    templates: &[WhatsappTemplate],
+    rows: &[(String, String, String, String)],
+    connections: &[WhatsappConnection],
+) -> Vec<Value> {
+    templates
+        .iter()
+        .map(|template| {
+            let mut view = template_json(template);
+            let numbers: Vec<Value> = connections
+                .iter()
+                .filter_map(|connection| {
+                    rows.iter()
+                        .find(|(waba, name, language, _)| {
+                            *waba == connection.waba_id
+                                && *name == template.name
+                                && *language == template.language
+                        })
+                        .map(|(_, _, _, status)| {
+                            json!({
+                                "connectionId": connection.id.to_string(),
+                                "status": status,
+                            })
+                        })
+                })
+                .collect();
+            if let Some(object) = view.as_object_mut() {
+                object.insert("numbers".to_string(), Value::Array(numbers));
+            }
+            view
+        })
+        .collect()
 }
 
 /// The status object of the contract.
@@ -1256,14 +1310,16 @@ pub async fn status_view(state: &Arc<AppState>, tenant: &TenantContext) -> Resul
         .find(|connection| connection.can_send())
         .or_else(|| connections.first());
     let pause_reason = company_pause_reason(&settings, &connections);
-    let mut approved_by_waba: HashMap<String, usize> = HashMap::new();
-    for (waba, _, _) in state
+    let template_rows = state
         .db
-        .whatsapp_list_template_wabas(community)
+        .whatsapp_list_template_statuses(community)
         .await
-        .map_err(|error| error.to_string())?
-    {
-        *approved_by_waba.entry(waba).or_insert(0) += 1;
+        .map_err(|error| error.to_string())?;
+    let mut approved_by_waba: HashMap<String, usize> = HashMap::new();
+    for (waba, _, _, status) in &template_rows {
+        if status.eq_ignore_ascii_case("APPROVED") {
+            *approved_by_waba.entry(waba.clone()).or_insert(0) += 1;
+        }
     }
     let numbers: Vec<Value> = connections
         .iter()
@@ -1286,7 +1342,7 @@ pub async fn status_view(state: &Arc<AppState>, tenant: &TenantContext) -> Resul
         "verifiedName": primary.and_then(|c| c.verified_name.clone()),
         "quality": primary.and_then(|c| normalize_quality(Some(&c.quality_rating))),
         "phoneStatus": primary.and_then(|c| c.phone_status.clone()),
-        "dailyNewChatCap": settings.daily_new_chat_cap,
+        "dailyNewChatCap": total_daily_cap(&settings, &connections),
         "newChatsSentToday": sent_today,
         "accountRetryCount": account_retry_count,
         // Additive health data. Desktops before this slice ignore the fields, and a relay before
@@ -1303,7 +1359,7 @@ pub async fn status_view(state: &Arc<AppState>, tenant: &TenantContext) -> Resul
         "issues": settings.issues,
         "outreachChannelId": settings.outreach_channel_id.map(|id| id.to_string()),
         "templatesSyncedAt": settings.templates_synced_at.map(|at| at.to_rfc3339()),
-        "templates": templates.iter().map(template_json).collect::<Vec<_>>(),
+        "templates": merged_templates_json(&templates, &template_rows, &connections),
         "webhookUrl": primary.map(|c| webhook_url(state, tenant, c.id)),
         // Additive: every number, oldest first. A desktop before several numbers ignores it.
         "numbers": numbers,
@@ -1439,6 +1495,7 @@ mod tests {
             health_payment: false,
             health_meta: false,
             health_detail: None,
+            daily_new_chat_cap: 30,
         }
     }
 

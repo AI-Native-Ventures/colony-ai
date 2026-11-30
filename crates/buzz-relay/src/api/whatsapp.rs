@@ -275,6 +275,9 @@ struct QueryRequest {
     wa_id: Option<String>,
     #[serde(default)]
     limit: Option<i64>,
+    /// `templates` only: the number whose account's templates to return.
+    #[serde(default)]
+    connection_id: Option<String>,
     /// `contacts` only: the `nextCursor` of the previous page. Absent means the first page.
     #[serde(default)]
     before: Option<String>,
@@ -926,6 +929,60 @@ fn limit_of(request: &QueryRequest) -> i64 {
     request.limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, 200)
 }
 
+/// The `templates` answer. With a number: exactly its account's templates, each with its own
+/// status, category, language and title. Without one: the merged list (one entry per name and
+/// language) with, on each entry, the numbers that have it and what Meta says there.
+pub(crate) async fn templates_view(
+    state: &Arc<AppState>,
+    community: buzz_core::tenant::CommunityId,
+    connection_id: Option<&str>,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let db_error = |error: buzz_db::DbError| internal_error(&format!("whatsapp query: {error}"));
+    if let Some(raw) = connection_id {
+        let connection_id = Uuid::parse_str(raw.trim())
+            .map_err(|_| api_error(StatusCode::BAD_REQUEST, "connectionId must be a UUID"))?;
+        let connection = state
+            .db
+            .whatsapp_get_connection_by_id(community, connection_id)
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| {
+                api_error_with_code(
+                    StatusCode::NOT_FOUND,
+                    &ConnectError::NumberNotFound.message(),
+                    ConnectError::NumberNotFound.code(),
+                )
+            })?;
+        let templates = state
+            .db
+            .whatsapp_list_templates_for_waba(community, &connection.waba_id)
+            .await
+            .map_err(db_error)?;
+        return Ok(json!({
+            "connectionId": connection.id.to_string(),
+            "templates": templates.iter().map(template_view).collect::<Vec<_>>(),
+        }));
+    }
+    let templates = state
+        .db
+        .whatsapp_list_templates(community)
+        .await
+        .map_err(db_error)?;
+    let rows = state
+        .db
+        .whatsapp_list_template_statuses(community)
+        .await
+        .map_err(db_error)?;
+    let connections = state
+        .db
+        .whatsapp_list_connections(community)
+        .await
+        .map_err(db_error)?;
+    Ok(json!({
+        "templates": connect::merged_templates_json(&templates, &rows, &connections),
+    }))
+}
+
 /// `POST /api/whatsapp/query`: role filtered reads. See the contract for each `what`.
 pub async fn query(
     State(state): State<Arc<AppState>>,
@@ -988,13 +1045,8 @@ pub async fn query(
                         )
                     })?;
             }
-            let templates = state
-                .db
-                .whatsapp_list_templates(community)
-                .await
-                .map_err(db_error)?;
             Ok(Json(
-                json!({ "templates": templates.iter().map(template_view).collect::<Vec<_>>() }),
+                templates_view(&state, community, request.connection_id.as_deref()).await?,
             ))
         }
         "batches" => {

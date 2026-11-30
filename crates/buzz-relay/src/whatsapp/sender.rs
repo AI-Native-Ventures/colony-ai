@@ -587,8 +587,9 @@ pub async fn tick(
 /// What to do with one due row, given the company's numbers.
 #[derive(Debug)]
 pub enum NumberDecision<'a> {
-    /// Send it from this number.
-    Use(&'a WhatsappConnection),
+    /// These numbers may carry it, the best first. The sender sends from the first one whose
+    /// own pacing allows it right now.
+    Use(Vec<&'a WhatsappConnection>),
     /// No number can send it right now. It stays queued and nothing else waits for it.
     Wait,
     /// It can never go out as it is. The plain reason is shown on the row.
@@ -598,7 +599,9 @@ pub enum NumberDecision<'a> {
 impl PartialEq for NumberDecision<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Use(a), Self::Use(b)) => a.id == b.id,
+            (Self::Use(a), Self::Use(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.id == b.id)
+            }
             (Self::Wait, Self::Wait) => true,
             (Self::Skip(a), Self::Skip(b)) => a == b,
             _ => false,
@@ -608,12 +611,19 @@ impl PartialEq for NumberDecision<'_> {
 
 impl Eq for NumberDecision<'_> {}
 
-/// Pick the number a due row leaves from.
+/// New chats a number may still start today.
+pub fn chats_left(connection: &WhatsappConnection, new_chats_today: &HashMap<Uuid, i64>) -> i64 {
+    i64::from(connection.daily_new_chat_cap)
+        - new_chats_today.get(&connection.id).copied().unwrap_or(0)
+}
+
+/// Rank the numbers a due row may leave from.
 ///
 /// * A contact that talks to a number (and that number still exists) is served only by that
 ///   number. While it is paused or failed in this pass the row waits.
-/// * A contact without a number gets the sending number with the fewest new chats today whose
-///   WhatsApp account has the row's template approved; a tie goes to the oldest number.
+/// * A contact without a number may go from any sending number whose WhatsApp account has the
+///   row's template approved. A number that used its own daily cap takes no new chat, and the
+///   number with the MOST chats left today comes first; a tie goes to the oldest number.
 /// * A template only leaves from a number whose account has it. A template no connected account
 ///   has (or that the contact's own number lacks) is skipped with a reason instead of waiting
 ///   for ever.
@@ -627,6 +637,7 @@ pub fn choose_number<'a>(
     template_wabas: &HashSet<(String, String, String)>,
     new_chats_today: &HashMap<Uuid, i64>,
     blocked: &HashSet<Uuid>,
+    new_chat: bool,
 ) -> NumberDecision<'a> {
     let has_template = |connection: &WhatsappConnection| {
         template.is_none_or(|(name, language)| {
@@ -645,7 +656,7 @@ pub fn choose_number<'a>(
             ));
         }
         return if own.can_send() && !blocked.contains(&own.id) {
-            NumberDecision::Use(own)
+            NumberDecision::Use(vec![own])
         } else {
             NumberDecision::Wait
         };
@@ -655,16 +666,26 @@ pub fn choose_number<'a>(
             "template {template_name} is not approved on any connected WhatsApp account"
         ));
     }
-    connections
+    let mut candidates: Vec<&WhatsappConnection> = connections
         .iter()
-        .filter(|c| has_template(c) && c.can_send() && !blocked.contains(&c.id))
-        .min_by_key(|c| {
-            (
-                new_chats_today.get(&c.id).copied().unwrap_or(0),
-                c.created_at,
-            )
+        .filter(|c| {
+            has_template(c)
+                && c.can_send()
+                && !blocked.contains(&c.id)
+                && (!new_chat || chats_left(c, new_chats_today) > 0)
         })
-        .map_or(NumberDecision::Wait, NumberDecision::Use)
+        .collect();
+    candidates.sort_by_key(|c| {
+        (
+            std::cmp::Reverse(chats_left(c, new_chats_today)),
+            c.created_at,
+        )
+    });
+    if candidates.is_empty() {
+        NumberDecision::Wait
+    } else {
+        NumberDecision::Use(candidates)
+    }
 }
 
 /// Send what is due for one company.
@@ -747,6 +768,12 @@ pub async fn process_community(
         .whatsapp_count_new_chats_by_number_since(community, sast_day_start(now))
         .await
         .map_err(|error| error.to_string())?;
+    // Each number paces itself: its own cap, its own count for the day, its own last new chat.
+    let mut last_new_chat = state
+        .db
+        .whatsapp_last_new_chat_by_number(community)
+        .await
+        .map_err(|error| error.to_string())?;
     // Numbers Meta refused during this pass. Their rows wait for the next pass; every other
     // number keeps sending.
     let mut blocked: HashSet<Uuid> = HashSet::new();
@@ -757,7 +784,6 @@ pub async fn process_community(
         .whatsapp_list_sendable(community, SENDABLE_PER_TICK)
         .await
         .map_err(|error| error.to_string())?;
-    let mut new_chat_blocked = false;
     for message in sendable {
         let Some(contact) = state
             .db
@@ -796,66 +822,66 @@ pub async fn process_community(
             .as_deref()
             .zip(message.template_language.as_deref())
             .filter(|_| message.kind == "template");
-        let number = match choose_number(
+        let candidates = match choose_number(
             &connections,
             contact.connection_id,
             template,
             &template_wabas,
             &new_chats_today,
             &blocked,
+            message.new_chat,
         ) {
-            NumberDecision::Use(number) => number,
+            NumberDecision::Use(candidates) => candidates,
             NumberDecision::Wait => continue,
             NumberDecision::Skip(reason) => {
                 skip(state, community, &message, &reason).await;
                 continue;
             }
         };
-        if message.new_chat {
-            // A row the owner released with `send_now` skips the window and the gap, so an
-            // earlier paced send in this pass must not hold it back.
+        let number = if message.new_chat {
+            // A row the owner released with `send_now` skips the window and the gap. Every
+            // number is paced by its own cap and its own gap, so the row goes from the first
+            // candidate whose own pacing allows it now.
             let released = message.send_after.is_some();
-            if new_chat_blocked && !released {
-                continue;
-            }
-            let sent_today = state
-                .db
-                .whatsapp_count_new_chats_since(community, sast_day_start(now))
-                .await
-                .map_err(|error| error.to_string())?;
-            let last = state
-                .db
-                .whatsapp_last_new_chat_at(community)
-                .await
-                .map_err(|error| error.to_string())?;
-            let decision = if released {
-                decide_owner_send_now(now, sent_today, settings.daily_new_chat_cap)
-            } else {
-                paced_new_chat_decision(
-                    now,
-                    last,
-                    sent_today,
-                    settings.daily_new_chat_cap,
-                    &message.id,
-                )
-            };
-            match decision {
-                NewChatDecision::SendNow => {}
-                NewChatDecision::WaitUntil(_) | NewChatDecision::CapReached { .. } => {
-                    new_chat_blocked = true;
-                    continue;
+            let mut found = None;
+            for candidate in candidates {
+                let sent_today = new_chats_today.get(&candidate.id).copied().unwrap_or(0);
+                let decision = if released {
+                    decide_owner_send_now(now, sent_today, candidate.daily_new_chat_cap)
+                } else {
+                    paced_new_chat_decision(
+                        now,
+                        last_new_chat.get(&candidate.id).copied(),
+                        sent_today,
+                        candidate.daily_new_chat_cap,
+                        &message.id,
+                    )
+                };
+                if decision == NewChatDecision::SendNow {
+                    found = Some(candidate);
+                    break;
                 }
             }
-        } else if message.kind == "text" && !window_open(contact.last_inbound_at, now) {
-            skip(
-                state,
-                community,
-                &message,
-                "the 24 hour window closed before the message was sent",
-            )
-            .await;
-            continue;
-        }
+            match found {
+                Some(number) => number,
+                None => continue,
+            }
+        } else {
+            if message.kind == "text" && !window_open(contact.last_inbound_at, now) {
+                skip(
+                    state,
+                    community,
+                    &message,
+                    "the 24 hour window closed before the message was sent",
+                )
+                .await;
+                continue;
+            }
+            match candidates.first() {
+                Some(number) => *number,
+                None => continue,
+            }
+        };
 
         let request = match build_request(&message) {
             Ok(request) => request,
@@ -891,6 +917,10 @@ pub async fn process_community(
         if !claimed {
             continue;
         }
+        if message.new_chat {
+            // Even a refused attempt paces the number, as it always did.
+            last_new_chat.insert(number.id, now);
+        }
         match state
             .whatsapp_graph
             .send(token, &number.phone_number_id, &request)
@@ -913,7 +943,6 @@ pub async fn process_community(
                 }
                 if message.new_chat {
                     *new_chats_today.entry(number.id).or_insert(0) += 1;
-                    new_chat_blocked = true;
                 }
             }
             Err(GraphError::Rejected {
@@ -1474,6 +1503,7 @@ mod tests {
             health_payment: false,
             health_meta: false,
             health_detail: None,
+            daily_new_chat_cap: 30,
         }
     }
 
@@ -1488,31 +1518,85 @@ mod tests {
 
     fn chosen(decision: &NumberDecision<'_>) -> Option<Uuid> {
         match decision {
-            NumberDecision::Use(number) => Some(number.id),
+            NumberDecision::Use(candidates) => candidates.first().map(|number| number.id),
             _ => None,
         }
     }
 
+    fn ranked(decision: &NumberDecision<'_>) -> Vec<Uuid> {
+        match decision {
+            NumberDecision::Use(candidates) => candidates.iter().map(|number| number.id).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     #[test]
-    fn a_row_without_a_number_goes_to_the_sending_number_with_the_fewest_new_chats() {
+    fn a_row_without_a_number_goes_to_the_sending_number_with_the_most_chats_left() {
         let numbers = [number("w1", 0), number("w1", 1), number("w1", 2)];
         let none = HashSet::new();
         let blocked = HashSet::new();
         let mut used = HashMap::new();
         used.insert(numbers[0].id, 3);
         used.insert(numbers[1].id, 1);
-        let decision = choose_number(&numbers, None, None, &none, &used, &blocked);
+        let decision = choose_number(&numbers, None, None, &none, &used, &blocked, true);
         assert_eq!(
-            chosen(&decision),
-            Some(numbers[2].id),
-            "no chats today is the fewest"
+            ranked(&decision),
+            vec![numbers[2].id, numbers[1].id, numbers[0].id],
+            "no chats today is the most left, the most used comes last"
         );
         used.insert(numbers[2].id, 1);
-        let tie = choose_number(&numbers, None, None, &none, &used, &blocked);
+        let tie = choose_number(&numbers, None, None, &none, &used, &blocked, true);
         assert_eq!(
             chosen(&tie),
             Some(numbers[1].id),
             "a tie goes to the oldest number"
+        );
+    }
+
+    #[test]
+    fn the_number_with_the_most_left_wins_even_when_it_has_sent_more() {
+        // GUARD: ranking is by cap minus sent today, not by sent today alone.
+        let mut numbers = [number("w1", 0), number("w1", 1)];
+        numbers[0].daily_new_chat_cap = 10;
+        numbers[1].daily_new_chat_cap = 100;
+        let none = HashSet::new();
+        let blocked = HashSet::new();
+        let mut used = HashMap::new();
+        used.insert(numbers[0].id, 2);
+        used.insert(numbers[1].id, 20);
+        let decision = choose_number(&numbers, None, None, &none, &used, &blocked, true);
+        assert_eq!(
+            chosen(&decision),
+            Some(numbers[1].id),
+            "80 left beats 8 left"
+        );
+    }
+
+    #[test]
+    fn a_number_at_its_cap_takes_no_new_chat_but_still_replies() {
+        let mut numbers = [number("w1", 0), number("w1", 1)];
+        numbers[0].daily_new_chat_cap = 2;
+        let none = HashSet::new();
+        let blocked = HashSet::new();
+        let mut used = HashMap::new();
+        used.insert(numbers[0].id, 2);
+        let new_chat = choose_number(&numbers, None, None, &none, &used, &blocked, true);
+        assert_eq!(
+            ranked(&new_chat),
+            vec![numbers[1].id],
+            "number 1 is at its cap"
+        );
+        used.insert(numbers[1].id, 30);
+        assert_eq!(
+            choose_number(&numbers, None, None, &none, &used, &blocked, true),
+            NumberDecision::Wait,
+            "every number used its cap: the row waits for tomorrow"
+        );
+        let reply = choose_number(&numbers, None, None, &none, &used, &blocked, false);
+        assert_eq!(
+            ranked(&reply).len(),
+            2,
+            "a reply is not a new chat and never counts to the cap"
         );
     }
 
@@ -1523,11 +1607,11 @@ mod tests {
         let none = HashSet::new();
         let used = HashMap::new();
         let mut blocked = HashSet::new();
-        let decision = choose_number(&numbers, None, None, &none, &used, &blocked);
+        let decision = choose_number(&numbers, None, None, &none, &used, &blocked, true);
         assert_eq!(chosen(&decision), Some(numbers[1].id));
         blocked.insert(numbers[1].id);
         assert_eq!(
-            choose_number(&numbers, None, None, &none, &used, &blocked),
+            choose_number(&numbers, None, None, &none, &used, &blocked, true),
             NumberDecision::Wait,
             "every number is stopped, so the row waits"
         );
@@ -1539,20 +1623,44 @@ mod tests {
         let none = HashSet::new();
         let used = HashMap::new();
         let blocked = HashSet::new();
-        let decision = choose_number(&numbers, Some(numbers[1].id), None, &none, &used, &blocked);
-        assert_eq!(
-            chosen(&decision),
+        let decision = choose_number(
+            &numbers,
             Some(numbers[1].id),
+            None,
+            &none,
+            &used,
+            &blocked,
+            true,
+        );
+        assert_eq!(
+            ranked(&decision),
+            vec![numbers[1].id],
             "its own number, not the oldest"
         );
         numbers[1].meta_paused = true;
         assert_eq!(
-            choose_number(&numbers, Some(numbers[1].id), None, &none, &used, &blocked),
+            choose_number(
+                &numbers,
+                Some(numbers[1].id),
+                None,
+                &none,
+                &used,
+                &blocked,
+                true
+            ),
             NumberDecision::Wait,
             "GUARD: a paused number's contacts wait; they are never moved to another number"
         );
         // A number that no longer exists leaves the contact free to take a new one.
-        let decision = choose_number(&numbers, Some(Uuid::new_v4()), None, &none, &used, &blocked);
+        let decision = choose_number(
+            &numbers,
+            Some(Uuid::new_v4()),
+            None,
+            &none,
+            &used,
+            &blocked,
+            true,
+        );
         assert_eq!(chosen(&decision), Some(numbers[0].id));
     }
 
@@ -1562,50 +1670,38 @@ mod tests {
         let held = wabas(&[("w2", "promo", "en"), ("w1", "intro", "en")]);
         let used = HashMap::new();
         let blocked = HashSet::new();
-        let promo = choose_number(
-            &numbers,
-            None,
-            Some(("promo", "en")),
-            &held,
-            &used,
-            &blocked,
-        );
+        let pick = |name: &'static str, pinned: Option<Uuid>, nums: &[WhatsappConnection]| {
+            choose_number(
+                nums,
+                pinned,
+                Some((name, "en")),
+                &held,
+                &used,
+                &blocked,
+                true,
+            )
+        };
         assert_eq!(
-            chosen(&promo),
+            chosen(&pick("promo", None, &numbers[..])),
             Some(numbers[1].id),
             "promo exists only on account w2"
         );
-        let intro = choose_number(
-            &numbers,
-            None,
-            Some(("intro", "en")),
-            &held,
-            &used,
-            &blocked,
+        assert_eq!(
+            chosen(&pick("intro", None, &numbers[..])),
+            Some(numbers[0].id)
         );
-        assert_eq!(chosen(&intro), Some(numbers[0].id));
         // The contact's own number lacks the template: the row can never go out as it is.
-        let lacking = choose_number(
-            &numbers,
-            Some(numbers[0].id),
-            Some(("promo", "en")),
-            &held,
-            &used,
-            &blocked,
-        );
+        let lacking = pick("promo", Some(numbers[0].id), &numbers[..]);
         assert!(matches!(lacking, NumberDecision::Skip(_)), "{lacking:?}");
         // No connected account has it at all.
-        let gone = choose_number(&numbers, None, Some(("old", "en")), &held, &used, &blocked);
+        let gone = pick("old", None, &numbers[..]);
         assert!(matches!(gone, NumberDecision::Skip(_)), "{gone:?}");
         // The only account with the template is paused: the row waits instead of failing.
         let mut paused = [number("w1", 0), number("w2", 1)];
         paused[1].token_paused = true;
-        assert_eq!(
-            choose_number(&paused, None, Some(("promo", "en")), &held, &used, &blocked),
-            NumberDecision::Wait
-        );
+        assert_eq!(pick("promo", None, &paused[..]), NumberDecision::Wait);
         // Free text needs no template.
-        let text = choose_number(&paused, None, None, &held, &used, &blocked);
+        let text = choose_number(&paused, None, None, &held, &used, &blocked, false);
         assert_eq!(chosen(&text), Some(paused[0].id));
     }
 }
