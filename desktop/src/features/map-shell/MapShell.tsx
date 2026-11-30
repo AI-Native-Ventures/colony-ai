@@ -49,6 +49,11 @@ import {
 import { HeadingPlusButton } from "./ChatMenuParts";
 import type { ChannelRowActions } from "./ChatRowMenu";
 import { MapShellUpdateButton } from "./MapShellUpdateButton";
+import { useCommunityUnread } from "@/features/communities/useCommunityUnread";
+import {
+  OTHER_WORKSPACES_UNREAD_LABEL,
+  otherUnreadWorkspaceIds,
+} from "@/features/communities/workspaceUnread";
 import { MapWorkspaceSwitcher } from "./MapWorkspaceSwitcher";
 import "./MapShell.css";
 
@@ -367,6 +372,18 @@ export function MapShell({
     typeof (location.search as Record<string, unknown>).profile === "string" &&
     (location.search as Record<string, unknown>).profile !== "";
   const isHome = mapHomeRoute && openMapPart === null && !profileOpen;
+  // One observer for the other workspaces, above the home / not-home switch,
+  // so every screen shares one state and one poll loop.
+  const { unreadByCommunity } = useCommunityUnread(
+    workspaces,
+    activeWorkspace?.id ?? null,
+  );
+  const otherUnreadIds = otherUnreadWorkspaceIds(
+    workspaces,
+    activeWorkspace?.id ?? null,
+    unreadByCommunity,
+  );
+  const otherHasUnread = otherUnreadIds.size > 0;
   const activeChannel = channels.find(
     (channel) => channel.id === currentChannelId,
   );
@@ -437,12 +454,13 @@ export function MapShell({
             onJoinWorkspace={onJoinWorkspace}
             onOpenWorkspaceSettings={onOpenWorkspaceSettings}
             onSwitchWorkspace={onSwitchWorkspace}
+            unreadWorkspaceIds={otherUnreadIds}
             workspaces={workspaces}
           />
         ) : (
           <>
             <button
-              aria-label="Company map"
+              aria-label={`Company map${otherHasUnread ? `, ${OTHER_WORKSPACES_UNREAD_LABEL}` : ""}`}
               className="map-shell-map-button"
               data-testid="map-shell-map-button"
               onClick={handleMapClick}
@@ -451,6 +469,12 @@ export function MapShell({
               <MapMark activePart={activePart} />
               <span>Map</span>
               <ChevronDown aria-hidden="true" className="size-3.5" />
+              {otherHasUnread ? (
+                <span
+                  className="map-shell-unread-dot map-shell-unread-dot-map"
+                  data-testid="map-shell-map-unread-dot"
+                />
+              ) : null}
             </button>
             {trail ? (
               <nav

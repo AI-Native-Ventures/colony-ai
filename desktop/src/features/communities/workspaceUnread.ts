@@ -1,6 +1,9 @@
 import type { CommunityUnreadState } from "@/features/communities/useCommunityUnread";
 import type { Community } from "@/features/communities/types";
 
+/** Appended to an accessible name when another workspace has unread. */
+export const OTHER_WORKSPACES_UNREAD_LABEL = "other workspaces have unread";
+
 /**
  * Whether a workspace shows an unread dot. Same meaning as the community
  * rail's dot: only a workspace that was actually observed with unread

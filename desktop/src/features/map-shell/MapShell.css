@@ -105,6 +105,16 @@
   left: 31px;
 }
 
+.map-shell-map-button {
+  position: relative;
+}
+
+/* On the button's own corner, clear of the map mark's dots. */
+.map-shell-unread-dot-map {
+  top: 2px;
+  right: 2px;
+}
+
 .map-shell-unread-dot-choice {
   top: -3px;
   right: -3px;
@@ -897,8 +907,8 @@
     overflow: hidden;
   }
 
-  .map-shell-map-button > span,
-  .map-shell-map-button > svg:last-child {
+  .map-shell-map-button > span:not(.map-shell-unread-dot),
+  .map-shell-map-button > svg:last-of-type {
     display: none;
   }
 

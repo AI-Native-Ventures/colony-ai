@@ -1,5 +1,4 @@
-import { useCommunityUnread } from "@/features/communities/useCommunityUnread";
-import { otherUnreadWorkspaceIds } from "@/features/communities/workspaceUnread";
+import { OTHER_WORKSPACES_UNREAD_LABEL } from "@/features/communities/workspaceUnread";
 import type { Community } from "@/features/communities/types";
 import { WorkspaceMark } from "@/features/communities/ui/WorkspaceMark";
 import { WorkspaceSwitcherMenu } from "@/features/communities/ui/WorkspaceSwitcherMenu";
@@ -7,6 +6,8 @@ import { WorkspaceSwitcherMenu } from "@/features/communities/ui/WorkspaceSwitch
 type MapWorkspaceSwitcherProps = {
   activeWorkspace: Community | null;
   workspaces: Community[];
+  /** The other workspaces with unread; observed once, in the map shell. */
+  unreadWorkspaceIds: ReadonlySet<string>;
   onCopyWorkspaceLink: () => void;
   onCreateWorkspace: () => void;
   onInvitePeople: () => void;
@@ -16,27 +17,17 @@ type MapWorkspaceSwitcherProps = {
 };
 
 /**
- * The workspace switcher in the map top bar. It watches the OTHER workspaces
- * for unread activity (the same observer the community rail used) and shows a
- * dot on the other workspace's row, and on its own button when any other
- * workspace has unread. It is only mounted where the switcher is shown, so
- * nothing polls elsewhere; the observer's state lives in this component and
- * is dropped with it on a workspace switch.
+ * The workspace switcher in the map top bar. It shows a dot on another
+ * workspace's row, and on its own button when any other workspace has unread.
+ * The observation itself lives in the map shell (one poll loop on every
+ * screen), so this only renders what it is given.
  */
 export function MapWorkspaceSwitcher({
   activeWorkspace,
   workspaces,
+  unreadWorkspaceIds: unreadIds,
   ...handlers
 }: MapWorkspaceSwitcherProps) {
-  const { unreadByCommunity } = useCommunityUnread(
-    workspaces,
-    activeWorkspace?.id ?? null,
-  );
-  const unreadIds = otherUnreadWorkspaceIds(
-    workspaces,
-    activeWorkspace?.id ?? null,
-    unreadByCommunity,
-  );
   const workspaceName = activeWorkspace?.name ?? "No workspace";
   const workspaceInitial =
     workspaceName.trim().slice(0, 1).toUpperCase() || "C";
@@ -50,7 +41,7 @@ export function MapWorkspaceSwitcher({
         <button
           aria-expanded={open}
           aria-haspopup="dialog"
-          aria-label={`Switch workspace, current workspace ${workspaceName}${otherHasUnread ? ", other workspaces have unread" : ""}`}
+          aria-label={`Switch workspace, current workspace ${workspaceName}${otherHasUnread ? `, ${OTHER_WORKSPACES_UNREAD_LABEL}` : ""}`}
           className="map-shell-company-trigger"
           data-testid="map-shell-company"
           type="button"
