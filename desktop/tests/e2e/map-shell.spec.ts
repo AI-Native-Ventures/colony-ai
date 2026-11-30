@@ -577,7 +577,7 @@ test("a chat with someone who is not on the team sits under Other chats and can 
   await expect(others.getByRole("alert")).toHaveCount(0);
   await expect(team.locator(".map-shell-chat-row")).toHaveCount(teamRows);
 
-  // By keyboard: Tab from the row reaches the control, Enter removes, and the keyboard is
+  // By keyboard: Tab from the row reaches the controls, Enter removes, and the keyboard is
   // handed to what is left instead of falling out of the menu.
   const remaining = await items.count();
   expect(remaining).toBe(startCount - 1);
@@ -586,6 +586,9 @@ test("a chat with someone who is not on the team sits under Other chats and can 
     .locator(".map-shell-chat-row")
     .getAttribute("data-testid");
   await next.locator(".map-shell-chat-row").focus();
+  await page.keyboard.press("Tab");
+  // The row's own menu control comes first, then the remove control.
+  await expect(next.locator("[data-map-shell-chat-more]")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(next.locator("[data-map-shell-chat-remove]")).toBeFocused();
   await page.keyboard.press("Enter");

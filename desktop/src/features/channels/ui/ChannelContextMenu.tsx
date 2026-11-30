@@ -25,7 +25,7 @@ import type { ChannelSection } from "@/features/sidebar/lib/useChannelSections";
 import {
   ContextMenuIconSlot,
   deferMenuAction,
-} from "@/features/sidebar/ui/sidebarMenuHelpers";
+} from "@/features/channels/ui/menuActionHelpers";
 import { StatusEmoji } from "@/features/user-status/ui/StatusEmoji";
 import type { Channel } from "@/shared/api/types";
 import { useIdentityQuery } from "@/shared/api/hooks";
@@ -159,6 +159,7 @@ export function ChannelContextMenuItems({
   onCreateSectionForChannel,
   onDeleteChannel,
   onLeaveChannel,
+  hideCopy = false,
 }: {
   channel: Channel;
   hasUnread: boolean;
@@ -180,6 +181,8 @@ export function ChannelContextMenuItems({
   onCreateSectionForChannel?: (channelId: string) => void;
   onDeleteChannel?: (channel: Channel) => void;
   onLeaveChannel?: (channel: Channel) => void;
+  /** Leaves out the Copy submenu (the map layout's row menu). */
+  hideCopy?: boolean;
 }) {
   const {
     feedItemState,
@@ -237,7 +240,7 @@ export function ChannelContextMenuItems({
 
   return (
     <>
-      <CopyChannelSubmenu channel={channel} />
+      {hideCopy ? null : <CopyChannelSubmenu channel={channel} />}
       {showMove ? (
         <MoveToSectionSubmenu
           channelId={channel.id}
@@ -248,7 +251,9 @@ export function ChannelContextMenuItems({
           onCreateSectionForChannel={onCreateSectionForChannel ?? (() => {})}
         />
       ) : null}
-      {showReadToggle ? <ContextMenuSeparator /> : null}
+      {showReadToggle && !(hideCopy && !showMove) ? (
+        <ContextMenuSeparator />
+      ) : null}
       {hasProjectedUnread && onMarkChannelRead ? (
         <ContextMenuItem
           onSelect={() =>

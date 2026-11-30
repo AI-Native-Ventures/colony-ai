@@ -180,6 +180,7 @@ export default defineConfig({
         "**/map-home-launch.spec.ts",
         "**/map-shell.spec.ts",
         "**/strip-to-core.spec.ts",
+        "**/map-row-menu.spec.ts",
         "**/map-channels-menu.spec.ts",
         "**/sidebar-reference-fixture.spec.ts",
         "**/tooltip-semantics.spec.ts",

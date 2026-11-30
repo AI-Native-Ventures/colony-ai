@@ -48,6 +48,7 @@ import {
   ChatsMenu,
   ChatsMenuContent,
 } from "./ChatsMenu";
+import type { ChannelRowActions } from "./ChatRowMenu";
 import { MapShellUpdateButton } from "./MapShellUpdateButton";
 import "./MapShell.css";
 
@@ -75,6 +76,8 @@ type MapShellProps = {
   /** Take a direct chat out of the person's chats; resolves `false` when it failed. */
   onRemoveChat?: (channelId: string) => Promise<boolean>;
   onOpenWorkspaceSettings: () => void;
+  /** Mute, star and read state of channels and chats. */
+  rowActions: ChannelRowActions;
   onSendFeedback?: () => void;
   onSetPresenceStatus: (status: PresenceStatus) => void;
   onSetUserStatus: (status: UserStatusInput) => void;
@@ -319,6 +322,7 @@ export function MapShell({
   onOpenUser,
   onOpenWhatsAppContact,
   onRemoveChat,
+  rowActions,
   onOpenWorkspaceSettings,
   onSendFeedback,
   onSetPresenceStatus,
@@ -412,6 +416,7 @@ export function MapShell({
     onOpenChannel,
     onOpenWhatsAppContact,
     onRemoveChat,
+    rowActions,
   };
 
   return (
@@ -612,6 +617,7 @@ export function MapShell({
                 channels={channels}
                 currentPubkey={currentPubkey}
                 hideDefaultGroupHeading
+                rowActions={rowActions}
                 onOpenChannel={(channelId) => {
                   setMobileMenuOpen(false);
                   onOpenChannel(channelId);

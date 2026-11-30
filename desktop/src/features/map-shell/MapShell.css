@@ -565,6 +565,86 @@
   }
 }
 
+/* A row with a menu: the "more" control sits beside the row (never in it), left of the
+   remove control on a chat. Its room is always reserved, so nothing shifts when the
+   controls appear and the unread count stays readable beside them. */
+.map-shell-chat-item[data-has-menu] .map-shell-chat-row {
+  padding-right: 44px;
+}
+
+.map-shell-chat-item[data-has-menu][data-removable] .map-shell-chat-row {
+  padding-right: 80px;
+}
+
+.map-shell-chat-more {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: hsl(var(--colony-surface));
+  color: hsl(var(--colony-muted-fg));
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease;
+}
+
+.map-shell-chat-item[data-removable] .map-shell-chat-more {
+  right: 42px;
+}
+
+.map-shell-chat-more > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.map-shell-chat-item:hover .map-shell-chat-more,
+.map-shell-chat-item:focus-within .map-shell-chat-more,
+.map-shell-chat-item[data-state="open"] .map-shell-chat-more {
+  opacity: 1;
+}
+
+.map-shell-chat-more:hover,
+.map-shell-chat-more:focus-visible {
+  background: hsl(var(--colony-hover));
+  color: hsl(var(--colony-fg));
+}
+
+/* The count stays put beside the controls on a row that has a menu. */
+.map-shell-chat-item[data-has-menu]:hover .map-shell-count,
+.map-shell-chat-item[data-has-menu]:focus-within .map-shell-count {
+  visibility: visible;
+}
+
+/* Muted, as the sidebar shows it: a bell-off mark, and a quieter row unless unread. */
+.map-shell-muted-mark {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: hsl(var(--colony-muted-fg));
+  opacity: 0.7;
+}
+
+.map-shell-chat-row[data-muted="true"]:not([data-unread="true"]) {
+  opacity: 0.5;
+}
+
+.dark .map-shell-chat-row[data-muted="true"]:not([data-unread="true"]) {
+  opacity: 0.45;
+}
+
+@media (hover: none) {
+  .map-shell-chat-more {
+    opacity: 1;
+  }
+}
+
 .map-shell-empty {
   padding: 4px 8px 8px;
   color: hsl(var(--colony-muted));
@@ -667,6 +747,35 @@
 .map-shell-mobile-chats .map-shell-chat-item:hover .map-shell-count,
 .map-shell-mobile-chats .map-shell-chat-item:focus-within .map-shell-count {
   visibility: visible;
+}
+
+/* The row menu's control in the phone sheet: a full finger wide, always shown, and the
+   room for it reserved beside the remove control. */
+.map-shell-mobile-chats .map-shell-chat-item[data-has-menu] .map-shell-chat-row,
+.map-shell-mobile-channels
+  .map-shell-chat-item[data-has-menu]
+  .map-shell-chat-row {
+  padding-right: 56px;
+}
+
+.map-shell-mobile-chats
+  .map-shell-chat-item[data-has-menu][data-removable]
+  .map-shell-chat-row {
+  padding-right: 100px;
+}
+
+.map-shell-mobile-chats .map-shell-chat-more,
+.map-shell-mobile-channels .map-shell-chat-more {
+  right: 0;
+  width: 44px;
+  height: 44px;
+  opacity: 1;
+}
+
+.map-shell-mobile-chats
+  .map-shell-chat-item[data-removable]
+  .map-shell-chat-more {
+  right: 44px;
 }
 
 .map-shell-mobile-account {

@@ -706,6 +706,16 @@ export function AppShell() {
       onOpenWhatsAppContact={handleOpenWhatsAppContact}
       onOpenWorkspaceSettings={openWorkspaceSettings}
       onRemoveChat={handleHideDm}
+      rowActions={{
+        mutedChannelIds,
+        starredChannelIds,
+        onMuteChannel: muteChannel,
+        onUnmuteChannel: unmuteChannel,
+        onStarChannel: starChannel,
+        onUnstarChannel: unstarChannel,
+        onMarkChannelRead: markChannelRead,
+        onMarkChannelUnread: markChannelUnread,
+      }}
       onSendFeedback={() => setIsSendFeedbackOpen(true)}
       onSetPresenceStatus={(status) => presenceSession.setStatus(status)}
       onSetUserStatus={setUserStatusMutation.mutate}
