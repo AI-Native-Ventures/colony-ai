@@ -12,8 +12,6 @@ import {
   setCompanyMapOpenPart,
   useCompanyMapOpenPart,
 } from "@/features/cofounder/companyMapOpenPart";
-import { WorkspaceMark } from "@/features/communities/ui/WorkspaceMark";
-import { WorkspaceSwitcherMenu } from "@/features/communities/ui/WorkspaceSwitcherMenu";
 import type { Community } from "@/features/communities/types";
 import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
 import { ProfilePopover } from "@/features/profile/ui/ProfilePopover";
@@ -48,7 +46,15 @@ import {
   ChatsMenu,
   ChatsMenuContent,
 } from "./ChatsMenu";
+import { HeadingPlusButton } from "./ChatMenuParts";
+import type { ChannelRowActions } from "./ChatRowMenu";
 import { MapShellUpdateButton } from "./MapShellUpdateButton";
+import { useCommunityUnread } from "@/features/communities/useCommunityUnread";
+import {
+  OTHER_WORKSPACES_UNREAD_LABEL,
+  otherUnreadWorkspaceIds,
+} from "@/features/communities/workspaceUnread";
+import { MapWorkspaceSwitcher } from "./MapWorkspaceSwitcher";
 import "./MapShell.css";
 
 type MapShellProps = {
@@ -65,6 +71,8 @@ type MapShellProps = {
   onCreateWorkspace: () => void;
   onGoHome: () => void;
   onInvitePeople: () => void;
+  /** The "+" beside Chats opens the new-message page. */
+  onNewMessage: () => void;
   onJoinWorkspace: () => void;
   onOpenChannel: (channelId: string) => void;
   onOpenResult: (hit: SearchHit, query: string) => void;
@@ -75,6 +83,8 @@ type MapShellProps = {
   /** Take a direct chat out of the person's chats; resolves `false` when it failed. */
   onRemoveChat?: (channelId: string) => Promise<boolean>;
   onOpenWorkspaceSettings: () => void;
+  /** Mute, star and read state of channels and chats. */
+  rowActions: ChannelRowActions;
   onSendFeedback?: () => void;
   onSetPresenceStatus: (status: PresenceStatus) => void;
   onSetUserStatus: (status: UserStatusInput) => void;
@@ -319,6 +329,7 @@ export function MapShell({
   onOpenUser,
   onOpenWhatsAppContact,
   onRemoveChat,
+  rowActions,
   onOpenWorkspaceSettings,
   onSendFeedback,
   onSetPresenceStatus,
@@ -327,6 +338,7 @@ export function MapShell({
   onSwitchWorkspace,
   onTeam,
   onNeedsYou,
+  onNewMessage,
   presenceStatus,
   isPresencePending,
   profile,
@@ -360,6 +372,18 @@ export function MapShell({
     typeof (location.search as Record<string, unknown>).profile === "string" &&
     (location.search as Record<string, unknown>).profile !== "";
   const isHome = mapHomeRoute && openMapPart === null && !profileOpen;
+  // One observer for the other workspaces, above the home / not-home switch,
+  // so every screen shares one state and one poll loop.
+  const { unreadByCommunity } = useCommunityUnread(
+    workspaces,
+    activeWorkspace?.id ?? null,
+  );
+  const otherUnreadIds = otherUnreadWorkspaceIds(
+    workspaces,
+    activeWorkspace?.id ?? null,
+    unreadByCommunity,
+  );
+  const otherHasUnread = otherUnreadIds.size > 0;
   const activeChannel = channels.find(
     (channel) => channel.id === currentChannelId,
   );
@@ -379,9 +403,6 @@ export function MapShell({
             channelName: activeChannel?.name,
           });
   const activePart = trail && "part" in trail ? trail.part : undefined;
-  const workspaceName = activeWorkspace?.name ?? "No workspace";
-  const workspaceInitial =
-    workspaceName.trim().slice(0, 1).toUpperCase() || "C";
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const handleMapClick = React.useCallback(() => {
     setCompanyMapOpenPart(null);
@@ -412,6 +433,9 @@ export function MapShell({
     onOpenChannel,
     onOpenWhatsAppContact,
     onRemoveChat,
+    onBrowseChannels,
+    onNewMessage,
+    rowActions,
   };
 
   return (
@@ -422,7 +446,7 @@ export function MapShell({
     >
       <div className="map-shell-left">
         {isHome ? (
-          <WorkspaceSwitcherMenu
+          <MapWorkspaceSwitcher
             activeWorkspace={activeWorkspace}
             onCopyWorkspaceLink={onCopyWorkspaceLink}
             onCreateWorkspace={onCreateWorkspace}
@@ -430,49 +454,13 @@ export function MapShell({
             onJoinWorkspace={onJoinWorkspace}
             onOpenWorkspaceSettings={onOpenWorkspaceSettings}
             onSwitchWorkspace={onSwitchWorkspace}
-            renderTrigger={({ open }) => (
-              <button
-                aria-expanded={open}
-                aria-haspopup="dialog"
-                aria-label={`Switch workspace, current workspace ${workspaceName}`}
-                className="map-shell-company-trigger"
-                data-testid="map-shell-company"
-                type="button"
-              >
-                <WorkspaceMark
-                  className="map-shell-company-mark"
-                  communityIconFit="contain"
-                  communityId={activeWorkspace?.id}
-                  dataTestId="map-shell-company-mark"
-                  fallbackContent={<span>{workspaceInitial}</span>}
-                  imageFit="contain"
-                  name={workspaceName}
-                  relayUrl={activeWorkspace?.relayUrl}
-                />
-                <span className="map-shell-company-name">{workspaceName}</span>
-              </button>
-            )}
-            renderWorkspaceMark={(workspace) => (
-              <WorkspaceMark
-                className="map-shell-workspace-choice-mark"
-                communityIconFit="contain"
-                communityId={workspace.id}
-                fallbackContent={
-                  <span>
-                    {workspace.name.trim().slice(0, 1).toUpperCase() || "C"}
-                  </span>
-                }
-                imageFit="contain"
-                name={workspace.name}
-                relayUrl={workspace.relayUrl}
-              />
-            )}
+            unreadWorkspaceIds={otherUnreadIds}
             workspaces={workspaces}
           />
         ) : (
           <>
             <button
-              aria-label="Company map"
+              aria-label={`Company map${otherHasUnread ? `, ${OTHER_WORKSPACES_UNREAD_LABEL}` : ""}`}
               className="map-shell-map-button"
               data-testid="map-shell-map-button"
               onClick={handleMapClick}
@@ -481,6 +469,12 @@ export function MapShell({
               <MapMark activePart={activePart} />
               <span>Map</span>
               <ChevronDown aria-hidden="true" className="size-3.5" />
+              {otherHasUnread ? (
+                <span
+                  className="map-shell-unread-dot map-shell-unread-dot-map"
+                  data-testid="map-shell-map-unread-dot"
+                />
+              ) : null}
             </button>
             {trail ? (
               <nav
@@ -606,12 +600,23 @@ export function MapShell({
                 Search
               </button>
             </nav>
-            <h2 className="map-shell-group-heading">Channels</h2>
+            <div className="map-shell-group-heading-row">
+              <h2 className="map-shell-group-heading">Channels</h2>
+              <HeadingPlusButton
+                label="Browse channels"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onBrowseChannels();
+                }}
+                testId="map-shell-channels-plus"
+              />
+            </div>
             <div className="map-shell-mobile-channels">
               <ChannelsMenuContent
                 channels={channels}
                 currentPubkey={currentPubkey}
                 hideDefaultGroupHeading
+                rowActions={rowActions}
                 onOpenChannel={(channelId) => {
                   setMobileMenuOpen(false);
                   onOpenChannel(channelId);
@@ -620,10 +625,21 @@ export function MapShell({
                 unreadChannelIds={unreadChannelIds}
               />
             </div>
-            <h2 className="map-shell-group-heading">Chats</h2>
+            <div className="map-shell-group-heading-row">
+              <h2 className="map-shell-group-heading">Chats</h2>
+              <HeadingPlusButton
+                label="New message"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onNewMessage();
+                }}
+                testId="map-shell-chats-plus"
+              />
+            </div>
             <div className="map-shell-mobile-chats">
               <ChatsMenuContent
                 {...chatProps}
+                onNewMessage={undefined}
                 onOpenChannel={(channelId) => {
                   setMobileMenuOpen(false);
                   onOpenChannel(channelId);
