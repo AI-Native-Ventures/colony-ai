@@ -57,16 +57,61 @@ fn skill_written_by_the_previous_release_is_regenerated_with_the_design_section(
     let root = tmp.path().join(".colony");
     ensure_nest_at(&root).unwrap();
 
-    // What the previous release left on disk: the skill without the section, at version 28.
+    // What the previous release left on disk: the skill without the workflow, at version 29.
     let skill_dir = root.join(CANONICAL_SKILL_DIR);
-    fs::write(skill_dir.join("SKILL.md"), "# old skill without design").unwrap();
-    fs::write(skill_dir.join(".skill-version"), "28\n").unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "# old skill with a short design section",
+    )
+    .unwrap();
+    fs::write(skill_dir.join(".skill-version"), "29\n").unwrap();
 
     ensure_nest_at(&root).unwrap();
 
     let refreshed = fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
     assert!(
-        refreshed.contains("## Website design"),
-        "adding the section must bump NEST_SKILL_VERSION so existing nests pick it up"
+        refreshed.contains("No site host is set up on this Mac"),
+        "changing the section must bump NEST_SKILL_VERSION so existing nests pick it up"
     );
+}
+
+#[test]
+fn skill_carries_the_whole_design_workflow() {
+    let section = section();
+    for step in [
+        // Self-check before any design.
+        "Claude Design is not available on this Mac",
+        "scope types",
+        // Research and real material only.
+        "web search for the business name and city",
+        "real photos of this business only",
+        "no stock people",
+        "never invent prices, awards, reviews, years in business or phone numbers",
+        // One fluid home page, no design system, footer line.
+        "Use no design system",
+        "fluid page",
+        "~/.colony/site-host.json",
+        "Preview by <the company's name>",
+        // Hosting.
+        "`domain`, `deployCommand`, `footer`",
+        "No site host is set up on this Mac",
+        "project/canvas.json",
+        "The page must work with no JavaScript",
+        "<deployCommand> <slug> design-work/<slug>/site",
+        "Exit code 3 means that subdomain belongs to another site: try `<slug>-2`",
+        "Never change or remove a site the command did not create",
+    ] {
+        assert!(section.contains(step), "the workflow is missing: {step}");
+    }
+}
+
+#[test]
+fn skill_no_longer_points_at_instructions_the_agent_does_not_have() {
+    // The agent has no instructions of its own for this: the section is the workflow.
+    assert!(!section().contains("your own instructions"));
+}
+
+#[test]
+fn skill_section_has_no_em_dash() {
+    assert!(!section().contains('\u{2014}'));
 }
