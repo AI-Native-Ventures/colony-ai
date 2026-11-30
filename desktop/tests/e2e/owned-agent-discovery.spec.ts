@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { installMockBridge, openNewMessagePage } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
+import { openChannel } from "../helpers/shell";
 
 const AGENT = "a7".repeat(32);
 const OWNER = "deadbeef".repeat(8);
@@ -53,7 +54,7 @@ test("New Message coalesces a user-search duplicate with the authenticated agent
 test("member-add keeps authenticated owner without a user-search duplicate", async ({
   page,
 }) => {
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await page.getByTestId("channel-members-trigger").click();
   await page
     .getByTestId("channel-management-search-users")

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const SHOTS = "test-results/doctor-cta";
 
@@ -97,7 +98,7 @@ async function injectNudgeAndNavigate(
 
   // Navigate to #general — the injected message is live-pushed so the card
   // renders in the current message list.
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 }
 

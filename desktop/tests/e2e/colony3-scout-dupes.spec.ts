@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { REFERENCE_AGENTS } from "../../src/testing/e2eReferenceWorkspace";
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 /**
  * One account can end up with many "Scout" agents: every reinstall, new Mac or
@@ -108,7 +109,7 @@ test.describe("One Scout per business", () => {
       relayAgents: oldScoutSeeds(["general"]),
     });
     await page.goto("/");
-    await page.getByTestId("channel-general").click();
+    await openChannel(page, "general");
     await expect(page.getByTestId("chat-title")).toHaveText("general");
     // The earlier installs' Scouts already sit in this channel; this Mac's
     // Scout does not, which is what ranked it below them.

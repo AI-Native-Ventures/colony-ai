@@ -2,18 +2,19 @@ import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
+import { openChannel } from "../helpers/shell";
 
 test("captures global and current-channel search scope states", async ({
   page,
 }) => {
   await installMockBridge(page);
   await page.goto("/");
-  await page.getByTestId("channel-deep-history").click();
+  await openChannel(page, "deep-history");
   await expect(page.getByTestId("chat-title")).toHaveText("deep-history");
   await expect(
     page.locator('[data-message-id^="mock-deep-history-"]').first(),
   ).toBeVisible();
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await expect(page).toHaveURL(
     /#\/channels\/9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50$/,
@@ -55,7 +56,7 @@ test("captures global and current-channel search scope states", async ({
   });
 
   await page.keyboard.press("Escape");
-  await page.getByTestId("channel-alice-tyler").click();
+  await openChannel(page, "alice-tyler");
   await expect(page.getByTestId("chat-title")).toHaveText("alice-tyler");
   await expect(page).toHaveURL(
     /#\/channels\/f48efb06-0c93-5025-aac9-2e646bb6bfa8$/,

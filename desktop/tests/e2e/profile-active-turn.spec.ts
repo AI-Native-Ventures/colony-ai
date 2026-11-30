@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 // Charlie is a `bot` member of #agents and authors the seeded "Indexing the
 // channel catalog now." message (see e2eBridge.ts). Seeding a managed agent
@@ -39,7 +40,7 @@ async function waitForBridge(page: import("@playwright/test").Page) {
 async function openAgentsChannel(page: import("@playwright/test").Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await waitForBridge(page);
-  await page.getByTestId("channel-agents").click();
+  await openChannel(page, "agents");
   await expect(page.getByTestId("chat-title")).toHaveText("agents");
 }
 

@@ -8,6 +8,7 @@ import {
   seedColony3Team,
   seedColony3TeamWorking,
 } from "../helpers/colony3-team-fixture";
+import { appReady } from "../helpers/shell";
 
 /**
  * Colony 3.0 Team proof (boards Team and TeamDialogs). Captures the app at the
@@ -37,7 +38,7 @@ async function openTeam(page: Page, route: string) {
     },
   });
   await page.goto(route);
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
 }
 
 async function shot(page: Page, capture: Capture, target?: Locator) {

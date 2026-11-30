@@ -8,6 +8,7 @@ import {
   FILE_AGENT,
   installWorkspaceFileHost,
 } from "./helpers/workspaceFileHost";
+import { openChannel } from "../helpers/shell";
 
 // Review screenshots for the work area dock at the two reference viewports.
 // They are artifacts for the PR (compare with the frozen r15 work area scenes),
@@ -32,7 +33,7 @@ for (const viewport of [
         ],
       });
       await page.goto("/");
-      await page.getByTestId("channel-general").click();
+      await openChannel(page, "general");
       await expect(page.getByTestId("chat-title")).toHaveText("general");
       await expect
         .poll(() =>
@@ -111,7 +112,7 @@ for (const viewport of [
         ],
       });
       await page.goto("/");
-      await page.getByTestId("channel-general").click();
+      await openChannel(page, "general");
       await expect(page.getByTestId("chat-title")).toHaveText("general");
       const dock = page.getByTestId("work-area-panel");
 

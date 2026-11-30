@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { appReady, openChannel } from "../helpers/shell";
 
 const TERM = 'section[aria-label="Colony Term"]';
 const NAMED = 0x0100_0000;
@@ -147,10 +148,10 @@ async function reveal(page: Page) {
   await installTerminalBackend(page);
   await installMockBridge(page);
   await page.goto("/");
-  await expect(page.getByTestId("home-inbox-list")).toBeVisible();
+  await appReady(page, { inboxHome: true });
   // Colony Term needs a channel: TerminalBootstrap's context is null on Home, so
   // no session spawns and the chord is inert.
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await page.keyboard.press("Meta+j");
   await expect(page.locator(TERM)).toHaveAttribute(

@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures/lockedBrowserTest";
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const PROJECT_ID = "b9517e2d-46d3-493d-9e46-aed2c6320505";
 const REVIEW_PREVIEW = `<!doctype html><html><body><h1>North Star Studio</h1><p>Private visual preview.</p></body></html>`;
@@ -113,7 +114,7 @@ test("design review card opens the private preview and supports owner review", a
 }) => {
   await installMockBridge(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await installDesignReviewMock(page);
   await emitDesignReviewCard(page);
