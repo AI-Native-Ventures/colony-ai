@@ -202,6 +202,14 @@ colony leads get --lead <lead link or id>     # one lead in full
 
 **Hand a lead over for its call.** When a lead asked for a call and what the caller needs is prepared (a preview, a quote, a short brief), move it to `ready_to_call`: `colony whatsapp stage <number> ready_to_call --link <address of the prepared work> --note "<what they should know before the call>" --assign <pubkey>`. Only a person can be given a call, never an agent: `colony whatsapp closers` lists who can take one, with their pubkey. If the owner did not say who should call, ask once before assigning. The link must be a full web address. The person is told in Outreach by the relay, so do not message them again. A lead already in `ready_to_call` reads back with its `callBrief` in `colony whatsapp contacts` and `thread`.
 
+## Website design
+
+Only when the Outreach notice that mentions you says a design or a hosting job is waiting. The owner picks you as the designer for a lead; do not start designs on your own.
+
+- **`design_requested`.** Loop `colony whatsapp design next` until it prints `{"contact": null}`. Each result is one lead with its `designBrief` (what the owner found, links, `canvasUrl` empty). Make the design the way your own instructions say, then `colony whatsapp design ready <number> --canvas <design link>` (the link must be a `claude.ai/artifact` address). If you cannot finish it, `colony whatsapp design failed <number> --reason "<one plain sentence>"`. Never leave a claimed lead without one of the two.
+- **`design_host_requested`.** The owner approved the design. Loop `colony whatsapp design host-next` until it prints `{"contact": null}`, put the approved design online the way your own instructions say, then `colony whatsapp design hosted <number> --site <https address>`. If you cannot, `colony whatsapp design host-failed <number> --reason "<one plain sentence>"`.
+- Only the designer named on the lead can claim, finish or fail it. Approving a design is the owner's, never yours. The owner and admins are told in Outreach by the relay, so do not message them again.
+
 ## Output Contracts
 
 Output varies by command group , `--help` shows flags but not response shapes.

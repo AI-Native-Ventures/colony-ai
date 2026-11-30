@@ -5,6 +5,10 @@ export type WhatsAppStage =
   | "contacted"
   | "replied"
   | "wants_call"
+  | "approved_for_design"
+  | "design_ready"
+  | "ready_to_show"
+  | "shown"
   | "ready_to_call"
   | "call_booked"
   | "quote_sent"
@@ -24,6 +28,10 @@ export const WHATSAPP_STAGES: ReadonlySet<WhatsAppStage> =
     "contacted",
     "replied",
     "wants_call",
+    "approved_for_design",
+    "design_ready",
+    "ready_to_show",
+    "shown",
     "ready_to_call",
     "call_booked",
     "quote_sent",

@@ -9,6 +9,7 @@ import {
   loadWhatsAppBatches,
   loadWhatsAppApprovedBatchDetails,
   loadWhatsAppCallClosers,
+  loadWhatsAppDesigners,
   loadWhatsAppContacts,
   loadWhatsAppDrafts,
   loadWhatsAppPendingBatchDetails,
@@ -74,6 +75,8 @@ export const whatsappOutreachQueryKeys = {
     [...ROOT_QUERY_KEY, relayUrl, "unknown-sends"] as const,
   callClosers: (relayUrl: string | null) =>
     [...ROOT_QUERY_KEY, relayUrl, "call-closers"] as const,
+  designers: (relayUrl: string | null) =>
+    [...ROOT_QUERY_KEY, relayUrl, "designers"] as const,
 };
 
 export function useWhatsAppRelayUrl(): string | null {
@@ -157,6 +160,24 @@ export function useWhatsAppCallClosersQuery(enabled = true) {
       return loadWhatsAppCallClosers(relayUrl);
     },
     staleTime: 300_000,
+    ...PASSIVE_OUTREACH_QUERY,
+  });
+}
+
+/**
+ * The agents a lead can be given to for its design. Read when the form or a card that names
+ * the designer is open, and kept for a minute so a new agent shows up soon.
+ */
+export function useWhatsAppDesignersQuery(enabled = true) {
+  const relayUrl = useWhatsAppRelayUrl();
+  return useQuery({
+    enabled: enabled && relayUrl !== null,
+    queryKey: whatsappOutreachQueryKeys.designers(relayUrl),
+    queryFn: async () => {
+      if (!relayUrl) throw new Error("The active community relay is missing.");
+      return loadWhatsAppDesigners(relayUrl);
+    },
+    staleTime: 60_000,
     ...PASSIVE_OUTREACH_QUERY,
   });
 }
