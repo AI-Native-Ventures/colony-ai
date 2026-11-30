@@ -100,7 +100,7 @@ export function AskDecisionDetail({ model }: { model: DecisionDetailModel }) {
         />
       ) : null}
       {funding && !open ? null : (
-        <Link className="colony-decision-link" to="/today">
+        <Link className="colony-decision-link" to="/today/needs-you">
           Needs me
         </Link>
       )}

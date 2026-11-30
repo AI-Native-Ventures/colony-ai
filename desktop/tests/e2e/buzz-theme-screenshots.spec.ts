@@ -375,7 +375,7 @@ async function expectBuzzSettingsPalette(page: Page, mode: "light" | "dark") {
   const sectionLabel = sidebar
     .locator(".cs-nav-heading")
     .filter({ hasText: "Personal" });
-  const activeItem = sidebar.locator('.cs-nav-item[data-active="true"]');
+  const _activeItem = sidebar.locator('.cs-nav-item[data-active="true"]');
 
   await expect(sectionLabel).toHaveCSS(
     "color",
@@ -1105,7 +1105,7 @@ function businessSnapshot(page: Page) {
   });
 }
 
-test("settings have seven pages, section search, and return navigation", async ({
+test("settings have six pages, section search, and return navigation", async ({
   page,
 }) => {
   await seedTheme(page, "buzz");
@@ -1114,7 +1114,7 @@ test("settings have seven pages, section search, and return navigation", async (
   await page.getByTestId("open-settings").click();
   await page.getByTestId("profile-popover-settings").click();
 
-  await expect(page.locator('[data-testid^="settings-group-"]')).toHaveCount(7);
+  await expect(page.locator('[data-testid^="settings-group-"]')).toHaveCount(6);
   await expect(page.getByRole("tablist")).toHaveCount(1);
   await page.getByTestId("settings-search").fill("Harnesses");
   const result = page.getByRole("option", { name: "Harnesses, Agents" });

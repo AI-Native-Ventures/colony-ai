@@ -1,25 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { FUNCTION_DETAILS, FUNCTION_ORDER } from "./functions.ts";
+import { COMPANY_MAP_JOBS, FUNCTION_ORDER } from "./functions.ts";
 import {
-  COMPANY_MAP_FALLBACK_JOBS,
-  COMPANY_MAP_NO_SCREEN_JOBS,
+  companyMapJobKey,
+  companyMapJobNeedsCount,
+  companyMapWhatsAppSearch,
   companyMapWindowJobForRoute,
   companyMapWindowSearch,
-  companyMapOperationsWindowSearch,
-  companyMapWhatsAppSearch,
-  companyMapJobKey,
   getCompanyMapJobRoute,
   hasRouteForEveryCompanyMapJob,
   isCompanyMapWindowJob,
-  isCompanyMapJobFallback,
 } from "./companyMapJobRoutes.ts";
 
-test("every current app job has an explicit destination", () => {
+test("every job the map draws has an explicit destination", () => {
   assert.equal(hasRouteForEveryCompanyMapJob(), true);
   for (const functionId of FUNCTION_ORDER) {
-    for (const jobName of FUNCTION_DETAILS[functionId].subFunctions) {
+    for (const jobName of COMPANY_MAP_JOBS[functionId]) {
       assert.ok(
         getCompanyMapJobRoute(functionId, jobName),
         `${functionId}:${jobName} has a route table entry`,
@@ -28,7 +25,8 @@ test("every current app job has an explicit destination", () => {
   }
 });
 
-test("the supported app screens use their real route targets", () => {
+test("Sales has two jobs and they keep their real route targets", () => {
+  assert.deepEqual(COMPANY_MAP_JOBS.sales, ["Lead finding", "Outreach"]);
   assert.deepEqual(getCompanyMapJobRoute("sales", "Lead finding"), {
     kind: "app",
     to: "/discovery",
@@ -37,182 +35,138 @@ test("the supported app screens use their real route targets", () => {
     kind: "whatsapp",
     tab: "needs-you",
   });
-  assert.deepEqual(getCompanyMapJobRoute("finance", "Invoices"), {
-    kind: "app",
-    to: "/money/invoices",
-  });
-  assert.deepEqual(getCompanyMapJobRoute("finance", "Costs"), {
-    kind: "app",
-    to: "/company/access",
-  });
-  assert.deepEqual(getCompanyMapJobRoute("operations", "Delivery"), {
-    kind: "part",
-    functionId: "operations",
-  });
-  assert.deepEqual(getCompanyMapJobRoute("operations", "Revisions"), {
-    kind: "work",
-  });
-  assert.deepEqual(
-    getCompanyMapJobRoute("customer_success", "Change requests"),
-    {
-      kind: "work",
-    },
-  );
-  assert.deepEqual(getCompanyMapJobRoute("sales", "Follow-ups"), {
-    kind: "whatsapp",
-    tab: "chats",
-  });
-  assert.deepEqual(getCompanyMapJobRoute("sales", "Closing"), {
-    kind: "whatsapp",
-    tab: "pipeline",
-  });
 });
 
-test("jobs without screens retain their owning function page address", () => {
-  assert.deepEqual(COMPANY_MAP_NO_SCREEN_JOBS, [
-    "sales:Calls",
-    "finance:Recurring plans",
-    "customer_success:Upsell",
-    "customer_success:Reviews",
-    "brand:Website",
-    "brand:Portfolio",
-    "brand:Marketing",
-    "brand:Offer and prices",
-    "brand:Voice",
-  ]);
-  for (const key of COMPANY_MAP_FALLBACK_JOBS) {
-    const separator = key.indexOf(":");
-    const functionId = FUNCTION_ORDER.find(
-      (candidate) => candidate === key.slice(0, separator),
-    );
-    assert.ok(functionId, `${key} names an app function`);
-    const jobName = key.slice(separator + 1);
-    assert.deepEqual(getCompanyMapJobRoute(functionId, jobName), {
-      kind: "part",
-      functionId,
-    });
-    assert.equal(companyMapJobKey(functionId, jobName), key);
-    assert.equal(isCompanyMapJobFallback(functionId, jobName), true);
-  }
-  assert.equal(isCompanyMapJobFallback("finance", "Invoices"), false);
-});
-
-test("no-screen jobs validate as map card roots only at their part address", () => {
-  for (const key of COMPANY_MAP_NO_SCREEN_JOBS) {
-    const separator = key.indexOf(":");
-    const functionId = FUNCTION_ORDER.find(
-      (candidate) => candidate === key.slice(0, separator),
-    );
-    assert.ok(functionId, `${key} names an app function`);
-    const jobName = key.slice(separator + 1);
-    assert.deepEqual(
-      companyMapWindowJobForRoute(`/company/function/${functionId}`, {
-        mapJob: key,
-      }),
-      { functionId, jobName, noScreen: true },
-    );
+test("removed jobs have no route, no search marker and are not window roots", () => {
+  for (const [functionId, jobName] of [
+    ["sales", "Calls"],
+    ["sales", "Follow-ups"],
+    ["sales", "Quotes"],
+    ["sales", "Closing"],
+    ["operations", "Delivery"],
+    ["operations", "Revisions"],
+    ["customer_success", "Client chats"],
+    ["finance", "Invoices"],
+    ["finance", "Costs"],
+    ["brand", "Website"],
+  ]) {
+    assert.equal(getCompanyMapJobRoute(functionId, jobName), null);
+    assert.equal(companyMapWindowSearch(functionId, jobName), undefined);
     assert.equal(
-      isCompanyMapWindowJob({ functionId, jobName, noScreen: true }),
-      true,
+      isCompanyMapWindowJob({ functionId, jobName }),
+      false,
+      `${functionId}:${jobName} is not a map window root`,
     );
   }
-  assert.equal(
-    companyMapWindowJobForRoute("/company/function/finance", {
-      mapJob: "sales:Calls",
-    }),
-    null,
-  );
-  assert.equal(
-    companyMapWindowJobForRoute("/company/function/operations", {
-      mapJob: "operations:Delivery",
-    }),
-    null,
-  );
 });
 
-test("map-window routes retain the job that opened a shared screen", () => {
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/money", {
-      mapJob: "finance:Deposits",
-    }),
-    { functionId: "finance", jobName: "Deposits" },
-  );
+test("every tab of the Outreach desk is the one Outreach job", () => {
+  for (const whatsappDeskTab of [
+    "needs-you",
+    "chats",
+    "pipeline",
+    "discussion",
+  ]) {
+    assert.deepEqual(
+      companyMapWindowJobForRoute("/channels/outreach", { whatsappDeskTab }),
+      { functionId: "sales", jobName: "Outreach" },
+      whatsappDeskTab,
+    );
+  }
+  assert.deepEqual(companyMapWindowJobForRoute("/lists/a-list"), {
+    functionId: "sales",
+    jobName: "Outreach",
+  });
+  assert.deepEqual(companyMapWindowJobForRoute("/leads"), {
+    functionId: "sales",
+    jobName: "Outreach",
+  });
+  assert.deepEqual(companyMapWindowJobForRoute("/discovery"), {
+    functionId: "sales",
+    jobName: "Lead finding",
+  });
+});
+
+test("an old bookmark naming a removed job falls back to what the route is", () => {
+  // Closing and Follow-ups were jobs; their desk tabs are Outreach now.
   assert.deepEqual(
     companyMapWindowJobForRoute("/channels/outreach", {
       mapJob: "sales:Closing",
       whatsappDeskTab: "pipeline",
     }),
-    { functionId: "sales", jobName: "Closing" },
-  );
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/channels/outreach", {
-      mapJob: "sales:Outreach",
-      whatsappDeskTab: "needs-you",
-    }),
     { functionId: "sales", jobName: "Outreach" },
-  );
-  assert.deepEqual(companyMapWindowJobForRoute("/lists/a-list"), {
-    functionId: "sales",
-    jobName: "Outreach",
-  });
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/channels/outreach", {
-      whatsappDeskTab: "discussion",
-    }),
-    { functionId: "sales", jobName: "Outreach" },
-  );
-  assert.deepEqual(companyMapWindowJobForRoute("/clients"), {
-    functionId: "sales",
-    jobName: "Quotes",
-  });
-  assert.deepEqual(companyMapWindowSearch("operations", "Client intake"), {
-    mapJob: "operations:Client intake",
-  });
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/clients", {
-      mapJob: "operations:Client intake",
-    }),
-    { functionId: "operations", jobName: "Client intake" },
-  );
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/work", {
-      mapJob: "operations:Revisions",
-    }),
-    { functionId: "operations", jobName: "Revisions" },
-  );
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/work", {
-      mapJob: "customer_success:Change requests",
-    }),
-    { functionId: "customer_success", jobName: "Change requests" },
   );
   assert.deepEqual(
     companyMapWindowJobForRoute("/channels/outreach", {
       mapJob: "customer_success:Client chats",
       whatsappDeskTab: "chats",
     }),
-    { functionId: "customer_success", jobName: "Client chats" },
+    { functionId: "sales", jobName: "Outreach" },
   );
-  assert.equal(companyMapWindowJobForRoute("/work/123"), null);
+  // Customers is a plain page now, not a Sales job.
+  assert.equal(companyMapWindowJobForRoute("/clients"), null);
+  assert.equal(
+    companyMapWindowJobForRoute("/clients", { mapJob: "sales:Quotes" }),
+    null,
+  );
   assert.equal(companyMapWindowJobForRoute("/clients/record/123"), null);
+  for (const pathname of [
+    "/money",
+    "/money/invoices",
+    "/work",
+    "/company/access",
+  ]) {
+    assert.equal(companyMapWindowJobForRoute(pathname), null);
+  }
 });
 
-test("accepts only the explicit screen-backed and no-screen map roots", () => {
+test("a marked job on a route that is not its own opens nothing", () => {
   assert.equal(
-    isCompanyMapWindowJob({
+    companyMapWindowJobForRoute("/discovery", { mapJob: "sales:Outreach" }),
+    null,
+  );
+});
+
+test("persisted trails from older builds are rejected, not revived", () => {
+  assert.equal(
+    isCompanyMapWindowJob({ functionId: "sales", jobName: "Outreach" }),
+    true,
+  );
+  for (const stale of [
+    { functionId: "sales", jobName: "Calls", noScreen: true },
+    { functionId: "sales", jobName: "Closing" },
+    { functionId: "finance", jobName: "Deposits" },
+    {
       functionId: "operations",
-      jobName: "Client intake",
-    }),
-    true,
-  );
-  assert.equal(
-    isCompanyMapWindowJob({
-      functionId: "brand",
-      jobName: "Voice",
-      noScreen: true,
-    }),
-    true,
-  );
+      jobName: "Operations",
+      kind: "workflow",
+      playbookId: "3c2f6a0e-1b7d-4f0a-9c55-7a1d0e4b2f11",
+      stepId: null,
+      target: "operations",
+    },
+  ]) {
+    assert.equal(isCompanyMapWindowJob(stale), false);
+  }
+});
+
+test("a window search is only marked for a job the map still has", () => {
+  assert.deepEqual(companyMapWindowSearch("sales", "Outreach"), {
+    mapJob: companyMapJobKey("sales", "Outreach"),
+  });
+});
+
+test("items filed under removed Sales jobs count under Outreach", () => {
+  const byJob = {
+    "sales:Outreach": 1,
+    "sales:Follow-ups": 2,
+    "sales:Calls": 1,
+    "sales:Closing": 4,
+    "sales:Lead finding": 5,
+    "finance:Deposits": 7,
+  };
+  assert.equal(companyMapJobNeedsCount(byJob, "sales", "Outreach"), 8);
+  assert.equal(companyMapJobNeedsCount(byJob, "sales", "Lead finding"), 5);
+  assert.equal(companyMapJobNeedsCount({}, "sales", "Outreach"), 0);
 });
 
 test("WhatsApp map searches preserve a job trail through setup", () => {
@@ -224,56 +178,4 @@ test("WhatsApp map searches preserve a job trail through setup", () => {
     companyMapWhatsAppSearch("sales:Outreach", "needs-you", "setup"),
     { mapJob: "sales:Outreach", outreachDeskTab: "needs-you" },
   );
-});
-
-test("data-backed Operations workflow nodes retain only their real screen route", () => {
-  const workflow = companyMapOperationsWindowSearch({
-    kind: "workflow",
-    playbookId: "3c2f6a0e-1b7d-4f0a-9c55-7a1d0e4b2f11",
-    target: "operations",
-  });
-  const workStep = companyMapOperationsWindowSearch({
-    kind: "step",
-    playbookId: "3c2f6a0e-1b7d-4f0a-9c55-7a1d0e4b2f11",
-    stepId: "build",
-    target: "work",
-  });
-  const approvalStep = companyMapOperationsWindowSearch({
-    kind: "step",
-    playbookId: "3c2f6a0e-1b7d-4f0a-9c55-7a1d0e4b2f11",
-    stepId: "approval",
-    target: "needs-you",
-  });
-
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/company/function/operations", workflow),
-    {
-      functionId: "operations",
-      jobName: "Operations",
-      kind: "workflow",
-      playbookId: "3c2f6a0e-1b7d-4f0a-9c55-7a1d0e4b2f11",
-      stepId: null,
-      target: "operations",
-    },
-  );
-  assert.deepEqual(companyMapWindowJobForRoute("/work", workStep), {
-    functionId: "operations",
-    jobName: "Operations",
-    kind: "step",
-    playbookId: "3c2f6a0e-1b7d-4f0a-9c55-7a1d0e4b2f11",
-    stepId: "build",
-    target: "work",
-  });
-  assert.deepEqual(
-    companyMapWindowJobForRoute("/today/needs-you", approvalStep),
-    {
-      functionId: "operations",
-      jobName: "Operations",
-      kind: "step",
-      playbookId: "3c2f6a0e-1b7d-4f0a-9c55-7a1d0e4b2f11",
-      stepId: "approval",
-      target: "needs-you",
-    },
-  );
-  assert.equal(companyMapWindowJobForRoute("/work", approvalStep), null);
 });

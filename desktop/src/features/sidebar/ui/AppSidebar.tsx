@@ -6,7 +6,7 @@ import { SidebarDndContext } from "@/features/sidebar/ui/SidebarDnd";
 import { AddCommunityDialog } from "@/features/communities/ui/AddCommunityDialog";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { ColonyField } from "@/shared/ui/ColonyField";
-import { PowerIcon, SettingsIcon } from "@/shared/ui/colonyIcons";
+import { SettingsIcon } from "@/shared/ui/colonyIcons";
 import { copyTextToClipboard } from "@/shared/lib/clipboard";
 import { useDeferredLoad } from "@/shared/hooks/useDeferredStartup";
 import {
@@ -92,7 +92,6 @@ export function AppSidebar({
   currentPubkey,
   fallbackDisplayName,
   homeBadgeCount,
-  isPowerActive,
   workspaceDialogMode,
   onBackgroundClick,
   isAddCommunityOpen,
@@ -104,7 +103,6 @@ export function AppSidebar({
   showSidebarCollapseButton,
   errorMessage,
   selectedChannelId,
-  suppressTodaySelection = false,
   selectedView,
   unreadChannelCounts,
   unreadChannelIds,
@@ -124,12 +122,8 @@ export function AppSidebar({
   onBrowseChannels,
   onOpenDm,
   onCreateAgent,
-  onSelectToday,
-  onSelectAgents,
   onSelectTeam,
   onSelectClients,
-  onSelectWork,
-  onSelectPower,
   onSelectHome,
   onSelectChannel,
   onOpenSearchResult,
@@ -168,22 +162,18 @@ export function AppSidebar({
   const destinationContext = React.useMemo<SidebarDestinationContext>(
     () => ({
       handlers: {
-        onSelectAgents,
         onSelectClients,
         onSelectSettings,
         onSelectTeam,
-        onSelectWork,
       },
       pathname,
       selectedChannelId: selectedView === "channel" ? selectedChannelId : null,
       selectedView,
     }),
     [
-      onSelectAgents,
       onSelectClients,
       onSelectSettings,
       onSelectTeam,
-      onSelectWork,
       pathname,
       selectedChannelId,
       selectedView,
@@ -612,10 +602,8 @@ export function AppSidebar({
               {!isCollapsedRail ? (
                 <AppSidebarPrimaryMenu
                   homeBadgeCount={homeBadgeCount}
-                  onSelectToday={onSelectToday}
                   onSelectHome={onSelectHome}
                   suppressActivitySelection={suppressActivitySelection}
-                  suppressTodaySelection={suppressTodaySelection}
                   selectedView={selectedView}
                 />
               ) : null}
@@ -641,13 +629,9 @@ export function AppSidebar({
                   isActivityActive={
                     selectedView === "home" && !suppressActivitySelection
                   }
-                  isTodayActive={
-                    selectedView === "today" && !suppressTodaySelection
-                  }
                   onExpand={toggleSidebar}
                   onSelectChannel={onSelectChannel}
                   onSelectHome={onSelectHome}
-                  onSelectToday={onSelectToday}
                 />
               ) : null}
 
@@ -950,17 +934,6 @@ export function AppSidebar({
                 selfPresenceStatus={selfPresenceStatus}
                 selfUserStatus={selfUserStatus}
               />
-              <button
-                aria-label="AI spend and power"
-                className="colony-sidebar-footer-icon"
-                data-active={isPowerActive || undefined}
-                data-testid="sidebar-ai-spend-power"
-                onClick={onSelectPower}
-                title="AI spend & power"
-                type="button"
-              >
-                <PowerIcon size={18} />
-              </button>
               <button
                 aria-label="Settings"
                 className="colony-sidebar-footer-icon"

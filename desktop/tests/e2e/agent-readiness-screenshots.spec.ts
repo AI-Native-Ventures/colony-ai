@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 import {
   openAgentProfilePanel,
-  openAgentsDirectoryView,
+  openCreateAgentDialog,
 } from "../helpers/agentWorkspace";
 
 const SHOTS = "test-results/agent-readiness";
@@ -20,8 +20,7 @@ const EDIT_AGENT_PUBKEY = TEST_IDENTITIES.tyler.pubkey;
  */
 async function openCreateDialog(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await openAgentsDirectoryView(page);
-  await page.getByTestId("agent-hire-button").click();
+  await openCreateAgentDialog(page);
   await page.locator("#persona-display-name").fill("Test Agent");
 }
 
@@ -87,7 +86,6 @@ async function setCustomModel(
  */
 async function openEditDialog(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, EDIT_AGENT_PUBKEY);
 
   await page.getByTestId("user-profile-edit-agent").click();

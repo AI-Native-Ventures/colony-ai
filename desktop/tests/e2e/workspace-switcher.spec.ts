@@ -127,7 +127,7 @@ test("header menu lists workspaces, switches by click and shortcut, profile stay
 }) => {
   await seedWorkspaces(page);
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   await expect(page.getByTestId("community-rail")).toBeVisible();
 
@@ -203,7 +203,7 @@ test("header menu lists workspaces, switches by click and shortcut, profile stay
 test("light header menu fits a single workspace", async ({ page }) => {
   await seedWorkspaces(page, { workspaceCount: 1 });
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   await expect(page.getByTestId("community-rail")).toHaveCount(0);
   const menu = await openWorkspaceMenu(page);
@@ -221,7 +221,7 @@ test("single workspace sidebar keeps the workspace header", async ({
 }) => {
   await seedWorkspaces(page, { workspaceCount: 1 });
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   await expect(page.getByTestId("community-rail")).toHaveCount(0);
   await expect(page.getByTestId("sidebar-business-switcher")).toBeVisible();
@@ -235,7 +235,7 @@ test("dark header menu preserves workspace rows and shortcut hints", async ({
 }) => {
   await seedWorkspaces(page, { theme: "dark", workspaceCount: 1 });
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   await expect(page.getByTestId("community-rail")).toHaveCount(0);
   const menu = await openWorkspaceMenu(page);
@@ -263,7 +263,7 @@ test("workspace rail keeps the add action and opens create", async ({
       },
     }),
   );
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   await expect(page.getByTestId("community-rail")).toBeVisible();
   const secondWorkspaceInRail = page.getByTestId(
@@ -313,7 +313,7 @@ test("workspace create checks the auto address without submitting", async ({
     }
   });
 
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   const menu = await openWorkspaceMenu(page);
   await menu.getByTestId("workspace-create-action").click();
@@ -340,7 +340,7 @@ test("workspace settings start collapsed and expose accurate advanced fields", a
 }) => {
   await seedWorkspaces(page, { workspaceCount: 1 });
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   const menu = await openWorkspaceMenu(page);
   await menu.getByTestId("workspace-settings-action").click();
@@ -371,7 +371,7 @@ test("workspace settings start collapsed and expose accurate advanced fields", a
 test("light mobile workspace switcher opens as a sheet", async ({ page }) => {
   await seedWorkspaces(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   await page.getByTestId("mobile-workspace-switcher").click();
   await expect(page.getByTestId("community-rail")).toHaveCount(0);
@@ -400,7 +400,7 @@ test("light mobile workspace switcher opens as a sheet", async ({ page }) => {
 test("dark mobile workspace menu fits the 390px sheet", async ({ page }) => {
   await seedWorkspaces(page, { theme: "dark" });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await openWorkspaceHeader(page);
   await page.getByTestId("mobile-workspace-switcher").click();
   await expect(page.getByTestId("community-rail")).toHaveCount(0);

@@ -8,7 +8,7 @@ import {
   openCreateChannelDialog,
   openNewMessagePage,
 } from "../helpers/bridge";
-import { openAgentsDirectoryView } from "../helpers/agentWorkspace";
+import { openManagedAgentProfile } from "../helpers/agentWorkspace";
 import { expectUnreadBadgeCount } from "../helpers/unreadBadge";
 
 const GENERAL_CHANNEL_ID = "9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50";
@@ -4022,8 +4022,7 @@ test("removing a channel-scoped agent preserves the managed agent record", async
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("members-sidebar")).not.toBeVisible();
 
-  await openAgentsDirectoryView(page);
-  await expect(page.getByTestId(`managed-agent-${agentPubkey}`)).toHaveCount(1);
+  await openManagedAgentProfile(page, agentPubkey);
 });
 
 test("members sidebar can stop and start a managed bot in this community", async ({
@@ -4196,13 +4195,8 @@ test("members sidebar omits bulk controls for managed bots", async ({
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("members-sidebar")).not.toBeVisible();
 
-  await openAgentsDirectoryView(page);
-  await expect(
-    page.getByTestId(`managed-agent-${firstAgentPubkey}`),
-  ).toHaveCount(1);
-  await expect(
-    page.getByTestId(`managed-agent-${secondAgentPubkey}`),
-  ).toHaveCount(1);
+  await openManagedAgentProfile(page, firstAgentPubkey);
+  await openManagedAgentProfile(page, secondAgentPubkey);
 
   const commands = await readCommandLog(page);
   expect(
@@ -4255,8 +4249,7 @@ test("removing a multi-channel managed bot preserves its record after removal fr
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("members-sidebar")).not.toBeVisible();
 
-  await openAgentsDirectoryView(page);
-  await expect(page.getByTestId(`managed-agent-${agentPubkey}`)).toHaveCount(1);
+  await openManagedAgentProfile(page, agentPubkey);
 
   let commands = await readCommandLog(page);
   // First removal: 1 remove_channel_member, agent record preserved.
@@ -4274,8 +4267,7 @@ test("removing a multi-channel managed bot preserves its record after removal fr
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("members-sidebar")).not.toBeVisible();
 
-  await openAgentsDirectoryView(page);
-  await expect(page.getByTestId(`managed-agent-${agentPubkey}`)).toHaveCount(1);
+  await openManagedAgentProfile(page, agentPubkey);
 
   commands = await readCommandLog(page);
   // Second removal: agent is preserved even after removal from all channels.

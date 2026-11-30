@@ -189,7 +189,7 @@ test.describe("dark sidebar contrast", () => {
         { key: communityKey, theme },
       );
       await installMockBridge(page);
-      await page.goto("/#/today");
+      await page.goto("/#/");
       await expect(page.getByTestId("sidebar-profile-name")).toBeVisible();
       await expect
         .poll(() =>

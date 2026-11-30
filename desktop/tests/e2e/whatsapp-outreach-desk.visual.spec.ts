@@ -276,41 +276,6 @@ test("captures every Outreach desk tab at phone and desktop sizes in both themes
           viewport.width,
           proofDirectory,
         );
-
-        await page.getByTestId("channel-view-tab-knowledge").click();
-        await expect(page.getByTestId("work-area-panel")).toBeVisible();
-        await expect(page.getByTestId("work-area-knowledge")).toBeVisible();
-        await capture(
-          page,
-          `knowledge-${suffix}.png`,
-          viewport.width,
-          proofDirectory,
-        );
-        await page.getByTestId("work-area-close").click();
-
-        await page.getByTestId("channel-view-tab-canvas").click();
-        await expect(page.getByTestId("work-area-panel")).toBeVisible();
-        await expect(page.getByTestId("work-area-canvas")).toBeVisible();
-        await capture(
-          page,
-          `canvas-${suffix}.png`,
-          viewport.width,
-          proofDirectory,
-        );
-        await page.getByTestId("work-area-close").click();
-
-        await page.getByTestId("channel-view-tab-files").click();
-        await expect(page.getByTestId("work-area-panel")).toBeVisible();
-        await expect(
-          page.locator("[data-testid^='work-area-files']").first(),
-        ).toBeVisible();
-        await capture(
-          page,
-          `files-${suffix}.png`,
-          viewport.width,
-          proofDirectory,
-        );
-        await page.getByTestId("work-area-close").click();
       }
     } finally {
       await context.close();

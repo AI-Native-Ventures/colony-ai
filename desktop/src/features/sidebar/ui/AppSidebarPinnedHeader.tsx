@@ -18,7 +18,6 @@ import {
   ActivityIcon,
   CollapseSidebarIcon,
   ExpandSidebarIcon,
-  TodayIcon,
 } from "@/shared/ui/colonyIcons";
 import { WorkspaceMark } from "@/features/communities/ui/WorkspaceMark";
 import { WorkspaceSwitcherMenu } from "@/features/communities/ui/WorkspaceSwitcherMenu";
@@ -63,10 +62,8 @@ type AppSidebarPinnedHeaderProps = {
 
 type AppSidebarPrimaryMenuProps = {
   homeBadgeCount: number;
-  onSelectToday: () => void;
   onSelectHome: () => void;
   suppressActivitySelection?: boolean;
-  suppressTodaySelection?: boolean;
   selectedView: SidebarSelectedView;
 };
 
@@ -209,10 +206,8 @@ export function AppSidebarPinnedHeader({
 
 export function AppSidebarPrimaryMenu({
   homeBadgeCount,
-  onSelectToday,
   onSelectHome,
   suppressActivitySelection = false,
-  suppressTodaySelection = false,
   selectedView,
 }: AppSidebarPrimaryMenuProps) {
   return (
@@ -222,23 +217,6 @@ export function AppSidebarPrimaryMenu({
       data-testid="sidebar-primary-menu"
     >
       <SidebarMenu className="sidebar-primary-menu">
-        <SidebarMenuItem>
-          <SidebarMenuButton
-            isActive={selectedView === "today" && !suppressTodaySelection}
-            onClick={(event) => {
-              const button = event.currentTarget;
-              onSelectToday();
-              window.requestAnimationFrame(() => {
-                if (button.isConnected) button.focus({ preventScroll: true });
-              });
-            }}
-            tooltip="Today"
-            type="button"
-          >
-            <TodayIcon />
-            <SidebarMenuLabel>Today</SidebarMenuLabel>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
         <SidebarMenuItem data-testid="sidebar-activity-item">
           <SidebarMenuButton
             data-testid="sidebar-activity-button"

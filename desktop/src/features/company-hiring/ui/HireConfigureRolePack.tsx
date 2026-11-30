@@ -32,13 +32,7 @@ export function HireConfigureToolScope({ rolePack }: { rolePack: RolePack }) {
   );
 }
 
-export function HireConfigureRoleSummary({
-  onChangeRole,
-  rolePack,
-}: {
-  onChangeRole: () => void;
-  rolePack: RolePack;
-}) {
+export function HireConfigureRoleSummary({ rolePack }: { rolePack: RolePack }) {
   return (
     <aside
       aria-label="Role summary"
@@ -73,9 +67,6 @@ export function HireConfigureRoleSummary({
           </dd>
         </div>
       </dl>
-      <button className="colony-hire-link" onClick={onChangeRole} type="button">
-        Change role
-      </button>
     </aside>
   );
 }

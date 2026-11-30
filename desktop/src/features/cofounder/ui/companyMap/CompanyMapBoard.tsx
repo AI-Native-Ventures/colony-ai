@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import type { CSSProperties, FocusEvent, ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { Link } from "@tanstack/react-router";
@@ -11,9 +11,11 @@ import type {
 } from "@/features/cofounder/cofounderRecords";
 import { companyMapJobDoer } from "@/features/cofounder/companyMapAssignments";
 import {
+  companyMapPartHasJobs,
   FUNCTION_DETAILS,
   FUNCTION_ORDER,
 } from "@/features/cofounder/functions";
+import { companyMapPartClickAction } from "@/features/cofounder/companyMapPartAction";
 import {
   COMPANY_MAP_CENTER,
   COMPANY_MAP_LAYOUT,
@@ -27,34 +29,26 @@ import { prebuiltAgentAvatarDataUrl } from "@/features/cofounder/prebuiltAgentAv
 import { prebuiltHeadForFunction } from "@/features/cofounder/prebuiltAgents";
 import {
   companyMapJobKey,
+  companyMapJobNeedsCount,
   companyMapWhatsAppSearch,
   companyMapWindowSearch,
   getCompanyMapJobRoute,
-  isCompanyMapJobFallback,
 } from "@/features/cofounder/companyMapJobRoutes";
 import {
   companyMapJobConnectorState,
   type CompanyMapConnectorState,
 } from "@/features/cofounder/companyMapConnectorState";
-import {
-  buildCompanyMapOperationsLayout,
-  type CompanyMapOperationsLayout,
-} from "@/features/cofounder/companyMapOperationsLayout";
-import type { CompanyMapOperationsWorkflow } from "@/features/cofounder/companyMapOperations";
 import { CompanyMapPhone } from "./CompanyMapPhone";
 import { CompanyMapPartCard } from "./CompanyMapPartCard";
 import { CompanyMapHoverBridge } from "./CompanyMapHoverBridge";
 import {
-  AddWorkflowNode,
-  CompanyMapOperationsNodes,
   fullName,
   MapDoer,
   NeedsBadge,
   slotForFunction,
-} from "./CompanyMapOperationsNodes";
+} from "./CompanyMapDoers";
 import { useCompanyMapCamera } from "./useCompanyMapCamera";
 import { useCompanyMapDesktopOpenPart } from "./useCompanyMapDesktopOpenPart";
-import { useCompanyMapNoScreenCloseFocus } from "./useCompanyMapNoScreenCloseFocus";
 import type {
   CompanyMapBoardProps,
   CompanyMapSummary as MapSummary,
@@ -62,8 +56,6 @@ import type {
 } from "./companyMapTypes";
 import "./companyMap.css";
 type StageStyle = CSSProperties & { "--company-map-transform": string };
-
-const STATIC_OPERATIONS_ADD_WORKFLOW_POINT = { x: 220, y: 271 } as const;
 
 type CompanyMapLayoutSurface = {
   jobs: readonly CompanyMapJobPosition[];
@@ -199,13 +191,12 @@ function JobLink({
   onMouseLeave: () => void;
 }) {
   const destination = getCompanyMapJobRoute(functionId, jobName);
-  const fallback = isCompanyMapJobFallback(functionId, jobName);
+  if (!destination) return null;
   const mapWindowSearch = companyMapWindowSearch(functionId, jobName);
   const mapJob = mapWindowSearch?.mapJob;
   const common = {
-    "aria-label": fallback
-      ? `${jobName}. No screen for this job yet. Opens ${FUNCTION_DETAILS[functionId].name}.`
-      : destination.kind === "whatsapp" && !whatsappChannelId
+    "aria-label":
+      destination.kind === "whatsapp" && !whatsappChannelId
         ? `${jobName}. WhatsApp is not set up. Opens Outreach setup.`
         : count > 0
           ? `${jobName}, ${countLabel(count)}`
@@ -231,20 +222,6 @@ function JobLink({
       </Link>
     );
   }
-  if (destination.kind === "work") {
-    return (
-      <Link
-        {...common}
-        className="company-map-job-link"
-        params={{ workSurface: "work" }}
-        search={mapWindowSearch}
-        style={style}
-        to="/$workSurface"
-      >
-        {children}
-      </Link>
-    );
-  }
   if (destination.kind === "whatsapp" && whatsappChannelId) {
     return (
       <Link
@@ -259,29 +236,13 @@ function JobLink({
       </Link>
     );
   }
-  if (destination.kind === "whatsapp") {
-    return (
-      <Link
-        {...common}
-        className="company-map-job-link"
-        search={companyMapWhatsAppSearch(mapJob, destination.tab, "setup")}
-        style={style}
-        to="/leads"
-      >
-        {children}
-      </Link>
-    );
-  }
-  const partId =
-    destination.kind === "part" ? destination.functionId : functionId;
   return (
     <Link
       {...common}
       className="company-map-job-link"
-      params={{ function: partId }}
-      search={mapWindowSearch}
+      search={companyMapWhatsAppSearch(mapJob, destination.tab, "setup")}
       style={style}
-      to="/company/function/$function"
+      to="/leads"
     >
       {children}
     </Link>
@@ -297,7 +258,7 @@ function countForJob(
   functionId: FunctionId,
   name: string,
 ) {
-  return summary?.byJob[companyMapJobKey(functionId, name)] ?? 0;
+  return summary ? companyMapJobNeedsCount(summary.byJob, functionId, name) : 0;
 }
 
 function connectorPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -311,16 +272,12 @@ function MapConnectors({
   slots,
   liveFunctionIds,
   layout,
-  operationsLayout,
-  operationsWorkflows,
 }: {
   summary: MapSummary | undefined;
   activePart: FunctionId | null;
   slots: FunctionSlotView[];
   liveFunctionIds: readonly FunctionId[];
   layout: CompanyMapLayoutSurface;
-  operationsLayout: CompanyMapOperationsLayout | null;
-  operationsWorkflows: readonly CompanyMapOperationsWorkflow[];
 }) {
   return (
     <svg
@@ -411,29 +368,6 @@ function MapConnectors({
                 />
               );
             })}
-      {activePart === "operations" && operationsLayout
-        ? operationsLayout.workflows.map((position) => {
-            const workflow = operationsWorkflows.find(
-              (candidate) => candidate.playbookId === position.playbookId,
-            );
-            const part = partInLayout(layout, "operations").point;
-            return (
-              <path
-                className="company-map-job-line"
-                d={connectorPath(
-                  part.x - 46,
-                  part.y,
-                  position.point.x + 26,
-                  position.point.y,
-                )}
-                data-map-connector
-                data-map-target={`operations:${position.playbookId}`}
-                data-state={workflow?.isNew ? "seat" : "on"}
-                key={`operations:${position.playbookId}`}
-              />
-            );
-          })
-        : null}
     </svg>
   );
 }
@@ -556,10 +490,7 @@ function JobNode({
             testId={`cofounder-map-job-needs-${functionId}-${name.toLowerCase().replaceAll(" ", "-")}`}
           />
         </span>
-        <span
-          className="company-map-job-name"
-          data-built={!isCompanyMapJobFallback(functionId, name)}
-        >
+        <span className="company-map-job-name" data-built="true">
           {name}
         </span>
       </span>
@@ -581,10 +512,13 @@ function PartNode({
   onBlur,
   onMouseEnter,
   onMouseLeave,
+  opensChat,
 }: {
   functionId: FunctionId;
   active: boolean;
   faded: boolean;
+  /** Pressing the part opens the chat with its head. */
+  opensChat: boolean;
   count: number;
   slot: FunctionSlotView;
   point: CompanyMapPoint;
@@ -601,6 +535,7 @@ function PartNode({
     left: mapPercent(point.x - 80, COMPANY_MAP_SIZE.width),
     top: mapPercent(point.y - 44, COMPANY_MAP_SIZE.height),
   };
+  const hasJobs = companyMapPartHasJobs(functionId);
   const ownerText =
     slot.state === "covered_by_scout"
       ? "covered by Scout"
@@ -617,8 +552,8 @@ function PartNode({
 
   return (
     <button
-      aria-expanded={active}
-      aria-label={`${detail.name}, ${ownerText}${count > 0 ? `, ${countLabel(count)}` : ""}`}
+      aria-expanded={hasJobs || active ? active : undefined}
+      aria-label={`${detail.name}, ${ownerText}${count > 0 ? `, ${countLabel(count)}` : ""}${opensChat ? ". Opens a chat with the head." : ""}`}
       className="company-map-part-button"
       data-function={functionId}
       data-faded={faded ? "true" : undefined}
@@ -659,6 +594,7 @@ function CompanyMapDesktop({
   scoutPubkey,
   canHirePrebuiltHeads = false,
   onHireHead = () => undefined,
+  onOpenHeadChat = () => undefined,
   onRetryPrebuiltHireStart = () => undefined,
   recentPrebuiltHires,
   prebuiltHireStartups,
@@ -668,9 +604,6 @@ function CompanyMapDesktop({
   liveFunctionIds,
   summary,
   whatsAppChannelId: whatsappChannelId,
-  operationsWorkflows = [],
-  scoutChannelId,
-  clientChannelId,
   mapWindowDepth = 0,
   mapWindowJob = null,
   onMapWindowClose,
@@ -686,36 +619,35 @@ function CompanyMapDesktop({
     togglePinnedPart,
   } = useCompanyMapDesktopOpenPart();
   const activePart = mapWindowJob?.functionId ?? interactiveActivePart;
-  const [selectedOperationsWorkflowId, setSelectedOperationsWorkflowId] =
-    useState<string | null>(null);
-  const mapWindowWorkflowId =
-    mapWindowJob && "playbookId" in mapWindowJob
-      ? mapWindowJob.playbookId
-      : null;
-  const selectedWorkflowIsPresent = operationsWorkflows.some(
-    (workflow) => workflow.playbookId === selectedOperationsWorkflowId,
-  );
-  const openOperationsWorkflowId =
-    activePart === "operations"
-      ? (mapWindowWorkflowId ??
-        (selectedWorkflowIsPresent ? selectedOperationsWorkflowId : null))
-      : null;
-  const operationsLayout = useMemo(
-    () =>
-      operationsWorkflows.length > 0
-        ? buildCompanyMapOperationsLayout({
-            openPlaybookId: openOperationsWorkflowId,
-            workflows: operationsWorkflows.map((workflow) => ({
-              playbookId: workflow.playbookId,
-              stepIds: workflow.steps.map((step) => step.stepId),
-            })),
-          })
-        : null,
-    [openOperationsWorkflowId, operationsWorkflows],
-  );
-  const layout: CompanyMapLayoutSurface =
-    operationsLayout ?? COMPANY_MAP_LAYOUT;
+  const layout: CompanyMapLayoutSurface = COMPANY_MAP_LAYOUT;
   const mapWindowOpen = mapWindowJob !== null;
+  // Closing the map window also closes the arm that opened it.
+  const previousMapWindowJob = useRef(mapWindowJob);
+  useEffect(() => {
+    const previousJob = previousMapWindowJob.current;
+    previousMapWindowJob.current = mapWindowJob;
+    if (previousJob && !mapWindowJob) clearOpenPart();
+  }, [clearOpenPart, mapWindowJob]);
+  // Pointer and keyboard both land here (a button's Enter and Space click).
+  function pressPart(functionId: FunctionId) {
+    const action = companyMapPartClickAction({
+      functionId,
+      headStartFailed: prebuiltHireStartups?.[functionId]?.status === "failed",
+      slot: slotForFunction(functionId, slots),
+    });
+    if (action.kind === "open-head-chat") {
+      clearOpenPart();
+      void onOpenHeadChat(functionId, action.headPubkey);
+      return;
+    }
+    togglePinnedPart(functionId);
+  }
+  // Only Sales has an arm to open on hover or focus; the other parts are
+  // people, so pointing at one changes nothing until it is pressed.
+  const armFocus = (functionId: FunctionId) =>
+    companyMapPartHasJobs(functionId) ? focusPart(functionId) : undefined;
+  const armEnter = (functionId: FunctionId) =>
+    companyMapPartHasJobs(functionId) ? enterPart(functionId) : undefined;
   const {
     camera,
     fitCamera,
@@ -734,12 +666,6 @@ function CompanyMapDesktop({
     viewportRef,
     zoomCameraBy,
   } = useCompanyMapCamera({ disabled: mapWindowOpen });
-  useCompanyMapNoScreenCloseFocus({
-    activePart: interactiveActivePart,
-    clearOpenPart,
-    focusPart,
-    mapWindowJob,
-  });
   const mapWindowPart = mapWindowJob
     ? partInLayout(layout, mapWindowJob.functionId)
     : null;
@@ -758,9 +684,7 @@ function CompanyMapDesktop({
         )
       : [];
   const mapHint =
-    activePart === "operations" && operationsWorkflows.length > 0
-      ? "Tap a workflow or a step. Its screen opens right here."
-      : "Point at a part to open it. Tap a job to go in.";
+    "Point at Sales to open its jobs, or press a part to talk to its head.";
 
   return (
     <div className="company-map-desktop" data-testid="cofounder-map-desktop">
@@ -830,8 +754,6 @@ function CompanyMapDesktop({
               activePart={activePart}
               layout={layout}
               liveFunctionIds={liveFunctionIds}
-              operationsLayout={operationsLayout}
-              operationsWorkflows={operationsWorkflows}
               slots={slots}
               summary={summary}
             />
@@ -864,10 +786,18 @@ function CompanyMapDesktop({
                   functionId={functionId}
                   members={members}
                   onBlur={(event) => blurPart(event, functionId)}
-                  onClick={() => togglePinnedPart(functionId)}
-                  onFocus={() => focusPart(functionId)}
-                  onMouseEnter={() => enterPart(functionId)}
+                  onClick={() => pressPart(functionId)}
+                  onFocus={() => armFocus(functionId)}
+                  onMouseEnter={() => armEnter(functionId)}
                   onMouseLeave={closeHoverSoon}
+                  opensChat={
+                    companyMapPartClickAction({
+                      functionId,
+                      headStartFailed:
+                        prebuiltHireStartups?.[functionId]?.status === "failed",
+                      slot: slotForFunction(functionId, slots),
+                    }).kind === "open-head-chat"
+                  }
                   point={partInLayout(layout, functionId).point}
                   profiles={profiles}
                   slot={slotForFunction(functionId, slots)}
@@ -892,33 +822,6 @@ function CompanyMapDesktop({
                       whatsappChannelId={whatsappChannelId}
                     />
                   ))}
-                {functionId === "operations" &&
-                activePart === "operations" &&
-                operationsLayout ? (
-                  <CompanyMapOperationsNodes
-                    clientChannelId={clientChannelId}
-                    onGroupBlur={blurPart}
-                    onGroupFocus={focusPart}
-                    onGroupMouseEnter={enterPart}
-                    onGroupMouseLeave={closeHoverSoon}
-                    onSelectWorkflow={setSelectedOperationsWorkflowId}
-                    operationsLayout={operationsLayout}
-                    operationsWorkflows={operationsWorkflows}
-                    scoutChannelId={scoutChannelId}
-                  />
-                ) : null}
-                {functionId === "operations" &&
-                activePart === "operations" &&
-                operationsWorkflows.length === 0 ? (
-                  <AddWorkflowNode
-                    onGroupBlur={blurPart}
-                    onGroupFocus={focusPart}
-                    onGroupMouseEnter={enterPart}
-                    onGroupMouseLeave={closeHoverSoon}
-                    point={STATIC_OPERATIONS_ADD_WORKFLOW_POINT}
-                    scoutChannelId={scoutChannelId}
-                  />
-                ) : null}
                 <CompanyMapHoverBridge
                   functionId={functionId}
                   onEnter={() => enterPart(functionId)}

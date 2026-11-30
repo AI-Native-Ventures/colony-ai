@@ -148,7 +148,7 @@ function HireConfigureState({
         Try again
       </HireButton>
       <HireButton onClick={onBack} size="md" variant="outline">
-        Back to roles
+        Back to the map
       </HireButton>
     </div>
   );
@@ -158,7 +158,7 @@ function HireConfigureState({
         subtitle="Name the new employee and choose how they work."
         title="Configure employee"
       />
-      <HireSteps current={2} onSelect={onBack} />
+      <HireSteps current={2} />
       <div data-testid="hire-configure-state">
         {status === "loading" && !timedOut ? (
           <section
@@ -177,7 +177,7 @@ function HireConfigureState({
             title="This is taking longer than expected"
           >
             The shared source has not answered yet. Try again, or go back to the
-            roles and pick up later. Your draft is kept.
+            map and pick up later. Your draft is kept.
           </HireRecovery>
         ) : status === "error" ? (
           <HireRecovery
@@ -230,7 +230,7 @@ export function HireConfigureScreen({
     staleTime: 30_000,
   });
   const freeModels = freeModelsQuery.data ?? [];
-  const { goHireReview, goHireRoles } = useAppNavigation();
+  const { goHireReview, goHome } = useAppNavigation();
   const persona = personasQuery.data?.find((item) => item.id === personaId);
   const remoteProposal = currentRecordProposal(headQuery.data ?? undefined);
   const rolePack = React.useMemo(
@@ -587,7 +587,7 @@ export function HireConfigureScreen({
   if (status !== "ready" || !form || !rolePack) {
     return (
       <HireConfigureState
-        onBack={() => void goHireRoles()}
+        onBack={() => void goHome()}
         onRetry={retry}
         roleCatalogRefreshAttempted={roleCatalogRefreshState !== "idle"}
         status={status === "ready" ? "loading" : status}
@@ -710,7 +710,7 @@ export function HireConfigureScreen({
         subtitle={`From the ${rolePack.title} role pack`}
         title="Configure employee"
       />
-      <HireSteps current={2} onSelect={() => void goHireRoles()} />
+      <HireSteps current={2} />
       {workerMenu.map((runtimeId) => {
         const runtime = runtimesById.get(runtimeId);
         if (
@@ -906,15 +906,12 @@ export function HireConfigureScreen({
                 Review hire
                 <ArrowGlyph size={16} />
               </HireButton>
-              <HireButton onClick={() => void goHireRoles()} variant="outline">
+              <HireButton onClick={() => void goHome()} variant="outline">
                 Cancel
               </HireButton>
             </div>
           </section>
-          <HireConfigureRoleSummary
-            onChangeRole={() => void goHireRoles()}
-            rolePack={rolePack}
-          />
+          <HireConfigureRoleSummary rolePack={rolePack} />
         </div>
         {draftSaveError ? (
           <p data-tone="error" role="alert">

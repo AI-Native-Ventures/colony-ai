@@ -19,11 +19,7 @@ import { SidebarMenuBadge } from "@/shared/ui/sidebar";
 export type SidebarDestinationContext = {
   handlers: Pick<
     AppSidebarProps,
-    | "onSelectAgents"
-    | "onSelectClients"
-    | "onSelectSettings"
-    | "onSelectTeam"
-    | "onSelectWork"
+    "onSelectClients" | "onSelectSettings" | "onSelectTeam"
   >;
   pathname: string;
   selectedChannelId: string | null;
@@ -119,10 +115,6 @@ function isSalesPath(pathname: string): boolean {
   );
 }
 
-function isMoneyPath(pathname: string): boolean {
-  return pathname === "/money" || pathname.startsWith("/money/");
-}
-
 function isDiscoveryPath(pathname: string): boolean {
   return (
     pathname === "/discovery" ||
@@ -131,26 +123,14 @@ function isDiscoveryPath(pathname: string): boolean {
   );
 }
 
-const COMPANY_VIEWS: readonly AppSidebarProps["selectedView"][] = [
-  "agents",
-  "team",
-  "work",
-];
+const COMPANY_VIEWS: readonly AppSidebarProps["selectedView"][] = ["team"];
 
 function isCompanyMapPath(pathname: string): boolean {
   return pathname === "/company/map";
 }
 
 function isCompanyPath(pathname: string): boolean {
-  return (
-    isCompanyMapPath(pathname) ||
-    pathname === "/company/weekly-review" ||
-    pathname.startsWith("/company/function/")
-  );
-}
-
-function isCompanyAccessPath(pathname: string): boolean {
-  return pathname === "/company/access";
+  return isCompanyMapPath(pathname);
 }
 
 const company: SidebarDestination = {
@@ -163,17 +143,13 @@ const company: SidebarDestination = {
   isActive: ({ pathname, selectedView }) =>
     COMPANY_VIEWS.includes(selectedView) || isCompanyPath(pathname),
   isCurrent: ({ pathname, selectedView }) =>
-    COMPANY_VIEWS.includes(selectedView) ||
-    isCompanyPath(pathname) ||
-    isCompanyAccessPath(pathname),
+    COMPANY_VIEWS.includes(selectedView) || isCompanyPath(pathname),
   rail: {
     testId: "sidebar-collapsed-company",
     label: "Company",
     Icon: CompanyIcon,
     isActive: ({ pathname, selectedView }) =>
-      COMPANY_VIEWS.includes(selectedView) ||
-      isCompanyPath(pathname) ||
-      isCompanyAccessPath(pathname),
+      COMPANY_VIEWS.includes(selectedView) || isCompanyPath(pathname),
     onSelect: ({ handlers }) => handlers.onSelectTeam(),
   },
   items: [
@@ -186,34 +162,12 @@ const company: SidebarDestination = {
       Badge: TeamCountBadge,
     },
     {
-      id: "agents",
-      testId: "sidebar-company-agents",
-      label: "Agents",
-      isActive: ({ selectedView }) => selectedView === "agents",
-      onSelect: ({ handlers }) => handlers.onSelectAgents(),
-    },
-    {
-      id: "work",
-      testId: "sidebar-company-work",
-      label: "Work",
-      isActive: ({ selectedView }) => selectedView === "work",
-      onSelect: ({ handlers }) => handlers.onSelectWork(),
-    },
-    {
       id: "company-map",
       testId: "sidebar-company-map",
       label: "Company map",
       href: "#/company/map",
       available: ({ cofounderModeEnabled }) => cofounderModeEnabled === true,
       isActive: ({ pathname }) => isCompanyMapPath(pathname),
-    },
-    {
-      id: "company-access",
-      testId: "sidebar-company-access",
-      label: "Access",
-      href: "#/company/access",
-      available: ({ cofounderModeEnabled }) => cofounderModeEnabled === true,
-      isActive: ({ pathname }) => isCompanyAccessPath(pathname),
     },
   ],
 };
@@ -226,8 +180,7 @@ const businessActive = ({
   selectedView === "clients" ||
   isDiscoveryPath(pathname) ||
   isLeadsPath(pathname) ||
-  isSalesPath(pathname) ||
-  isMoneyPath(pathname);
+  isSalesPath(pathname);
 
 const business: SidebarDestination = {
   kind: "group",
@@ -275,13 +228,6 @@ const business: SidebarDestination = {
       available: ({ handlers }) => Boolean(handlers.onSelectClients),
       isActive: ({ selectedView }) => selectedView === "clients",
       onSelect: ({ handlers }) => handlers.onSelectClients?.(),
-    },
-    {
-      id: "money",
-      testId: "sidebar-business-money",
-      label: "Money",
-      href: "#/money",
-      isActive: ({ pathname }) => isMoneyPath(pathname),
     },
   ],
 };

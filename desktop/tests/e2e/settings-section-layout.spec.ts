@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import { installMockBridge } from "../helpers/bridge";
 import { openSettings } from "../helpers/settings";
 
-test("settings use seven pages, find-a-setting search, remembered sections, and return navigation", async ({
+test("settings use six pages, find-a-setting search, remembered sections, and return navigation", async ({
   page,
 }) => {
   await installMockBridge(page);
@@ -18,12 +18,11 @@ test("settings use seven pages, find-a-setting search, remembered sections, and 
     "preferences",
     "business",
     "agents-group",
-    "blocks-templates",
     "app-devices",
   ]) {
     await expect(page.getByTestId(`settings-group-${group}`)).toBeVisible();
   }
-  await expect(page.locator('[data-testid^="settings-group-"]')).toHaveCount(7);
+  await expect(page.locator('[data-testid^="settings-group-"]')).toHaveCount(6);
   await expect(page.getByRole("tablist")).toHaveCount(1);
 
   await page.getByTestId("settings-search").fill("Harnesses");

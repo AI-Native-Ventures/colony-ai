@@ -40,9 +40,7 @@ function initialAskHeadContent(input: {
   });
 }
 
-test("Today opens an ask page and keeps a rejected answer for retry", async ({
-  page,
-}) => {
+test("an ask page keeps a rejected answer for retry", async ({ page }) => {
   const relaySecret = generateSecretKey();
   const relaySelf = getPublicKey(relaySecret);
   await installMockBridge(page, {
@@ -50,7 +48,7 @@ test("Today opens an ask page and keeps a rejected answer for retry", async ({
     companyAskRelayPrivateKeyHex: bytesToHex(relaySecret),
     askResponseErrors: ["Temporary relay write failure"],
   });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await page.waitForFunction(() => {
     const testWindow = window as Window & {
       __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: unknown;
@@ -161,11 +159,8 @@ test("Today opens an ask page and keeps a rejected answer for retry", async ({
     },
   );
 
-  const todayAsk = page.getByTestId(`today-ask-${ASK_ID}`);
-  await expect(todayAsk).toBeVisible();
-  await todayAsk.focus();
-  await expect(todayAsk).toBeFocused();
-  await page.keyboard.press("Enter");
+  // Today is gone, so an ask opens from its own address (and from Needs you).
+  await page.goto(`/#/asks/${seedContext.channelId}/${ASK_ID}`);
   await expect(page.getByTestId("ask-detail-screen")).toBeVisible();
   await expect(page.getByTestId("ask-thread-root")).toContainText(
     "Launch checklist",
@@ -201,9 +196,11 @@ test("Today opens an ask page and keeps a rejected answer for retry", async ({
   );
   await page.getByTestId("ask-detail-link").click();
   await expect(page.getByTestId("ask-detail-screen")).toBeVisible();
-  await page.getByRole("link", { name: "Needs me" }).click();
-  await expect(page.getByRole("region", { name: "Needs me" })).toBeVisible();
-  await expect(page.getByTestId(`today-ask-${ASK_ID}`)).toHaveCount(0);
+  // "Needs me" leads to the Needs you screen now.
+  await expect(page.getByRole("link", { name: "Needs me" })).toHaveAttribute(
+    "href",
+    /#\/today\/needs-you$/,
+  );
 });
 
 test("new ask thread drafts can be canceled from the destination step", async ({
@@ -243,7 +240,7 @@ test("new ask thread drafts can be canceled from the destination step", async ({
   await expect(page).toHaveURL(new RegExp(`#\\/channels\\/${channelId}$`));
 });
 
-test("Needs me opens each ask type, records a response, and returns to its thread", async ({
+test("each ask type opens, records a response, and returns to its thread", async ({
   page,
 }) => {
   if (CAPTURE_ASK_MATRIX) test.setTimeout(120_000);
@@ -254,7 +251,7 @@ test("Needs me opens each ask type, records a response, and returns to its threa
     companyAskRelayPrivateKeyHex: bytesToHex(relaySecret),
     relayRequiresMembership: true,
   });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await page.waitForFunction(() => {
     const testWindow = window as Window & {
       __BUZZ_E2E_EMIT_MOCK_MESSAGE__?: unknown;
@@ -362,6 +359,7 @@ test("Needs me opens each ask type, records a response, and returns to its threa
         threadTitle: string;
         context: string;
         rootId: string;
+        channelId: string;
       }> = [];
       for (const askFixture of asks) {
         const root = emit({
@@ -422,6 +420,7 @@ test("Needs me opens each ask type, records a response, and returns to its threa
           threadTitle: askFixture.threadTitle,
           context: askFixture.context,
           rootId: root.id,
+          channelId,
         });
       }
       return seeded;
@@ -430,10 +429,7 @@ test("Needs me opens each ask type, records a response, and returns to its threa
   );
 
   for (const ask of seededAsks) {
-    await page.goto("/#/today");
-    const row = page.getByTestId(`today-ask-${ask.askId}`);
-    await expect(row).toBeVisible();
-    await row.click();
+    await page.goto(`/#/asks/${ask.channelId}/${ask.askId}`);
     await expect(page.getByTestId("ask-detail-screen")).toBeVisible();
     if (ask.category === "money") {
       await expect(page.getByTestId("ask-thread-title")).toHaveText(ask.title);

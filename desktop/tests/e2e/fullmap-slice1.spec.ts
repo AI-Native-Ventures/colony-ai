@@ -21,7 +21,7 @@ import {
 import { FUNCTION_DETAILS } from "../../src/features/cofounder/functions";
 
 type WindowJob = {
-  functionId: "sales" | "finance";
+  functionId: "sales";
   jobName: string;
 };
 
@@ -50,13 +50,6 @@ const MAP_WORKSPACES: WorkspaceSeed[] = [
 const WINDOW_JOBS: readonly WindowJob[] = [
   { functionId: "sales", jobName: "Lead finding" },
   { functionId: "sales", jobName: "Outreach" },
-  { functionId: "sales", jobName: "Follow-ups" },
-  { functionId: "sales", jobName: "Quotes" },
-  { functionId: "sales", jobName: "Closing" },
-  { functionId: "finance", jobName: "Invoices" },
-  { functionId: "finance", jobName: "Deposits" },
-  { functionId: "finance", jobName: "Chasing payments" },
-  { functionId: "finance", jobName: "Costs" },
 ];
 
 const OPEN_ZOOM_CANVAS_GAPS = { bottom: 34, left: 16 } as const;
@@ -78,6 +71,8 @@ const DISCOVERY_SHELLS: readonly DiscoveryShell[] = [
 function mapTarget({ functionId, jobName }: WindowJob): string {
   const route = getCompanyMapJobRoute(functionId, jobName);
   const mapJob = companyMapWindowSearch(functionId, jobName)?.mapJob;
+  if (!route || !mapJob)
+    throw new Error(`${functionId}:${jobName} has no route`);
   if (route.kind === "app") {
     return `${route.to}?${new URLSearchParams({ mapJob }).toString()}`;
   }
@@ -1000,7 +995,7 @@ test.describe("full map canvas slice 1", () => {
     });
     expect(openContract.ring.shadow).toContain("3px");
     expect(openContract.ring.shadow).toContain("7px");
-    expect(openContract.jobLinks).toHaveLength(6);
+    expect(openContract.jobLinks).toHaveLength(2);
     for (const jobLink of openContract.jobLinks) {
       expect(jobLink).toEqual({ opacity: "0", visibility: "hidden" });
     }
@@ -1072,9 +1067,7 @@ test.describe("full map canvas slice 1", () => {
     await expect(stage).toHaveAttribute("data-map-window-open", "true");
   });
 
-  test("opens every Sales and Finance screen through its real route", async ({
-    page,
-  }) => {
+  test("opens every Sales screen through its real route", async ({ page }) => {
     test.setTimeout(120_000);
     await installFullMap(page);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1094,7 +1087,7 @@ test.describe("full map canvas slice 1", () => {
     }
 
     await page.goto(
-      "/#/channels/e2e-company-map-whatsapp?mapJob=sales%3AClosing&whatsappDeskTab=pipeline",
+      "/#/channels/e2e-company-map-whatsapp?mapJob=sales%3AOutreach&whatsappDeskTab=pipeline",
     );
     await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
     await expect(
@@ -1146,7 +1139,7 @@ test.describe("full map canvas slice 1", () => {
   }) => {
     await installFullMap(page);
     await page.setViewportSize({ width: 2000, height: 1228 });
-    await page.goto(`/#${mapTarget(WINDOW_JOBS[6])}`);
+    await page.goto(`/#${mapTarget(WINDOW_JOBS[1])}`);
     await expect(page.getByTestId("fullmap-window")).toBeVisible();
     await waitForAnimations(page);
     const geometry = await page.evaluate(windowGeometry);
@@ -1186,25 +1179,16 @@ test.describe("full map canvas slice 1", () => {
     });
   });
 
-  test("keeps left-side jobs in the canvas and phone jobs on current full-page routes", async ({
-    page,
-  }) => {
+  test("keeps phone jobs on current full-page routes", async ({ page }) => {
     await installFullMap(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/#/");
 
+    // Only Sales has jobs: the other parts draw no arm to open.
     await page.getByTestId("cofounder-map-operations").click();
-    const leftSideJob = page.getByTestId(
-      "cofounder-map-job-operations-client-intake",
-    );
-    await expect(leftSideJob).toBeVisible();
-    await leftSideJob.click();
-    await expect.poll(() => new URL(page.url()).hash).toContain("#/clients");
-    // Slice 3a made the screen-backed Operations jobs canvas windows. The
-    // phone assertion below stays a full-page fallback because map canvas is
-    // deliberately unavailable at the narrow layout.
-    await expect(page.getByTestId("fullmap-window")).toBeVisible();
-    await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
+    await expect(
+      page.locator('[data-map-group="operations"][data-job]'),
+    ).toHaveCount(0);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#/");
@@ -1233,7 +1217,7 @@ test.describe("full map canvas slice 1", () => {
   }) => {
     await installFullMap(page, "light", { mapHome: false });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto("/#/clients?mapJob=sales%3AQuotes");
+    await page.goto("/#/leads?mapJob=sales%3AOutreach");
     await expect(page.getByTestId("app-sidebar")).toBeVisible();
     await expect(page.getByTestId("fullmap-canvas-route-surface")).toHaveCount(
       0,

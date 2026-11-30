@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
 import { useChannelsQuery } from "@/features/channels/hooks";
+import { MapProfileHost } from "@/features/map-shell/MapProfileHost";
 import { CompanyMapScreen } from "@/features/cofounder/ui/CompanyMapScreen";
 import {
   HomeFeedRouteContent,
@@ -31,7 +32,7 @@ function HomeRouteComponent() {
     [channels],
   );
   const availableChannelIdsRef = React.useRef(availableChannelIds);
-  const { filter } = Route.useSearch();
+  const { filter, profile } = Route.useSearch();
   const openPendingWelcomeChannel = React.useCallback(
     (ids: ReadonlySet<string>) => {
       const welcomeChannelId = consumePendingWelcomeChannel(ids);
@@ -66,6 +67,9 @@ function HomeRouteComponent() {
     openPendingWelcomeChannel(availableChannelIds);
   }, [availableChannelIds, openPendingWelcomeChannel]);
 
+  // In the map shell an open profile panel takes the page; the map is back
+  // as soon as it closes.
+  if (mapShellEnabled && profile) return <MapProfileHost />;
   if (mapShellEnabled && !isMapCanvasNarrow) return null;
   return mapShellEnabled ? (
     <CompanyMapScreen />

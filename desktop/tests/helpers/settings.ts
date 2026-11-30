@@ -14,7 +14,6 @@ type SettingsSection =
   | "people"
   | "shortcuts"
   | "community-members"
-  | "custom-emoji"
   | "app"
   | "mobile"
   | "updates"
@@ -37,7 +36,6 @@ const sectionRoute: Record<
   people: { group: "business", section: "people" },
   shortcuts: { group: "preferences", section: "shortcuts" },
   "community-members": { group: "business", section: "people" },
-  "custom-emoji": { group: "blocks-templates", section: "custom-emoji" },
   app: { group: "app-devices", section: "app" },
   mobile: { group: "app-devices", section: "mobile" },
   updates: { group: "app-devices", section: "updates" },

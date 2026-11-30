@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
 
 import { useManagedAgentsQuery } from "@/features/agents/hooks";
 import { agentAntBackgroundForRole } from "@/features/agents/ui/agentAntAvatar";
@@ -89,7 +88,6 @@ export function StartDeliveryDialog({
   open: boolean;
   playbooks: readonly PlaybookView[];
 }) {
-  const navigate = useNavigate();
   const jobAction = usePlaybookJobAction();
   const membership = useMyRelayMembershipQuery();
   const [selectedPlaybookId, setSelectedPlaybookId] = useState(
@@ -178,11 +176,8 @@ export function StartDeliveryDialog({
       setSaving(false);
     }
     if (!started) return;
+    // The Operations page that used to follow is gone; stay where you are.
     onOpenChange(false);
-    void navigate({
-      to: "/company/function/$function",
-      params: { function: "operations" },
-    });
   }
 
   return (

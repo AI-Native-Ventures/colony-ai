@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { WeeklyReviewScreen } from "@/features/cofounder/ui/WeeklyReviewScreen";
+import { redirectToMapHome } from "@/app/navigation/cutScreenRedirect";
 
 export const Route = createFileRoute("/company/weekly-review")({
-  component: WeeklyReviewScreen,
+  beforeLoad: redirectToMapHome,
 });
