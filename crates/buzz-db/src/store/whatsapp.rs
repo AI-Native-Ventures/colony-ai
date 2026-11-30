@@ -2084,7 +2084,8 @@ impl Db {
              GROUP BY c.community_id, c.wa_id",
             design_columns = super::whatsapp_design::DESIGN_COLUMNS,
         );
-        let rows = sqlx::query(&sql)
+        // The only interpolated part is a compile-time constant column list.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(community.as_uuid())
             .bind(wa_ids)
             .fetch_all(&self.pool)
