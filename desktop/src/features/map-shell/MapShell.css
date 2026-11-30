@@ -220,8 +220,7 @@
 }
 
 .map-shell-chat-dot,
-.map-shell-channel-dot,
-.map-shell-bell-dot {
+.map-shell-channel-dot {
   position: absolute;
   width: 8px;
   height: 8px;
@@ -258,13 +257,6 @@
   width: 19px;
   height: 19px;
   stroke-width: 2.1;
-}
-
-.map-shell-bell-dot {
-  top: 9px;
-  right: 9px;
-  background: hsl(var(--colony-need));
-  box-shadow: 0 0 0 2px hsl(var(--colony-surface));
 }
 
 .map-shell-needs-button {
