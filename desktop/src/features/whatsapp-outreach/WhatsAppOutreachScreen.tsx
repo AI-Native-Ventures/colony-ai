@@ -13,6 +13,7 @@ import { useBusinessRecords } from "@/features/discovery/useBusinessRecords";
 import { useProfileQuery, useUsersBatchQuery } from "@/features/profile/hooks";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import { canManageWhatsAppContact } from "./whatsappContactAccess";
+import { whatsappFromNumberPlaceholder } from "./whatsappNumbers";
 import { WhatsAppContactRecordPanel } from "./WhatsAppContactRecordPanel";
 import { Button } from "@/shared/ui/button";
 import { cn } from "@/shared/lib/cn";
@@ -243,6 +244,13 @@ export function WhatsAppOutreachScreen({
   const selectedIdentity = selectedContactWithThreadIdentity
     ? identityForContact(selectedContactWithThreadIdentity)
     : null;
+  const composerFromNumberPlaceholder = whatsappFromNumberPlaceholder(
+    selectedIdentity?.personName?.trim().split(/\s+/u)[0] ||
+      selectedIdentity?.displayName ||
+      "contact",
+    selectedContactWithThreadIdentity?.fromNumber ?? null,
+    status?.numbers.length ?? 0,
+  );
   const selectedContactIsAnonymous = Boolean(
     selectedIdentity &&
       (!selectedIdentity.isLinked ||
@@ -1074,9 +1082,10 @@ export function WhatsAppOutreachScreen({
                     : selectedContactWithThreadIdentity?.businessOutreachStopped
                       ? "Outreach is stopped for this business"
                       : selectedContact.windowOpen
-                        ? isMobile
-                          ? "Reply on WhatsApp…"
-                          : `Reply on WhatsApp as ${businessName}`
+                        ? (composerFromNumberPlaceholder ??
+                          (isMobile
+                            ? "Reply on WhatsApp…"
+                            : `Reply on WhatsApp as ${businessName}`))
                         : "Choose a template to send a message"
                 }
                 rows={2}

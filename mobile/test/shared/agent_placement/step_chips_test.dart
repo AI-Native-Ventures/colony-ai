@@ -13,10 +13,10 @@ void main() {
     test('reads up to three steps in order, and the extra count', () {
       final chips = stepChipsFromTags(const [
         ['h', 'channel'],
-        ['colony_step', 'Ran ls Downloads', 'mac'],
+        ['colony_step', 'Ran ls Downloads', 'cloud'],
         ['colony_step', 'Read notes.md', 'cloud'],
-        ['colony_step', 'Edited plan.md', 'mac'],
-        ['colony_step', 'Looked at logo.png', 'mac'],
+        ['colony_step', 'Edited plan.md', 'cloud'],
+        ['colony_step', 'Looked at logo.png', 'cloud'],
         ['colony_steps_more', '2'],
       ])!;
 
@@ -25,17 +25,12 @@ void main() {
         'Read notes.md',
         'Edited plan.md',
       ]);
-      expect(chips.steps.map((s) => s.place), [
-        StepPlace.mac,
-        StepPlace.cloud,
-        StepPlace.mac,
-      ]);
       expect(chips.more, 2);
     });
 
     test('skips tags that break the shape', () {
       final chips = stepChipsFromTags(const [
-        ['colony_step', '', 'mac'],
+        ['colony_step', '', 'cloud'],
         ['colony_step', 'Ran x', 'moon'],
         ['colony_step', 'Ran y'],
         ['colony_step', 'Ran z', 'cloud'],
@@ -44,6 +39,15 @@ void main() {
 
       expect(chips.steps.single.label, 'Ran z');
       expect(chips.more, 0);
+    });
+
+    test('skips a step of the scrapped Mac lending', () {
+      expect(
+        stepChipsFromTags(const [
+          ['colony_step', 'Read notes.md', 'mac'],
+        ]),
+        isNull,
+      );
     });
 
     test('is null for a message without steps', () {
@@ -66,11 +70,10 @@ void main() {
     await tester.pumpWidget(
       _host(
         const StepChipWrap(
-          macName: "Lerato's MacBook Pro",
           chips: StepChips(
             steps: [
-              StepChip(label: 'Made a PDF', place: StepPlace.mac),
-              StepChip(label: 'Read notes.md', place: StepPlace.cloud),
+              StepChip(label: 'Made a PDF'),
+              StepChip(label: 'Read notes.md'),
             ],
             more: 2,
           ),
@@ -79,9 +82,8 @@ void main() {
     );
 
     expect(find.text('Made a PDF'), findsOneWidget);
-    expect(find.text("on Lerato's MacBook Pro"), findsOneWidget);
     expect(find.text('Read notes.md'), findsOneWidget);
-    expect(find.text('in the cloud'), findsOneWidget);
+    expect(find.text('in the cloud'), findsNWidgets(2));
     expect(find.text('+2 more'), findsOneWidget);
   });
 
@@ -89,10 +91,7 @@ void main() {
     await tester.pumpWidget(
       _host(
         StepChipWrap(
-          macName: "Lerato's MacBook Pro",
-          chips: StepChips(
-            steps: [StepChip(label: 'Ran ${'x' * 200}', place: StepPlace.mac)],
-          ),
+          chips: StepChips(steps: [StepChip(label: 'Ran ${'x' * 200}')]),
         ),
       ),
     );

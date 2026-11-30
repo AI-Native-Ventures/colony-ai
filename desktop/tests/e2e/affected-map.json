@@ -73,6 +73,8 @@
       "cofounder-customer-record.spec.ts",
       "whatsapp-outreach-desk.visual.spec.ts",
       "whatsapp-outreach-desk-narrow.spec.ts",
+      "whatsapp-numbers.spec.ts",
+      "whatsapp-numbers-map.spec.ts",
       "w11-clients-work.spec.ts",
       "colony3-settings.spec.ts",
       "settings-section-layout.spec.ts",
@@ -186,6 +188,7 @@
         "edit-agent.spec.ts",
         "agent-runtime-switch.spec.ts",
         "cloud-agent-switch.spec.ts",
+        "cloud-agent-no-mac-lending.spec.ts",
         "harness-model-list.spec.ts",
         "codex-adapter-provision.spec.ts",
         "edit-agent-run-on.spec.ts",
@@ -210,8 +213,7 @@
         "mention-wake-after-launch.spec.ts",
         "mention-wake-stop-race.spec.ts",
         "agent-working-indicator.spec.ts",
-        "agent-avatar-everywhere.spec.ts",
-        "mac-hands-banner.spec.ts"
+        "agent-avatar-everywhere.spec.ts"
       ]
     },
     {
@@ -532,6 +534,8 @@
         "whatsapp-outreach-desk.visual.spec.ts",
         "outreach-desk-map.visual.spec.ts",
         "whatsapp-outreach.spec.ts",
+        "whatsapp-numbers.spec.ts",
+        "whatsapp-numbers-map.spec.ts",
         "whatsapp-work-area.spec.ts",
         "whatsapp-decided-card.spec.ts",
         "whatsapp-polish.spec.ts",

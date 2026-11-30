@@ -801,6 +801,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
+            connection_id: None,
         }
     }
 

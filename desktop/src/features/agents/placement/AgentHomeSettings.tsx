@@ -1,5 +1,4 @@
 import { Badge } from "@/shared/ui/badge";
-import { MacHandsRow } from "./MacHandsRow";
 import { SegmentedControl } from "@/shared/ui/segmented-control";
 
 import {
@@ -93,7 +92,6 @@ export function AgentHomeSettingsSection({
           </select>
         </label>
       ) : null}
-      <MacHandsRow model={model} />
       {cloudBlocked ? (
         <p
           className="text-xs text-muted-foreground"

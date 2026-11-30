@@ -2165,6 +2165,7 @@ async fn a_member_lead_who_leaves_the_relay_clears_the_slot() {
         &fixture.tenant,
         &fixture.state,
         &lead.public_key().to_hex(),
+        &"e".repeat(64),
     )
     .await
     .expect("the member leaves");

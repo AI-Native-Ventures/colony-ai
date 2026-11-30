@@ -1217,6 +1217,15 @@ pub struct MacOnlineRow {
     pub device_id: String,
 }
 
+/// One agent whose row still has lending on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacLendingRow {
+    /// Community the agent belongs to.
+    pub community: CommunityId,
+    /// Agent pubkey, 32 bytes.
+    pub agent_pubkey: Vec<u8>,
+}
+
 impl Db {
     /// Move the "Mac connected" mirror for the Mac named `device_id`. Returns
     /// `true` only when the value changed, so the caller re-publishes the head
@@ -1238,6 +1247,40 @@ impl Db {
         .bind(agent)
         .bind(device_id)
         .bind(online)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Every agent whose row still has lending on, across communities. "Use this
+    /// Mac" was removed; the relay clears these rows and re-publishes the heads.
+    pub async fn list_mac_lending_agents(&self) -> Result<Vec<MacLendingRow>> {
+        let rows = sqlx::query(
+            "SELECT community_id, agent_pubkey FROM cloud_agents \
+             WHERE mac_hands_device_id IS NOT NULL OR mac_online",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(MacLendingRow {
+                    community: CommunityId::from_uuid(row.try_get("community_id")?),
+                    agent_pubkey: row.try_get("agent_pubkey")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Turn lending off for one agent: no Mac named, none connected. The
+    /// generation is untouched. Returns `false` when the agent has no row.
+    pub async fn clear_mac_hands(&self, community: CommunityId, agent: &[u8]) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE cloud_agents SET mac_hands_device_id = NULL, mac_hands_device_name = NULL, \
+                 mac_online = false, updated_at = now() \
+             WHERE community_id = $1 AND agent_pubkey = $2",
+        )
+        .bind(community.as_uuid())
+        .bind(agent)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() == 1)

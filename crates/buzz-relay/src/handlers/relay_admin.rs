@@ -24,6 +24,9 @@ use buzz_core::kind::{
 use buzz_core::tenant::TenantContext;
 use buzz_db::relay_members::RemoveResult;
 
+use crate::handlers::member_agents::{
+    archive_agents_of_departed_member, restore_agents_of_returning_member, Departure, Snapshot,
+};
 use crate::handlers::side_effects::{
     publish_nip43_member_added, publish_nip43_member_removed, publish_nip43_membership_list,
 };
@@ -347,6 +350,20 @@ async fn execute_relay_admin_command(
                 "relay member add attempted"
             );
 
+            // Agents that were archived when this member was removed come back
+            // with them. This runs on a repeated add too, so a restore that
+            // failed the first time is retried by adding the member again. The
+            // result is reported after the membership announcements, so a
+            // failed restore does not hide the add from other clients.
+            let restored = restore_agents_of_returning_member(
+                tenant,
+                state,
+                &sender_hex,
+                &target_hex,
+                &event.id.to_hex(),
+            )
+            .await;
+
             // Only publish NIP-43 announcements when the row was actually inserted —
             // skip on no-op re-adds to avoid spurious kind:8000 events.
             if was_inserted {
@@ -357,6 +374,10 @@ async fn execute_relay_admin_command(
                     warn!(error = %e, "failed to publish NIP-43 membership list");
                 }
             }
+
+            restored.map_err(|error| {
+                format!("member added but their agents could not be restored: {error}")
+            })?;
         }
 
         // kind:9031 — Remove relay member
@@ -397,6 +418,40 @@ async fn execute_relay_admin_command(
                     return Err("cannot remove the relay owner".to_string());
                 }
                 RemoveResult::NotFound => {
+                    // Repeating a removal is how a pass that failed after the
+                    // member row was deleted is retried: the member is already
+                    // gone, so only their agents are left to archive. The
+                    // command still answers "member not found".
+                    match archive_agents_of_departed_member(
+                        tenant,
+                        state,
+                        Departure::Removed,
+                        &sender_hex,
+                        &target_hex,
+                        &event.id.to_hex(),
+                        Snapshot::Always,
+                    )
+                    .await
+                    {
+                        Ok(0) => {}
+                        Ok(_) => {
+                            if let Err(error) = super::company_functions::reconcile_function_slots(
+                                tenant,
+                                state,
+                                &sender_hex,
+                            )
+                            .await
+                            {
+                                warn!(
+                                    error = ?error,
+                                    "function slots could not be cleared after archiving agents"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            warn!(%error, "agents of an absent member could not be archived");
+                        }
+                    }
                     return Err(format!("member not found: {target_hex}"));
                 }
                 RemoveResult::RoleMismatch => {
@@ -409,6 +464,22 @@ async fn execute_relay_admin_command(
                 target = %target_hex,
                 "relay member removed"
             );
+
+            // The member's agents leave with them. This runs before the slot
+            // pass below so a slot led by one of those agents is cleared too.
+            // The result is reported after the membership announcements, so a
+            // failed pass does not hide the removal from other clients; sending
+            // the removal again retries it.
+            let agents_archived = archive_agents_of_departed_member(
+                tenant,
+                state,
+                Departure::Removed,
+                &sender_hex,
+                &target_hex,
+                &event.id.to_hex(),
+                Snapshot::WhenChanged,
+            )
+            .await;
 
             // A removed member cannot keep leading a function slot. A failure here
             // is reported, not swallowed; the next slot write or removal retries it.
@@ -426,6 +497,10 @@ async fn execute_relay_admin_command(
             if let Err(e) = publish_nip43_membership_list(tenant, state).await {
                 warn!(error = %e, "failed to publish NIP-43 membership list");
             }
+
+            agents_archived.map_err(|error| {
+                format!("member removed but their agents could not be archived: {error}")
+            })?;
         }
 
         // kind:9032 — Change relay member role
@@ -904,6 +979,344 @@ mod postgres_tests {
         assert_eq!(
             stored_icon(&state, &tenant).await.as_deref(),
             Some("https://example.com/closed.png")
+        );
+    }
+
+    // ─── A removed member's agents (kinds 9031 and 9030) ────────────────────
+    //
+    // These drive `handle_relay_admin_event`, the production seam, against
+    // Postgres: a member is removed and added back with real signed commands,
+    // and the archive rows and the published kind:13535 snapshot are read back.
+
+    /// Sign a fresh member command (9030 or 9031) aimed at `target_hex`, run
+    /// it through the real admission + command path, and return its event id
+    /// with the outcome.
+    async fn submit_member_command(
+        state: &Arc<AppState>,
+        tenant: &TenantContext,
+        keys: &Keys,
+        kind: u16,
+        target_hex: &str,
+    ) -> (String, Result<(), RelayAdminError>) {
+        let event = EventBuilder::new(Kind::Custom(kind), "")
+            .tags(vec![Tag::parse(["p", target_hex]).expect("p tag")])
+            .sign_with_keys(keys)
+            .expect("sign member command");
+        let event_id = event.id.to_hex();
+        let outcome = handle_relay_admin_event(tenant, state, &event).await;
+        (event_id, outcome)
+    }
+
+    /// Seed `keys` as a relay member with `role`.
+    async fn seed_member(state: &Arc<AppState>, tenant: &TenantContext, keys: &Keys, role: &str) {
+        state
+            .db
+            .add_relay_member(tenant.community(), &keys.public_key().to_hex(), role, None)
+            .await
+            .expect("seed relay member");
+    }
+
+    /// Record a new agent owned by `owner` and return the agent's hex pubkey.
+    async fn seed_agent(state: &Arc<AppState>, tenant: &TenantContext, owner: &Keys) -> String {
+        let agent = Keys::generate();
+        let agent_bytes = agent.public_key().to_bytes();
+        let owner_bytes = owner.public_key().to_bytes();
+        state
+            .db
+            .ensure_user(tenant.community(), &owner_bytes)
+            .await
+            .expect("ensure owner user");
+        state
+            .db
+            .ensure_user(tenant.community(), &agent_bytes)
+            .await
+            .expect("ensure agent user");
+        let was_set = state
+            .db
+            .set_agent_owner(tenant.community(), &agent_bytes, &owner_bytes)
+            .await
+            .expect("set agent owner");
+        assert!(was_set, "the agent must record its owner");
+        agent.public_key().to_hex()
+    }
+
+    async fn is_archived(state: &Arc<AppState>, tenant: &TenantContext, pubkey: &str) -> bool {
+        state
+            .db
+            .is_archived(tenant.community(), pubkey)
+            .await
+            .expect("read archive state")
+    }
+
+    /// The pubkeys in the latest published kind:13535 snapshot, the list
+    /// clients read. Empty when no snapshot was ever published.
+    async fn snapshot_pubkeys(state: &Arc<AppState>, tenant: &TenantContext) -> Vec<String> {
+        let snapshot = state
+            .db
+            .query_events(&buzz_db::EventQuery {
+                kinds: Some(vec![buzz_core::kind::KIND_IA_ARCHIVED_LIST as i32]),
+                pubkey: Some(state.relay_keypair.public_key().to_bytes().to_vec()),
+                global_only: true,
+                limit: Some(1),
+                ..buzz_db::EventQuery::for_community(tenant.community())
+            })
+            .await
+            .expect("query archive snapshot")
+            .into_iter()
+            .next();
+        let Some(snapshot) = snapshot else {
+            return Vec::new();
+        };
+        snapshot
+            .event
+            .tags
+            .iter()
+            .filter(|tag| tag.as_slice().first().map(String::as_str) == Some("p"))
+            .filter_map(|tag| tag.as_slice().get(1).cloned())
+            .collect()
+    }
+
+    /// Closed relay: removing a member archives the agents they own, and only
+    /// those; adding the member back restores exactly the agents the removal
+    /// archived.
+    ///
+    /// Discriminating: fails if the removal stops archiving, archives another
+    /// owner's agent or an agent with its own membership, overwrites a row
+    /// someone archived by hand, skips the snapshot, or if the add stops
+    /// restoring or restores the hand-archived agent.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn removing_a_member_archives_their_agents_and_adding_them_back_restores_them() {
+        let host = format!("member-agents-{}.example", uuid::Uuid::new_v4().simple());
+        let (state, tenant) = workspace_profile_test_state(&host, true).await;
+        let owner = Keys::generate();
+        let leaving = Keys::generate();
+        let staying = Keys::generate();
+        seed_member(&state, &tenant, &owner, "owner").await;
+        seed_member(&state, &tenant, &leaving, "member").await;
+        seed_member(&state, &tenant, &staying, "member").await;
+        let owner_hex = owner.public_key().to_hex();
+        let leaving_hex = leaving.public_key().to_hex();
+
+        let plain_agent = seed_agent(&state, &tenant, &leaving).await;
+        let member_agent = seed_agent(&state, &tenant, &leaving).await;
+        state
+            .db
+            .add_relay_member(tenant.community(), &member_agent, "member", None)
+            .await
+            .expect("give one agent its own membership");
+        let hand_archived_agent = seed_agent(&state, &tenant, &leaving).await;
+        let hand_request = "b".repeat(64);
+        state
+            .db
+            .archive(
+                tenant.community(),
+                &hand_archived_agent,
+                "admin",
+                &owner_hex,
+                Some("archived by hand"),
+                None,
+                &hand_request,
+            )
+            .await
+            .expect("archive one agent by hand");
+        let other_owners_agent = seed_agent(&state, &tenant, &staying).await;
+
+        let (removal_id, removed) =
+            submit_member_command(&state, &tenant, &owner, 9031, &leaving_hex).await;
+        assert_eq!(removed, Ok(()), "the owner must be able to remove a member");
+
+        assert!(
+            is_archived(&state, &tenant, &plain_agent).await,
+            "the removed member's agent must be archived"
+        );
+        assert!(
+            !is_archived(&state, &tenant, &member_agent).await,
+            "an agent with its own membership stays"
+        );
+        assert!(
+            !is_archived(&state, &tenant, &other_owners_agent).await,
+            "another member's agent stays"
+        );
+        let rows = state
+            .db
+            .list_archived(tenant.community())
+            .await
+            .expect("list archived");
+        let plain_row = rows
+            .iter()
+            .find(|row| row.pubkey == plain_agent)
+            .expect("archive row for the removed member's agent");
+        assert_eq!(plain_row.consent_path, "admin");
+        assert_eq!(plain_row.actor, owner_hex);
+        assert_eq!(
+            plain_row.reason.as_deref(),
+            Some(buzz_db::archived_identities::OWNER_DEPARTED_REASON)
+        );
+        assert_eq!(plain_row.request_event_id, removal_id);
+        let hand_row = rows
+            .iter()
+            .find(|row| row.pubkey == hand_archived_agent)
+            .expect("the hand-archived agent stays archived");
+        assert_eq!(
+            hand_row.reason.as_deref(),
+            Some("archived by hand"),
+            "a removal must not rewrite an existing archive row"
+        );
+        let published = snapshot_pubkeys(&state, &tenant).await;
+        assert!(
+            published.contains(&plain_agent),
+            "the snapshot clients read must list the archived agent"
+        );
+        assert!(!published.contains(&member_agent));
+        assert!(!published.contains(&other_owners_agent));
+
+        let (_, added) = submit_member_command(&state, &tenant, &owner, 9030, &leaving_hex).await;
+        assert_eq!(
+            added,
+            Ok(()),
+            "the owner must be able to add the member back"
+        );
+
+        assert!(
+            !is_archived(&state, &tenant, &plain_agent).await,
+            "adding the member back must restore the agent the removal archived"
+        );
+        assert!(
+            is_archived(&state, &tenant, &hand_archived_agent).await,
+            "an agent archived by hand stays archived when its owner returns"
+        );
+        let published = snapshot_pubkeys(&state, &tenant).await;
+        assert!(
+            !published.contains(&plain_agent),
+            "the snapshot must drop the restored agent"
+        );
+        assert!(published.contains(&hand_archived_agent));
+    }
+
+    /// Open relay: a removed member can still connect, and so can their
+    /// agents, so a removal archives nothing.
+    ///
+    /// Discriminating: fails if the pass stops consulting
+    /// `require_relay_membership`.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn open_relay_keeps_the_agents_of_a_removed_member() {
+        let host = format!(
+            "member-agents-open-{}.example",
+            uuid::Uuid::new_v4().simple()
+        );
+        let (state, tenant) = workspace_profile_test_state(&host, false).await;
+        let owner = Keys::generate();
+        let leaving = Keys::generate();
+        seed_member(&state, &tenant, &owner, "owner").await;
+        seed_member(&state, &tenant, &leaving, "member").await;
+        let agent = seed_agent(&state, &tenant, &leaving).await;
+
+        let (_, removed) = submit_member_command(
+            &state,
+            &tenant,
+            &owner,
+            9031,
+            &leaving.public_key().to_hex(),
+        )
+        .await;
+        assert_eq!(removed, Ok(()));
+        assert!(
+            !is_archived(&state, &tenant, &agent).await,
+            "an open relay must not archive a removed member's agents"
+        );
+    }
+
+    /// A member whose row is already gone still has agents listed: the state
+    /// left behind by a removal made before this rule existed, or by a pass
+    /// that failed after the row was deleted. Sending the removal again
+    /// archives them and publishes the snapshot, while the command still
+    /// answers "member not found".
+    ///
+    /// Discriminating: fails if the not-found path stops running the pass.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn repeating_a_removal_archives_agents_left_behind() {
+        let host = format!(
+            "member-agents-retry-{}.example",
+            uuid::Uuid::new_v4().simple()
+        );
+        let (state, tenant) = workspace_profile_test_state(&host, true).await;
+        let owner = Keys::generate();
+        let gone = Keys::generate();
+        seed_member(&state, &tenant, &owner, "owner").await;
+        let gone_hex = gone.public_key().to_hex();
+        let agent = seed_agent(&state, &tenant, &gone).await;
+
+        let (_, repeated) = submit_member_command(&state, &tenant, &owner, 9031, &gone_hex).await;
+        assert_eq!(
+            repeated,
+            Err(RelayAdminError::Rejected(format!(
+                "member not found: {gone_hex}"
+            ))),
+            "the command must still say the member is not there"
+        );
+        assert!(
+            is_archived(&state, &tenant, &agent).await,
+            "the agent left behind must be archived"
+        );
+        assert!(
+            snapshot_pubkeys(&state, &tenant).await.contains(&agent),
+            "the snapshot clients read must list it"
+        );
+    }
+
+    /// A member who leaves by their own request (NIP-43 leave) takes their
+    /// agents with them too, recorded as the owner's own act, and comes back
+    /// with them when an admin adds them again.
+    ///
+    /// Discriminating: fails if the leave path stops archiving, records the
+    /// admin path, or if the add stops restoring an owner-path row.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_member_who_leaves_takes_their_agents_and_gets_them_back_on_return() {
+        let host = format!(
+            "member-agents-leave-{}.example",
+            uuid::Uuid::new_v4().simple()
+        );
+        let (state, tenant) = workspace_profile_test_state(&host, true).await;
+        let owner = Keys::generate();
+        let leaving = Keys::generate();
+        seed_member(&state, &tenant, &owner, "owner").await;
+        seed_member(&state, &tenant, &leaving, "member").await;
+        let leaving_hex = leaving.public_key().to_hex();
+        let agent = seed_agent(&state, &tenant, &leaving).await;
+        let leave_request = "e".repeat(64);
+
+        crate::handlers::ingest::remove_leaving_member(
+            &tenant,
+            &state,
+            &leaving_hex,
+            &leave_request,
+        )
+        .await
+        .expect("the member leaves");
+
+        let rows = state
+            .db
+            .list_archived(tenant.community())
+            .await
+            .expect("list archived");
+        let row = rows
+            .iter()
+            .find(|row| row.pubkey == agent)
+            .expect("the agent of the member who left must be archived");
+        assert_eq!(row.consent_path, "owner");
+        assert_eq!(row.actor, leaving_hex);
+        assert_eq!(row.request_event_id, leave_request);
+        assert!(snapshot_pubkeys(&state, &tenant).await.contains(&agent));
+
+        let (_, added) = submit_member_command(&state, &tenant, &owner, 9030, &leaving_hex).await;
+        assert_eq!(added, Ok(()));
+        assert!(
+            !is_archived(&state, &tenant, &agent).await,
+            "adding the member back must restore the agent"
         );
     }
 }

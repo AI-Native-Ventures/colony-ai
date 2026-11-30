@@ -432,24 +432,6 @@ pub(crate) async fn start_with_operation_pacer(
     (session, events)
 }
 
-/// Starts a session that belongs to one feature alone, with its own event
-/// receiver. The caller owns the session and must call
-/// [`RelaySession::shutdown`] when done.
-///
-/// For features that need every matched event of their own subscriptions (the
-/// shared session gives its only event stream to the archive). It never
-/// touches the shared scope, so starting or stopping it cannot disturb the
-/// archive or the catalog readers.
-pub(crate) async fn start_private_session(
-    relay_url: String,
-    keys: Keys,
-    operation_pacer: Arc<RelayOperationPacer>,
-) -> (Arc<RelaySession>, mpsc::Receiver<MatchedEvent>) {
-    let session = start_managed(relay_url, keys, None, operation_pacer);
-    let events = session.attach_archive().await;
-    (session, events)
-}
-
 fn start_managed(
     relay_url: String,
     keys: Keys,

@@ -13,7 +13,6 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../shared/agent_placement/agent_placement_copy.dart';
 import '../../shared/agent_placement/agent_placement_provider.dart';
-import '../../shared/agent_placement/mac_notice.dart';
 import '../../shared/agent_placement/step_chips.dart';
 import '../../shared/animated_avatar.dart';
 import '../../shared/emoji/emoji_burst.dart';
@@ -53,7 +52,6 @@ import 'channel_management_provider.dart';
 import 'channel_sections/channel_sections_provider.dart';
 import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
-import 'mac_notice_message_card.dart';
 import 'channel_typing_indicator.dart';
 import 'channels_provider.dart';
 import 'unread_badge/observed_unread_event.dart';

@@ -276,6 +276,14 @@ the sender to be authenticated (NIP-42) as the relay owner or an admin.
 | 9032 | Change role | `["p", "<hex-pubkey>"]`, `["role", "member\|admin"]` |
 | 9033 | Set workspace profile (icon) | `["icon", "<https-url or data:image/* URL>"]` (empty clears) |
 
+On a closed relay, removing a member (9031) also archives the agents that member owns (NIP-IA,
+admin path, reason `owner no longer in company`): the agents can no longer connect, and archiving
+takes them off the lists people pick from. A member who leaves by their own request takes their
+agents with them the same way (owner path). An agent that holds its own membership, or that was
+already archived, is left as it is. Adding the member back (9030) restores exactly the agents that
+were archived for that reason. Sending 9031 again for a pubkey that is no longer a member still
+answers `member not found`, and archives any of its agents that are still listed.
+
 Example using `nak`:
 
 ```bash

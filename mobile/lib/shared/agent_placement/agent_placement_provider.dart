@@ -6,8 +6,7 @@ import '../company/goals/goal_repository.dart';
 import '../relay/relay.dart';
 import 'agent_placement_records.dart';
 
-/// How often an open profile or chat refreshes the Mac state. The relay keeps
-/// the lending heartbeat for three minutes, so a minute is fresh enough.
+/// How often an open profile or chat refreshes where the agent works.
 const agentPlacementRefresh = Duration(seconds: 60);
 
 /// Loads the relay-signed placement head of [agent].
