@@ -725,7 +725,7 @@ mod postgres_tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 77);
+        assert_eq!(migrations.len(), 78);
         assert_eq!(migrations[53].version, 54);
         assert_eq!(migrations[54].version, 55);
         assert_eq!(migrations[55].version, 56);
@@ -1493,6 +1493,21 @@ mod postgres_tests {
         assert!(number_caps.contains("ADD COLUMN daily_new_chat_cap INTEGER"));
         assert!(include_str!("../../../../schema/schema.sql")
             .contains("daily_new_chat_cap INTEGER NOT NULL DEFAULT 30\n        CHECK"));
+        // 0078 is a data repair: contacts with no conversation lose the number that 0074
+        // gave every contact, and so do their waiting rows. It must not touch the schema.
+        assert_eq!(migrations[77].version, 78);
+        let free_unsent = normalize_sql(migrations[77].sql.as_str());
+        assert!(free_unsent.contains("update whatsapp_contacts"));
+        assert!(free_unsent.contains("update whatsapp_messages"));
+        assert!(free_unsent.contains("set connection_id = null"));
+        // A failed message never reached the person, so it does not make a conversation.
+        assert!(free_unsent
+            .contains("('sending', 'sent', 'delivered', 'read', 'unconfirmed', 'received')"));
+        // Only rows still waiting to go out are freed; attempted rows keep their number.
+        assert!(free_unsent.contains("('held', 'ready', 'queued', 'draft')"));
+        for schema_change in ["alter table", "create table", "create index", "drop "] {
+            assert!(!free_unsent.contains(schema_change), "{schema_change}");
+        }
         assert_eq!(migrations[76].version, 77);
         let design = migrations[76].sql.as_str();
         // The hand-set stage list is replaced, not appended to: the old check must go first.
