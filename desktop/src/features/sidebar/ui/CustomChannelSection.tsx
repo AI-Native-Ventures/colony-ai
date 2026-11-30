@@ -32,8 +32,8 @@ import {
   SidebarMenuItem,
 } from "@/shared/ui/sidebar";
 import { ChannelMenuButton } from "@/features/sidebar/ui/SidebarSection";
-import { ChannelContextMenuItems } from "@/features/sidebar/ui/ChannelContextMenu";
-import { deferMenuAction } from "@/features/sidebar/ui/sidebarMenuHelpers";
+import { ChannelContextMenuItems } from "@/features/channels/ui/ChannelContextMenu";
+import { deferMenuAction } from "@/features/channels/ui/menuActionHelpers";
 import {
   DraggableChannelRow,
   DroppableSectionBody,
