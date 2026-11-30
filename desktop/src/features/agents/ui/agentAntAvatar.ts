@@ -108,11 +108,6 @@ function functionNameForRole(role: string | AgentFunction | null | undefined) {
     ? (role as AgentFunction)
     : agentFunctionFromRole(role);
 }
-
-function functionStyleForRole(role: string | AgentFunction | null | undefined) {
-  return FUNCTION_STYLE[functionNameForRole(role)];
-}
-
 function stableId(input: string) {
   let hash = 2166136261;
   for (const char of input)
@@ -193,11 +188,4 @@ export function agentAntAvatarDataUrl(
 
 export function agentAntBackground(color?: AgentAntColor | string) {
   return colorsFor(color ?? "green")[3];
-}
-
-export function agentAntBackgroundForRole(
-  role: string | AgentFunction | null | undefined,
-  color?: AgentAntColor | string,
-) {
-  return colorsFor(color ?? functionStyleForRole(role).color)[3];
 }
