@@ -8,7 +8,11 @@ import {
   fixture,
   functionHead,
 } from "./cofounder-map-fixtures";
-import { prepareMapShell } from "./mapShellTestSupport";
+import {
+  REFERENCE_AGENTS,
+  REFERENCE_CHANNEL_IDS,
+} from "../../src/testing/e2eReferenceWorkspace";
+import { OWNER_PUBKEY, prepareMapShell } from "./mapShellTestSupport";
 
 /**
  * "Strip Colony to its core", stage 1: the cut screens are unhooked. Their
@@ -652,5 +656,186 @@ test.describe("Outreach desk", () => {
       /Chats/,
       "Discussion",
     ]);
+  });
+});
+
+/**
+ * With the bell gone, these are the unseen items that still light a signal in
+ * the map top bar (the Channels and Chats dots), and the ones that light none.
+ */
+test.describe("signals left in the map top bar", () => {
+  const SALES_ID = REFERENCE_CHANNEL_IDS.sales;
+  const SCOUT = REFERENCE_AGENTS.scout.pubkey;
+  const MUTE_KEY = `buzz-channel-mutes.v1:${OWNER_PUBKEY}`;
+
+  async function openMapHomeWatching(
+    page: Page,
+    channelId: string,
+    channelName: string,
+  ) {
+    await prepareMapShell(page, {
+      theme: "light",
+      width: 1440,
+      height: 900,
+      featureEnabled: true,
+    });
+    await page.goto(`/#/channels/${channelId}`);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (name) =>
+            window.__BUZZ_E2E_HAS_MOCK_LIVE_SUBSCRIPTION__?.({
+              channelName: name,
+              kind: 9,
+            }) ?? false,
+          channelName,
+        ),
+      )
+      .toBe(true);
+    await page.goto("/#/");
+    await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
+  }
+
+  function emit(
+    page: Page,
+    input: {
+      channelName: string;
+      content: string;
+      pubkey: string;
+      mentionPubkeys?: string[];
+      parentEventId?: string;
+    },
+  ) {
+    return page.evaluate(
+      (message) =>
+        window.__BUZZ_E2E_EMIT_MOCK_MESSAGE__?.({
+          ...message,
+          createdAt: Math.floor(Date.now() / 1_000) + 60,
+          kind: 9,
+        }),
+      input,
+    );
+  }
+
+  const channelDot = (page: Page) => page.locator(".map-shell-channel-dot");
+  const chatDot = (page: Page) => page.locator(".map-shell-chat-dot");
+
+  test("an unread mention in a channel lights the Channels dot", async ({
+    page,
+  }) => {
+    await openMapHomeWatching(page, SALES_ID, "Sales");
+    await emit(page, {
+      channelName: "Sales",
+      content: "Can you look at this?",
+      pubkey: SCOUT,
+      mentionPubkeys: [OWNER_PUBKEY],
+    });
+    await expect(channelDot(page)).toBeVisible({ timeout: 15_000 });
+    await expect(chatDot(page)).toHaveCount(0);
+    await expect(page.getByTestId("map-shell-channels-button")).toHaveAttribute(
+      "aria-label",
+      "Channels, unread messages",
+    );
+  });
+
+  test("an unread direct message lights the Chats dot", async ({ page }) => {
+    await openMapHomeWatching(page, REFERENCE_CHANNEL_IDS.scoutDm, "Scout");
+    await emit(page, {
+      channelName: "Scout",
+      content: "A direct message.",
+      pubkey: SCOUT,
+    });
+    await expect(chatDot(page)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("map-shell-chats-button")).toHaveAttribute(
+      "aria-label",
+      "Chats, unread messages",
+    );
+  });
+
+  test("a reply in a thread I started lights the Channels dot", async ({
+    page,
+  }) => {
+    await openMapHomeWatching(page, SALES_ID, "Sales");
+    const root = await emit(page, {
+      channelName: "Sales",
+      content: "My own thread.",
+      pubkey: OWNER_PUBKEY,
+    });
+    // My own message lights nothing.
+    await page.waitForTimeout(1_500);
+    await expect(channelDot(page)).toHaveCount(0);
+    await emit(page, {
+      channelName: "Sales",
+      content: "A reply to my thread.",
+      pubkey: SCOUT,
+      parentEventId: root?.id,
+    });
+    await expect(channelDot(page)).toBeVisible({ timeout: 15_000 });
+  });
+
+  test("a reply in a thread I have no part in lights nothing once the channel was read", async ({
+    page,
+  }) => {
+    await openMapHomeWatching(page, SALES_ID, "Sales");
+    const root = await emit(page, {
+      channelName: "Sales",
+      content: "Someone else's thread.",
+      pubkey: SCOUT,
+    });
+    await expect(channelDot(page)).toBeVisible({ timeout: 15_000 });
+    // Read the channel, which clears the root's own dot.
+    await page.goto(`/#/channels/${SALES_ID}`);
+    await expect(page.getByTestId("message-timeline")).toContainText(
+      "Someone else's thread.",
+    );
+    await page.goto("/#/");
+    await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
+    await expect(channelDot(page)).toHaveCount(0);
+    await emit(page, {
+      channelName: "Sales",
+      content: "A reply in it.",
+      pubkey: SCOUT,
+      parentEventId: root?.id,
+    });
+    await page.waitForTimeout(3_000);
+    await expect(channelDot(page)).toHaveCount(0);
+  });
+
+  test.describe("a muted channel", () => {
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript(
+        ({ key, id }) =>
+          localStorage.setItem(
+            key,
+            JSON.stringify({
+              version: 1,
+              channels: { [id]: { muted: true, updatedAt: 1700000000 } },
+            }),
+          ),
+        { key: MUTE_KEY, id: SALES_ID },
+      );
+    });
+
+    test("a mention in it still lights the Channels dot", async ({ page }) => {
+      await openMapHomeWatching(page, SALES_ID, "Sales");
+      await emit(page, {
+        channelName: "Sales",
+        content: "Muted, but mentioning you.",
+        pubkey: SCOUT,
+        mentionPubkeys: [OWNER_PUBKEY],
+      });
+      await expect(channelDot(page)).toBeVisible({ timeout: 15_000 });
+    });
+
+    test("a plain message in it lights nothing", async ({ page }) => {
+      await openMapHomeWatching(page, SALES_ID, "Sales");
+      await emit(page, {
+        channelName: "Sales",
+        content: "Muted and plain.",
+        pubkey: SCOUT,
+      });
+      await page.waitForTimeout(3_000);
+      await expect(channelDot(page)).toHaveCount(0);
+    });
   });
 });
