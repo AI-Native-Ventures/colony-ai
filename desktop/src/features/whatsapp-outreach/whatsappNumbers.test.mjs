@@ -7,6 +7,11 @@ import {
   parseWhatsAppAvailableAccounts,
   parseWhatsAppNumbers,
   summariseWhatsAppNumbers,
+  whatsappCapTotal,
+  whatsappCompanyNoticesApply,
+  whatsappHasPerNumberCaps,
+  whatsappNumberTodayLabel,
+  whatsappTemplateSendable,
   whatsappAccountLookupMessage,
   whatsappFromNumberPlaceholder,
   whatsappNumberChip,
@@ -18,6 +23,7 @@ import {
 import {
   parseWhatsAppContact,
   parseWhatsAppStatus,
+  parseWhatsAppTemplate,
 } from "./whatsappOutreachModels.ts";
 import { contactWithThreadDetails } from "./whatsappOutreachContactState.ts";
 
@@ -459,4 +465,142 @@ test("each add result reads as one line about its templates", () => {
     results: [{ phoneNumberId: "p", ok: true }],
   });
   assert.deepEqual([old.templatesCopied, old.templatesFailed], [null, null]);
+});
+
+test("a number's own cap and what is left parse, and read null from a relay with one company cap", () => {
+  const [capped, plain] = parseWhatsAppNumbers(
+    [
+      number({
+        connectionId: "a",
+        dailyNewChatCap: 100,
+        newChatsLeftToday: 62,
+      }),
+      number({ connectionId: "b" }),
+    ],
+    singletons,
+  ).numbers;
+  assert.deepEqual(
+    [capped.dailyNewChatCap, capped.newChatsLeftToday],
+    [100, 62],
+  );
+  assert.deepEqual(
+    [plain.dailyNewChatCap, plain.newChatsLeftToday],
+    [null, null],
+  );
+  assert.equal(
+    parseWhatsAppNumbers(undefined, singletons).numbers[0].dailyNewChatCap,
+    null,
+  );
+});
+
+test("per-number caps are in force only when the relay reports them for every number", () => {
+  const withCap = (extra) => parseWhatsAppNumbers(extra, singletons);
+  const both = withCap([
+    number({ connectionId: "a", dailyNewChatCap: 100, newChatsLeftToday: 1 }),
+    number({ connectionId: "b", dailyNewChatCap: 30, newChatsLeftToday: 1 }),
+  ]);
+  assert.equal(whatsappHasPerNumberCaps(both.numbers, both.reported), true);
+  assert.equal(whatsappCapTotal(both.numbers), 130);
+  const mixed = withCap([
+    number({ connectionId: "a", dailyNewChatCap: 100 }),
+    number({ connectionId: "b" }),
+  ]);
+  assert.equal(whatsappHasPerNumberCaps(mixed.numbers, mixed.reported), false);
+  const old = withCap(undefined);
+  assert.equal(whatsappHasPerNumberCaps(old.numbers, old.reported), false);
+  assert.equal(whatsappHasPerNumberCaps([], true), false);
+});
+
+test("a row says 12 of 30 today with its own cap and 12 today without", () => {
+  assert.equal(
+    whatsappNumberTodayLabel({ newChatsSentToday: 12, dailyNewChatCap: 30 }),
+    "12 of 30 today",
+  );
+  assert.equal(
+    whatsappNumberTodayLabel({ newChatsSentToday: 0, dailyNewChatCap: 100 }),
+    "0 of 100 today",
+  );
+  assert.equal(
+    whatsappNumberTodayLabel({ newChatsSentToday: 12, dailyNewChatCap: null }),
+    "12 today",
+  );
+});
+
+test("a company stop notice shows only when no number can send, and always on an older relay", () => {
+  const sending = number({ connectionId: "a" });
+  const stopped = number({
+    connectionId: "b",
+    sending: false,
+    pauseReason: "quality",
+  });
+  const status = (numbers, numbersReported) => ({
+    numbers: parseWhatsAppNumbers(numbers, singletons).numbers,
+    numbersReported,
+  });
+  assert.equal(
+    whatsappCompanyNoticesApply(status([sending, stopped], true)),
+    false,
+  );
+  assert.equal(
+    whatsappCompanyNoticesApply(status([stopped, stopped], true)),
+    true,
+  );
+  assert.equal(whatsappCompanyNoticesApply(status([stopped], true)), true);
+  // No list from the relay: today's one notice stands.
+  assert.equal(whatsappCompanyNoticesApply(status(undefined, false)), true);
+});
+
+test("a template is offered only where it is approved on the sending number", () => {
+  const numbers = parseWhatsAppNumbers(
+    [
+      number({ connectionId: "a" }),
+      number({ connectionId: "b" }),
+      number({ connectionId: "c", sending: false, pauseReason: "payment" }),
+    ],
+    singletons,
+  ).numbers;
+  const template = (statuses, status = "APPROVED") => ({
+    status,
+    numbers:
+      statuses &&
+      Object.entries(statuses).map(([connectionId, st]) => ({
+        connectionId,
+        status: st,
+      })),
+  });
+  const onB = template({ a: "PENDING", b: "APPROVED", c: "APPROVED" });
+  // The chat's own number decides.
+  assert.equal(whatsappTemplateSendable(onB, numbers, "b"), true);
+  assert.equal(whatsappTemplateSendable(onB, numbers, "a"), false);
+  // No number known: approved on at least one number that CAN send.
+  assert.equal(whatsappTemplateSendable(onB, numbers, null), true);
+  const onlyPaused = template({ a: "PENDING", b: "REJECTED", c: "APPROVED" });
+  assert.equal(whatsappTemplateSendable(onlyPaused, numbers, null), false);
+  // A contact number the company no longer has falls back to any sending number.
+  assert.equal(whatsappTemplateSendable(onB, numbers, "gone"), true);
+  // An older relay gives no per-number status, so the template's own status stands.
+  assert.equal(whatsappTemplateSendable(template(null), numbers, "a"), true);
+  assert.equal(
+    whatsappTemplateSendable(template(null, "PENDING"), numbers, null),
+    false,
+  );
+});
+
+test("a template keeps its per-number status and reads null from an older relay", () => {
+  const base = {
+    title: "Built a site",
+    name: "hl_vb",
+    titleCustom: true,
+    language: "en",
+    category: "MARKETING",
+    status: "APPROVED",
+    body: "Hi",
+    slots: 0,
+  };
+  const merged = parseWhatsAppTemplate({
+    ...base,
+    numbers: [{ connectionId: "a", status: "APPROVED" }, { nope: 1 }],
+  });
+  assert.deepEqual(merged.numbers, [{ connectionId: "a", status: "APPROVED" }]);
+  assert.equal(parseWhatsAppTemplate(base).numbers, null);
 });

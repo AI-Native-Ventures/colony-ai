@@ -16,6 +16,7 @@ import {
   loadWhatsAppStageCounts,
   loadWhatsAppStatus,
   loadWhatsAppTemplates,
+  loadWhatsAppTemplatesForNumber,
   loadWhatsAppThread,
   loadWhatsAppUnknownSends,
   publishWhatsAppCommand,
@@ -53,6 +54,8 @@ export const whatsappOutreachQueryKeys = {
     [...ROOT_QUERY_KEY, relayUrl, "status"] as const,
   templates: (relayUrl: string | null) =>
     [...ROOT_QUERY_KEY, relayUrl, "templates"] as const,
+  numberTemplates: (relayUrl: string | null, connectionId: string | null) =>
+    [...ROOT_QUERY_KEY, relayUrl, "templates", connectionId ?? ""] as const,
   contacts: (relayUrl: string | null) =>
     [...ROOT_QUERY_KEY, relayUrl, "contacts"] as const,
   contactCounts: (relayUrl: string | null) =>
@@ -100,6 +103,26 @@ export function useWhatsAppTemplatesQuery(enabled = true) {
     queryFn: async () => {
       if (!relayUrl) throw new Error("The active community relay is missing.");
       return loadWhatsAppTemplates(relayUrl);
+    },
+    staleTime: 30_000,
+    ...PASSIVE_OUTREACH_QUERY,
+  });
+}
+
+/** One number's templates for the Settings picker. Idle until a number is chosen. */
+export function useWhatsAppNumberTemplatesQuery(
+  connectionId: string | null,
+  enabled = true,
+) {
+  const relayUrl = useWhatsAppRelayUrl();
+  return useQuery({
+    enabled: enabled && relayUrl !== null && connectionId !== null,
+    queryKey: whatsappOutreachQueryKeys.numberTemplates(relayUrl, connectionId),
+    queryFn: async () => {
+      if (!relayUrl || !connectionId) {
+        throw new Error("The active community relay is missing.");
+      }
+      return loadWhatsAppTemplatesForNumber(relayUrl, connectionId);
     },
     staleTime: 30_000,
     ...PASSIVE_OUTREACH_QUERY,
@@ -318,6 +341,22 @@ export function useWhatsAppNumberPause() {
       command(KIND_WHATSAPP_SETTINGS, {
         v: 1,
         numberPause: { connectionId, paused },
+      }),
+    [command],
+  );
+}
+
+/**
+ * Sets ONE number's daily cap on new chats (event 47051 `numberCap`). The legacy company field
+ * `dailyNewChatCap` sets every number's cap and is only sent to a relay with one company cap.
+ */
+export function useWhatsAppNumberCap() {
+  const command = useWhatsAppCommand();
+  return useCallback(
+    (connectionId: string, dailyNewChatCap: number) =>
+      command(KIND_WHATSAPP_SETTINGS, {
+        v: 1,
+        numberCap: { connectionId, dailyNewChatCap },
       }),
     [command],
   );

@@ -88,7 +88,7 @@ export type WhatsAppCommandKind =
 
 type WhatsAppQuery =
   | { what: "status" }
-  | { what: "templates"; refresh?: boolean }
+  | { what: "templates"; refresh?: boolean; connectionId?: string }
   | { what: "batches"; state?: string; limit?: number }
   | { what: "batch"; batchId: string }
   | { what: "drafts"; limit?: number }
@@ -330,6 +330,26 @@ export async function loadWhatsAppTemplates(
   const response = await queryWhatsApp<{ templates?: unknown }>(
     relayUrl,
     { what: "templates", ...(refresh ? { refresh: true } : {}) },
+    dependencies,
+  );
+  if (!Array.isArray(response.templates)) {
+    throw new Error("The WhatsApp relay returned an invalid template list.");
+  }
+  return response.templates.map(parseWhatsAppTemplate);
+}
+
+/**
+ * One number's own templates, with their status on that number's WhatsApp account. A relay
+ * from before templates per number ignores the id and answers the merged list.
+ */
+export async function loadWhatsAppTemplatesForNumber(
+  relayUrl: string,
+  connectionId: string,
+  dependencies?: ApiDependencies,
+): Promise<readonly WhatsAppTemplate[]> {
+  const response = await queryWhatsApp<{ templates?: unknown }>(
+    relayUrl,
+    { what: "templates", connectionId },
     dependencies,
   );
   if (!Array.isArray(response.templates)) {

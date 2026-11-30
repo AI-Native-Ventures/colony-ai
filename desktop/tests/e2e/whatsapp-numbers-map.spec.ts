@@ -68,11 +68,11 @@ async function openOutreachChats(page: Page) {
   await expect(page.getByTestId("whatsapp-outreach")).toBeVisible();
 }
 
-async function capture(page: Page, name: string) {
+async function capture(page: Page, name: string, keepScroll = false) {
   const directory = process.env.WA_NUMBERS_PROOF_DIR;
   if (!directory) return;
   mkdirSync(directory, { recursive: true });
-  await page.evaluate(() => window.scrollTo(0, 0));
+  if (!keepScroll) await page.evaluate(() => window.scrollTo(0, 0));
   await waitForAnimations(page);
   await page.screenshot({
     animations: "disabled",
@@ -213,5 +213,71 @@ test.describe("several WhatsApp numbers in the Map view", () => {
       settings.getByTestId("whatsapp-number-chip-e2e-conn-signal-2"),
     ).toHaveText("Add a card in Meta");
     await capture(page, "08-settings-real-chips.png");
+  });
+
+  test("each number shows X of Y today and the company banner is gone", async ({
+    page,
+  }) => {
+    await installMap(page, "five", {
+      othersIn: "own-accounts",
+      perNumberCaps: true,
+      redBanner: true,
+    });
+    await page.goto("/#/settings?section=whatsapp");
+    const settings = page.getByTestId("whatsapp-settings");
+    await expect(
+      settings.getByTestId("whatsapp-number-row-e2e-conn-signal-1"),
+    ).toContainText("38 of 100 today");
+    await expect(
+      settings.getByText("Quality rating is RED. Sending stopped."),
+    ).toHaveCount(0);
+    await capture(page, "09-numbers-x-of-y-today.png");
+    // The Sending section below carries the total and no company cap field.
+    await settings.locator("#wa-sending").scrollIntoViewIfNeeded();
+    await expect(settings.getByTestId("whatsapp-daily-cap")).toHaveCount(0);
+    await capture(page, "12-sending-total-no-banner.png", true);
+  });
+
+  test("the Daily cap dialog sets one number's cap", async ({ page }) => {
+    await installMap(page, "five", {
+      othersIn: "own-accounts",
+      perNumberCaps: true,
+    });
+    await page.goto("/#/settings?section=whatsapp");
+    const settings = page.getByTestId("whatsapp-settings");
+    await settings
+      .getByTestId("whatsapp-number-menu-e2e-conn-signal-1")
+      .click({ delay: 80 });
+    await expect(page.getByRole("menu")).toBeVisible();
+    await waitForAnimations(page);
+    await page.getByRole("menuitem", { name: "Daily cap" }).click();
+    const dialog = page.getByTestId("whatsapp-number-cap-dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByTestId("whatsapp-number-cap-input").fill("60");
+    await capture(page, "10-daily-cap-dialog.png");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(
+      settings.getByTestId("whatsapp-number-row-e2e-conn-signal-1"),
+    ).toContainText("38 of 60 today");
+  });
+
+  test("Templates picks a number and shows its own statuses", async ({
+    page,
+  }) => {
+    await installMap(page, "five", {
+      othersIn: "own-accounts",
+      perNumberCaps: true,
+      perNumberTemplates: true,
+      approvedTemplates: { "e2e-conn-signal-2": ["hl_vb"] },
+    });
+    await page.goto("/#/settings?section=whatsapp");
+    const settings = page.getByTestId("whatsapp-settings");
+    const picker = settings.getByLabel("Templates for");
+    await picker.selectOption("e2e-conn-signal-2");
+    await expect(settings.getByText("✓ Approved", { exact: true })).toHaveCount(
+      1,
+    );
+    await picker.scrollIntoViewIfNeeded();
+    await capture(page, "11-templates-number-picker.png", true);
   });
 });

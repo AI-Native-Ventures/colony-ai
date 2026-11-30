@@ -8,6 +8,7 @@ import {
   useWhatsAppTemplatesQuery,
 } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
 import { useWhatsAppLeadData } from "@/features/whatsapp-outreach/whatsappLeadStatus";
+import { whatsappTemplateSendable } from "@/features/whatsapp-outreach/whatsappNumbers";
 import type { WhatsAppTemplate } from "@/features/whatsapp-outreach/whatsappOutreachModels";
 import {
   Dialog,
@@ -65,11 +66,15 @@ export function OutreachBatchDialog({
     minimumFit === undefined ? localMinimumFit : minimumFit;
   const changeMinimumFit = onMinimumFitChange ?? setLocalMinimumFit;
   const hasFitData = leads.some((lead) => lead.fit !== undefined);
+  // A batch's first messages have no number yet: a template counts when it is approved on at
+  // least one number that can send.
   const templates = (
     templatesQuery.data ??
     statusQuery.data?.templates ??
     []
-  ).filter((item) => item.status.toLocaleUpperCase() === "APPROVED");
+  ).filter((item) =>
+    whatsappTemplateSendable(item, statusQuery.data?.numbers ?? []),
+  );
   const batchPlan = template
     ? buildOutreachBatchPlan({
         batchId: "preview",

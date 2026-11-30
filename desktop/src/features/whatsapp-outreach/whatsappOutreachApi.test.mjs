@@ -17,6 +17,7 @@ import {
   whatsappCommandKinds,
 } from "./whatsappOutreachApi.ts";
 import { relayClient } from "@/shared/api/relayClient";
+import { loadWhatsAppTemplatesForNumber } from "./whatsappOutreachApi.ts";
 import {
   addWhatsAppNumbers,
   loadAvailableWhatsAppNumbers,
@@ -795,4 +796,42 @@ test("number endpoints send the contract bodies and keep the access key off othe
     ],
   );
   assert.equal(results[0].connectionId, "c1");
+});
+
+test("one number's templates ask the relay for that connection and read its statuses", async () => {
+  let sent = null;
+  const templates = await loadWhatsAppTemplatesForNumber(
+    "ws://relay.example",
+    "conn-2",
+    {
+      signer: testSigner,
+      fetcher: async (_url, init) => {
+        sent = JSON.parse(init.body);
+        return Response.json({
+          templates: [
+            {
+              title: "Built a site",
+              name: "hl_vb",
+              titleCustom: true,
+              language: "en",
+              category: "MARKETING",
+              status: "PENDING",
+              body: "Hi",
+              slots: 0,
+            },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(sent.what, "templates");
+  assert.equal(sent.connectionId, "conn-2");
+  assert.equal(templates[0].status, "PENDING");
+  await assert.rejects(
+    loadWhatsAppTemplatesForNumber("ws://relay.example", "conn-2", {
+      signer: testSigner,
+      fetcher: async () => Response.json({}),
+    }),
+    /invalid template list/u,
+  );
 });

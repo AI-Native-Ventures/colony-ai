@@ -17,6 +17,11 @@ import {
   type WhatsAppTemplate,
 } from "./whatsappOutreachModels";
 import { WhatsAppNumbersSection } from "./WhatsAppNumbersSection";
+import {
+  whatsappCapTotal,
+  whatsappCompanyNoticesApply,
+  whatsappHasPerNumberCaps,
+} from "./whatsappNumbers";
 import { WhatsAppTemplatesSection } from "./WhatsAppTemplatesSection";
 import { WhatsAppPendingBatches } from "./WhatsAppPendingBatches";
 import { WhatsAppSafetySettings } from "./WhatsAppSafetySettings";
@@ -93,6 +98,8 @@ export function WhatsAppSettingsPanel() {
   const invalidate = useInvalidateWhatsAppQueries();
   const command = useWhatsAppCommand();
   const [busy, setBusy] = React.useState(false);
+  // "Syncing" is only the owner's own sync, never a background refresh of the list.
+  const [syncingTemplates, setSyncingTemplates] = React.useState(false);
   const [error, setError] = React.useState("");
   const [success, setSuccess] = React.useState("");
   const [capDraft, setCapDraft] = React.useState<string | null>(null);
@@ -104,11 +111,31 @@ export function WhatsAppSettingsPanel() {
 
   const status = statusQuery.data;
   const templates = templatesQuery.data ?? status?.templates ?? [];
+  // With a cap per number the company line is the total of every number's cap and the single
+  // company cap field goes away. An older relay keeps the one company cap.
+  const perNumberCaps = status
+    ? whatsappHasPerNumberCaps(status.numbers, status.numbersReported)
+    : false;
+  const capTotal = status
+    ? perNumberCaps
+      ? whatsappCapTotal(status.numbers)
+      : status.dailyNewChatCap
+    : 0;
+  // The 1,000 limit is one number's cap; the total of several may be higher.
   const progress = status
-    ? getWhatsAppDailyCapProgress(
-        status.newChatsSentToday,
-        status.dailyNewChatCap,
-      )
+    ? perNumberCaps
+      ? {
+          sent: status.newChatsSentToday,
+          cap: capTotal,
+          percentage:
+            capTotal === 0
+              ? 0
+              : Math.min(
+                  100,
+                  Math.round((status.newChatsSentToday / capTotal) * 100),
+                ),
+        }
+      : getWhatsAppDailyCapProgress(status.newChatsSentToday, capTotal)
     : null;
 
   React.useEffect(() => {
@@ -288,6 +315,7 @@ export function WhatsAppSettingsPanel() {
     setError("");
     setSuccess("");
     setBusy(true);
+    setSyncingTemplates(true);
     try {
       const synced = await loadWhatsAppTemplates(relayUrl, true);
       queryClient.setQueryData(
@@ -304,6 +332,7 @@ export function WhatsAppSettingsPanel() {
       );
     } finally {
       setBusy(false);
+      setSyncingTemplates(false);
     }
   }
 
@@ -655,7 +684,7 @@ export function WhatsAppSettingsPanel() {
                     currentPubkey,
                   })}
                 </p>
-              ) : status.pauseReason ? (
+              ) : status.pauseReason && whatsappCompanyNoticesApply(status) ? (
                 <p className="c3wa-pause-reason">{status.pauseReason}</p>
               ) : null}
               <div className="c3wa-send-approval">
@@ -693,40 +722,45 @@ export function WhatsAppSettingsPanel() {
                   <span style={{ width: `${progress?.percentage ?? 0}%` }} />
                 </div>
                 <p id="wa-cap-progress">
-                  Replies are never capped. New chats over the cap wait for
-                  tomorrow.
+                  {perNumberCaps
+                    ? "The total of every number's cap. Set each cap from its number's menu. Replies are never capped."
+                    : "Replies are never capped. New chats over the cap wait for tomorrow."}
                 </p>
               </div>
-              <form
-                className="c3wa-cap-form"
-                onSubmit={(event) => void saveCap(event)}
-              >
-                <div className="c3wa-cap-copy">
-                  <label htmlFor="wa-daily-cap">Daily cap on new chats</label>
-                  <span>Starts at 30. Change it any time.</span>
-                </div>
-                <div className="c3wa-cap-control">
-                  <input
-                    aria-describedby="wa-cap-progress"
-                    data-testid="whatsapp-daily-cap"
-                    id="wa-daily-cap"
-                    inputMode="numeric"
-                    max={1000}
-                    min={0}
-                    onChange={(event) => setCapDraft(event.currentTarget.value)}
-                    type="number"
-                    value={capDraft ?? status.dailyNewChatCap}
-                  />
-                  <Button
-                    disabled={!canManage || busy}
-                    size="sm"
-                    type="submit"
-                    variant="outline"
-                  >
-                    Save cap
-                  </Button>
-                </div>
-              </form>
+              {perNumberCaps ? null : (
+                <form
+                  className="c3wa-cap-form"
+                  onSubmit={(event) => void saveCap(event)}
+                >
+                  <div className="c3wa-cap-copy">
+                    <label htmlFor="wa-daily-cap">Daily cap on new chats</label>
+                    <span>Starts at 30. Change it any time.</span>
+                  </div>
+                  <div className="c3wa-cap-control">
+                    <input
+                      aria-describedby="wa-cap-progress"
+                      data-testid="whatsapp-daily-cap"
+                      id="wa-daily-cap"
+                      inputMode="numeric"
+                      max={1000}
+                      min={0}
+                      onChange={(event) =>
+                        setCapDraft(event.currentTarget.value)
+                      }
+                      type="number"
+                      value={capDraft ?? status.dailyNewChatCap}
+                    />
+                    <Button
+                      disabled={!canManage || busy}
+                      size="sm"
+                      type="submit"
+                      variant="outline"
+                    >
+                      Save cap
+                    </Button>
+                  </div>
+                </form>
+              )}
               <div
                 className="c3wa-plan-reserve"
                 data-testid="ai-plan-reserve-setting"
@@ -838,10 +872,12 @@ export function WhatsAppSettingsPanel() {
           <WhatsAppTemplatesSection
             busy={busy}
             canManage={canManage}
+            mergedTemplates={templates}
+            numbers={status.numbers}
+            numbersReported={status.numbersReported}
             onRename={renameTemplate}
             onSync={() => void syncTemplates()}
-            syncing={templatesQuery.isFetching}
-            templates={templates}
+            syncing={syncingTemplates}
           />
 
           <div className="c3wa-disconnect-row">

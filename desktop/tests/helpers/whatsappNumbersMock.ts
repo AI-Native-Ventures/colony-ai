@@ -25,6 +25,25 @@ export type WhatsAppNumbersMockOptions = {
   numberOverrides?: Record<string, Partial<MockNumberFields>>;
   endpointsMissing?: boolean;
   oldRelay?: boolean;
+  /**
+   * The relay gives every number its own daily cap (SPEC addendum 3): each number carries
+   * `dailyNewChatCap` and `newChatsLeftToday`, and `numberCap` events set one number's cap.
+   * Left out, the relay answers like 3.0.84, with one company cap.
+   */
+  perNumberCaps?: boolean;
+  /**
+   * The relay answers templates per number (SPEC addendum 4): the merged list carries
+   * `numbers: [{connectionId, status}]` and `connectionId` returns that number's own list.
+   */
+  perNumberTemplates?: boolean;
+  /**
+   * With `perNumberTemplates`: the template names APPROVED on a number, by connection id. Other
+   * templates on that number read PENDING, and an empty list gives that number no templates.
+   * A number not listed has every template approved.
+   */
+  approvedTemplates?: Record<string, string[]>;
+  /** A company-level "Quality rating is RED" banner, as the relay sends beside sending numbers. */
+  redBanner?: boolean;
 };
 
 export const NUMBERS_HORIZON_WABA = "919123577651781";
@@ -56,6 +75,7 @@ type MockNumberFields = {
   pauseDetail: string | null;
   newChatsSentToday: number;
   templatesApproved: number;
+  dailyNewChatCap: number;
 };
 type MockNumber = MockNumberFields;
 
@@ -98,6 +118,7 @@ export async function installWhatsAppNumbersMock(
         pauseDetail: "Meta paused this number. Its quality rating is Red.",
         newChatsSentToday: 0,
         templatesApproved: 12,
+        dailyNewChatCap: 100,
       };
       const own = seed.othersIn === "own-accounts";
       const signal = (
@@ -124,6 +145,8 @@ export async function installWhatsAppNumbersMock(
           newChatsSentToday: fresh ? 0 : today,
           // A new account has no templates until Colony copies them.
           templatesApproved: seed.start === "five" ? 12 : 0,
+          // A number added later starts at 30, one already working at the company's 100.
+          dailyNewChatCap: seed.start === "five" ? 100 : 30,
         };
       };
       const sharedWaba =
@@ -240,6 +263,29 @@ export async function installWhatsAppNumbersMock(
         };
       };
 
+      const redBanner = {
+        pauseReason: "Quality rating is RED. Sending stopped.",
+        issues: [
+          {
+            code: "quality_red",
+            message: "Quality rating is RED. Sending stopped.",
+            at: "2026-11-30T08:00:00Z",
+          },
+        ],
+        sendHealth: {
+          code: "quality_red",
+          message: "Meta's rating follows how people reacted to your messages.",
+          banner:
+            "WhatsApp is not sending. Meta rates this number's quality as low (RED).",
+          fixSteps: ["Open WhatsApp Manager, then Phone numbers."],
+          fixUrl: null,
+          at: null,
+          paused: true,
+          resumeRequestedAt: null,
+          waitingCount: 0,
+        },
+      };
+
       window.__BUZZ_E2E_WHATSAPP__ = async (request) => {
         const missing = seed.endpointsMissing || seed.oldRelay;
         if (request.action === "post") {
@@ -348,16 +394,68 @@ export async function installWhatsAppNumbersMock(
                   first?.displayPhoneNumber ?? result.displayPhoneNumber,
                 verifiedName: first?.verifiedName ?? result.verifiedName,
                 quality: first?.quality ?? null,
-                dailyNewChatCap:
-                  seed.start === "five" ? 500 : result.dailyNewChatCap,
+                dailyNewChatCap: seed.perNumberCaps
+                  ? list
+                      .filter((item) => item.sending)
+                      .reduce((sum, item) => sum + item.dailyNewChatCap, 0)
+                  : seed.start === "five"
+                    ? 500
+                    : result.dailyNewChatCap,
                 newChatsSentToday: total,
                 sendingPaused:
                   result.sendingPaused === true ||
                   !list.some((item) => item.sending),
+                ...(seed.redBanner ? redBanner : {}),
                 numbers: clone(list).map((item) => {
                   const { phoneNumberId: _phone, ...rest } = item;
-                  return rest;
+                  if (!seed.perNumberCaps) {
+                    const { dailyNewChatCap: _cap, ...older } = rest;
+                    return older;
+                  }
+                  return {
+                    ...rest,
+                    newChatsLeftToday: Math.max(
+                      0,
+                      item.dailyNewChatCap - item.newChatsSentToday,
+                    ),
+                  };
                 }),
+              };
+            }
+            case "templates": {
+              if (!seed.perNumberTemplates) return result;
+              const merged = Array.isArray(result.templates)
+                ? (result.templates as Array<Record<string, unknown>>)
+                : [];
+              const statusOn = (
+                connectionId: string,
+                template: Record<string, unknown>,
+              ) => {
+                const approved = seed.approvedTemplates[connectionId];
+                if (!approved) return String(template.status);
+                return approved.includes(String(template.name))
+                  ? "APPROVED"
+                  : "PENDING";
+              };
+              if (typeof body.connectionId === "string") {
+                const connectionId = body.connectionId;
+                const approved = seed.approvedTemplates[connectionId];
+                if (approved && approved.length === 0) return { templates: [] };
+                return {
+                  templates: merged.map((template) => ({
+                    ...template,
+                    status: statusOn(connectionId, template),
+                  })),
+                };
+              }
+              return {
+                templates: merged.map((template) => ({
+                  ...template,
+                  numbers: numbersState.numbers.map((item) => ({
+                    connectionId: item.connectionId,
+                    status: statusOn(item.connectionId, template),
+                  })),
+                })),
               };
             }
             case "contacts":
@@ -381,6 +479,23 @@ export async function installWhatsAppNumbersMock(
 
         const outcome = await base(request);
         const body = request.body ?? {};
+        if (request.kind === 47051 && seed.perNumberCaps) {
+          const one = body.numberCap as
+            | { connectionId?: unknown; dailyNewChatCap?: unknown }
+            | undefined;
+          if (one && typeof one.dailyNewChatCap === "number") {
+            const target = numbersState.numbers.find(
+              (item) => item.connectionId === one.connectionId,
+            );
+            if (target) target.dailyNewChatCap = one.dailyNewChatCap;
+          }
+          // The legacy company field sets the cap on every number.
+          if (typeof body.dailyNewChatCap === "number") {
+            for (const item of numbersState.numbers) {
+              item.dailyNewChatCap = body.dailyNewChatCap;
+            }
+          }
+        }
         if (request.kind === 47051 && typeof body.numberPause === "object") {
           const pause = body.numberPause as {
             connectionId?: unknown;
@@ -418,6 +533,10 @@ export async function installWhatsAppNumbersMock(
         basheer: NUMBERS_WABA_BASHEER,
       },
       freshAccounts: options.freshAccounts === true,
+      perNumberCaps: options.perNumberCaps === true,
+      perNumberTemplates: options.perNumberTemplates === true,
+      approvedTemplates: options.approvedTemplates ?? {},
+      redBanner: options.redBanner === true,
       numberOverrides: options.numberOverrides ?? {},
       numbers: {
         horizon: NUMBER_HORIZON,
