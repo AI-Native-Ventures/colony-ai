@@ -774,10 +774,7 @@ export function createDiscoveryController(
     additionalBudgetUsd?: number,
     additionalTarget = 0,
   ): Promise<void> {
-    if (
-      additionalTarget !== 0 &&
-      !validFindMoreCount(additionalTarget)
-    ) {
+    if (additionalTarget !== 0 && !validFindMoreCount(additionalTarget)) {
       throw new Error("Choose 1 to 2,000 more prospects.");
     }
     const target = findCampaign(state, campaignId);
@@ -840,8 +837,7 @@ export function createDiscoveryController(
         exhausted: false,
         endReason: null,
         endNote: null,
-        pagesInRound:
-          additionalTarget > 0 ? 0 : campaign.pagesInRound,
+        pagesInRound: additionalTarget > 0 ? 0 : campaign.pagesInRound,
         nearbyApproved: campaign.nearbyApproved || additionalTarget > 0,
         skip: cursorState.skip,
         tagCursors: cursorState.tagCursors,
@@ -930,9 +926,7 @@ export function createDiscoveryController(
       continueCampaign(campaignId, additionalBudgetUsd),
     findMoreFor: (campaignId, additionalTarget) => {
       if (!validFindMoreCount(additionalTarget)) {
-        return Promise.reject(
-          new Error("Choose 1 to 2,000 more prospects."),
-        );
+        return Promise.reject(new Error("Choose 1 to 2,000 more prospects."));
       }
       return continueCampaign(campaignId, undefined, additionalTarget);
     },

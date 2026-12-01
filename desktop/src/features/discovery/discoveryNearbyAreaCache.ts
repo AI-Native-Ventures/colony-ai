@@ -3,7 +3,7 @@ import type { DiscoveryLocation } from "./discoveryLocation";
 /** Caps memory used by the derived nearest-place orderings. */
 export const MAX_CACHED_NEARBY_AREA_SELECTIONS = 16;
 
-let nearbyAreasBySelection = new Map<
+const nearbyAreasBySelection = new Map<
   DiscoveryLocation,
   readonly DiscoveryLocation[]
 >();

@@ -682,7 +682,10 @@ test("Find more raises a completed target and starts a fresh bounded round in th
   await controller.findMoreFor(started.id, 25);
   await controller.whenIdle();
 
-  assert.deepEqual(log.searches.map((request) => request.skip), [0, 20, 40]);
+  assert.deepEqual(
+    log.searches.map((request) => request.skip),
+    [0, 20, 40],
+  );
   assert.equal(controller.getCampaigns().length, 1);
   const foundMore = controller.getCurrent();
   assert.equal(foundMore.id, started.id);

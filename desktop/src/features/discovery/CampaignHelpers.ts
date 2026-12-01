@@ -73,8 +73,10 @@ export function canFindMore(campaign: DiscoveryCampaign): boolean {
 export function findMoreAreaPreview(
   campaign: Pick<DiscoveryCampaign, "suburbsLeft" | "nearbyAreasLeft">,
 ): string[] {
-  return [...(campaign.suburbsLeft ?? []), ...(campaign.nearbyAreasLeft ?? [])]
-    .slice(0, 6);
+  return [
+    ...(campaign.suburbsLeft ?? []),
+    ...(campaign.nearbyAreasLeft ?? []),
+  ].slice(0, 6);
 }
 
 function counted(count: number, one: string, many: string): string {

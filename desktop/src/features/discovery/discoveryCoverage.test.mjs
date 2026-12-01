@@ -1,20 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  advanceCoverage,
-  MAX_COVERAGE_STREAMS,
-} from "./discoveryCoverage.ts";
+import { advanceCoverage, MAX_COVERAGE_STREAMS } from "./discoveryCoverage.ts";
 
 test("coverage moves an updated area to the newest slot and stays bounded", () => {
   let coverage = [];
   for (let index = 0; index < MAX_COVERAGE_STREAMS + 10; index += 1) {
-    coverage = advanceCoverage(
-      coverage,
-      `query-${index}`,
-      20,
-      null,
-    );
+    coverage = advanceCoverage(coverage, `query-${index}`, 20, null);
   }
 
   assert.equal(coverage.length, MAX_COVERAGE_STREAMS);

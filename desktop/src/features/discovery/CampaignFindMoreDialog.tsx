@@ -27,9 +27,7 @@ function areaLabel(label: string): string {
   const parts = label.split(",").map((part) => part.trim());
   const name = shortAreaName(label);
   const province =
-    parts.at(-1)?.toLocaleLowerCase() === "south africa"
-      ? parts.at(-2)
-      : null;
+    parts.at(-1)?.toLocaleLowerCase() === "south africa" ? parts.at(-2) : null;
   return province ? `${name}, ${province}` : name;
 }
 

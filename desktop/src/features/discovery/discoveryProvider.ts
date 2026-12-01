@@ -208,10 +208,7 @@ export type DiscoveryCampaignProvider = {
     additionalBudgetUsd?: number,
   ) => Promise<void>;
   /** Raises the target and starts one bounded, explicitly approved round. */
-  findMoreFor: (
-    campaignId: string,
-    additionalTarget: number,
-  ) => Promise<void>;
+  findMoreFor: (campaignId: string, additionalTarget: number) => Promise<void>;
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   cancel: () => Promise<void>;

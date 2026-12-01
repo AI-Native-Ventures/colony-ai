@@ -31,9 +31,7 @@ export const DEFAULT_FIND_MORE_COUNT = 100;
 export const MAX_FIND_MORE_COUNT = 2_000;
 
 export function validFindMoreCount(count: number): boolean {
-  return (
-    Number.isInteger(count) && count >= 1 && count <= MAX_FIND_MORE_COUNT
-  );
+  return Number.isInteger(count) && count >= 1 && count <= MAX_FIND_MORE_COUNT;
 }
 
 /** What the owner is charged: new prospects only, never results they own. */
@@ -308,7 +306,8 @@ export function continuationFor(
     ),
   );
   const activeArea = inSearchArea(campaign).location;
-  const lastSearchedArea = campaign.pageLog.at(-1)?.area ??
+  const lastSearchedArea =
+    campaign.pageLog.at(-1)?.area ??
     (campaign.pageLog.length ? campaign.location : null);
   const queuedArea =
     !ranOut &&

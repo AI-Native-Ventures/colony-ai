@@ -277,9 +277,13 @@ test("the owner's Gauteng campaign at 82 of 1,000 offers an unsearched real town
   };
   const { controller, log } = harness({
     search: (request) => {
-      const response = request.location === GAUTENG
-        ? page(provinceResults[request.query.toLowerCase()] ?? [], request.skip)
-        : page([], request.skip);
+      const response =
+        request.location === GAUTENG
+          ? page(
+              provinceResults[request.query.toLowerCase()] ?? [],
+              request.skip,
+            )
+          : page([], request.skip);
       return { ...response, estimatedCostUsd: 0.6 };
     },
   });

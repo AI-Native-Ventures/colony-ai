@@ -107,10 +107,7 @@ test("a campaign searches its chosen place until it moves to a nearby area", () 
 
   const second = inSearchArea(campaign(2));
   assert.equal(second.location, "Empangeni, Bay of Plenty, New Zealand");
-  assert.equal(
-    second.locationSelection.latitude,
-    -37.762,
-  );
+  assert.equal(second.locationSelection.latitude, -37.762);
   assert.equal(
     second.locationSelection.nearby,
     undefined,
@@ -173,9 +170,12 @@ test("South African suburb, city, and province searches use real nearby places",
       assert.ok(distances[index - 1] <= distances[index], selected.label);
     }
 
-    const placeKeys = available
-      .slice(0, 100)
-      .map((place) => `${shortAreaName(place.label).toLowerCase()}|${place.region}`);
+      const placeKeys = available
+        .slice(0, 100)
+        .map(
+          (place) =>
+            `${shortAreaName(place.label).toLowerCase()}|${place.region}`,
+        );
     assert.equal(new Set(placeKeys).size, placeKeys.length, selected.label);
   }
 });
@@ -197,15 +197,14 @@ test("South African nearby searches omit the selected and in-place areas", () =>
   assert.ok(
     cityNearby.every((place) => shortAreaName(place.label) !== "Johannesburg"),
   );
-  assert.ok(
-    cityNearby.every(
-      (place) => !cityAreas.has(`${shortAreaName(place.label)}|${place.region}`),
-    ),
-  );
-  assert.ok(
-    provinceNearby.every(
-      (place) => shortAreaName(place.label) !== "Gauteng",
-    ),
+    assert.ok(
+      cityNearby.every(
+        (place) =>
+          !cityAreas.has(`${shortAreaName(place.label)}|${place.region}`),
+      ),
+    );
+    assert.ok(
+      provinceNearby.every((place) => shortAreaName(place.label) !== "Gauteng"),
   );
   assert.ok(
     provinceNearby.every(
@@ -261,15 +260,19 @@ test("the active but unsearched in-place area is first in the continuation previ
     skip: 20,
     tagCursors: [],
     coverage: [],
-    pageLog: [
-      { page: 1, area: GAUTENG.label },
-    ],
+    pageLog: [{ page: 1, area: GAUTENG.label }],
   };
 
   const continuation = continuationFor(current, 100);
 
-  assert.equal(inSearchArea(current).location, "Johannesburg, Gauteng, South Africa");
-  assert.equal(continuation.nextAreas[0], "Johannesburg, Gauteng, South Africa");
+  assert.equal(
+    inSearchArea(current).location,
+    "Johannesburg, Gauteng, South Africa",
+  );
+  assert.equal(
+    continuation.nextAreas[0],
+    "Johannesburg, Gauteng, South Africa",
+  );
   assert.ok(continuation.nextAreas.some((area) => area.includes("Gauteng")));
 });
 

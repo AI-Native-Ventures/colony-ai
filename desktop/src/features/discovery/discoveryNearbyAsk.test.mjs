@@ -293,7 +293,11 @@ test("one yes continues in the same campaign through the nearby areas, nearest f
     [FIRST_NEARBY, SECOND_NEARBY],
     "the nearest area ran out and the second followed without another question",
   );
-  assert.equal(pagesAsked(log, FIRST_NEARBY)[0], 0, "a new area starts at page 1");
+  assert.equal(
+    pagesAsked(log, FIRST_NEARBY)[0],
+    0,
+    "a new area starts at page 1",
+  );
   assert.equal(pagesAsked(log, SECOND_NEARBY)[0], 0);
   assert.deepEqual(
     paused.areasSearched,
@@ -407,7 +411,11 @@ test("when every nearby area has run out too, the search says so and offers noth
   assert.equal(done.status, "complete");
   assert.equal(done.endReason, "provider_end");
   assert.equal(done.count, 167);
-  assert.deepEqual(areasAsked(log).slice(1), [NON_ZA_FIRST, NON_ZA_SECOND, NON_ZA_THIRD]);
+  assert.deepEqual(areasAsked(log).slice(1), [
+    NON_ZA_FIRST,
+    NON_ZA_SECOND,
+    NON_ZA_THIRD,
+  ]);
   assert.deepEqual(done.nearbyAreasLeft, []);
   const ask = controller.getContinuation();
   assert.equal(ask.state, "unavailable");

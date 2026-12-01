@@ -369,9 +369,7 @@ function createReferenceDiscoveryProvider(
       update({
         ...campaign,
         target: campaign.target + additionalTarget,
-        budgetUsd: providerBudgetForTarget(
-          campaign.target + additionalTarget,
-        ),
+        budgetUsd: providerBudgetForTarget(campaign.target + additionalTarget),
         status: "running",
       });
       advanceProgress(campaign.id);

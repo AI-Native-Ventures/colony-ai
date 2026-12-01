@@ -29,5 +29,7 @@ test("GeoNames includes real Gauteng places for the owner campaign", () => {
 
   assert.ok(gauteng.some((place) => place.label.startsWith("Roodepoort,")));
   assert.ok(gauteng.some((place) => place.label.startsWith("Benoni,")));
-  assert.ok(gauteng.every((place) => place.label.endsWith("Gauteng, South Africa")));
+  assert.ok(
+    gauteng.every((place) => place.label.endsWith("Gauteng, South Africa")),
+  );
 });

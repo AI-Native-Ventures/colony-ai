@@ -294,7 +294,9 @@ test("results already in Leads are not charged, and Find more raises the same ca
   await expect(page.getByText("Found 11 of 100", { exact: true })).toBeVisible({
     timeout: 20_000,
   });
-  await expect(page.getByText("11 of 100 found", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("11 of 100 found", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByText("Search complete", { exact: true })).toHaveCount(
     0,
   );
@@ -473,7 +475,9 @@ test("the Find more box lists nearest unsearched places and lets the owner chang
   });
   await expect(amount).toHaveValue("100");
   await expect(findMore.getByText("Target becomes 200.")).toBeVisible();
-  const nextAreas = findMore.getByTestId("find-more-next-areas").getByRole("listitem");
+  const nextAreas = findMore
+    .getByTestId("find-more-next-areas")
+    .getByRole("listitem");
   await expect(nextAreas.nth(0)).toContainText("Aston Manor, Gauteng");
   await expect(nextAreas.nth(1)).toContainText("Birchleigh, Gauteng");
   await amount.fill("20");
@@ -486,7 +490,9 @@ test("the Find more box lists nearest unsearched places and lets the owner chang
   await expect(page.getByText("Found 62 of 120", { exact: true })).toBeVisible({
     timeout: 20_000,
   });
-  await expect(page.getByText("62 of 120 found", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("62 of 120 found", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: /Find more/ })).toBeVisible();
   const areas: string[] = [];
   for (const call of await searchCalls(page)) {
@@ -507,7 +513,9 @@ test("the Find more box lists nearest unsearched places and lets the owner chang
   expect(after?.campaigns[0]?.spentUsd).toBe(0.42);
   expect(after?.campaigns[0]?.pagesInRound).toBe(5);
   await expect(page.getByRole("link", { name: "Prospects 62" })).toBeVisible();
-  await expect(page.getByText(/Search cost.*US\$1\.86.*US\$3\.60 approved/)).toBeVisible();
+  await expect(
+    page.getByText(/Search cost.*US\$1\.86.*US\$3\.60 approved/),
+  ).toBeVisible();
 });
 
 test("a whole city runs out: the search goes on suburb by suburb inside it, and asks only to go further", async ({
@@ -619,13 +627,19 @@ test("a whole city runs out: the search goes on suburb by suburb inside it, and 
   // Find more raises the target. The same search finishes Randburg, reaches
   // Soweto, then spends the three newly approved pages inside the city.
   const findMore = await openFindMoreDialog(page);
-  const nextAreas = findMore.getByTestId("find-more-next-areas").getByRole("listitem");
+  const nextAreas = findMore
+    .getByTestId("find-more-next-areas")
+    .getByRole("listitem");
   await expect(nextAreas.first()).toContainText("Soweto, Gauteng");
   await startFindMore(findMore, 28, 128);
-  await expect(page.getByText("Found 102 of 128", { exact: true })).toBeVisible({
+  await expect(
+    page.getByText("Found 102 of 128", { exact: true }),
+  ).toBeVisible({
     timeout: 20_000,
   });
-  await expect(page.getByText("102 of 128 found", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("102 of 128 found", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByText(/Johannesburg \+/)).toBeVisible();
   await expect(page.getByRole("button", { name: /Find more/ })).toBeVisible();
   const stored = await campaignStorage(page);
