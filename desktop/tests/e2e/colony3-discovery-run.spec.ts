@@ -292,7 +292,9 @@ test.describe("Real discovery run", () => {
 
     // Both searches are in the campaigns list.
     await goTo(page, "/discovery");
-    await page.getByRole("button", { name: /All campaigns/ }).click();
+    await page
+      .getByRole("button", { name: /^Campaigns( · [\d,]+ running)?$/ })
+      .click();
     await expect(page.getByTestId("discovery-campaigns-page")).toBeVisible();
     await expect(page.getByTestId("discovery-campaign-row")).toHaveCount(2);
   });

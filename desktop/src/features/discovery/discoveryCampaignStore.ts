@@ -41,8 +41,8 @@ const MAX_TOP_FITS = 5;
 const MAX_PENDING_PLACES = 50;
 const STORE_VERSION = 4;
 /**
- * Provider ids a campaign remembers, to tell its own repeats apart. A city
- * searched suburb by suburb sees far more than one search's 400 places.
+ * Provider ids a campaign remembers, to tell its own repeats apart. A city or
+ * province searched by in-place area can see far more than one search's 400.
  */
 export const MAX_SEEN_PROVIDER_PLACE_IDS = 2_000;
 // Three tag streams for each of the chosen place and its six nearby areas.
@@ -81,8 +81,8 @@ export type CampaignInternals = {
   areaIndex: number;
   /**
    * While the chosen place is searched (`areaIndex` 0): 0 is the whole place,
-   * k is the k-th suburb of a big city. Campaigns saved before 18 Nov 2026
-   * lack it and read as 0. See `discoveryCityAreas.ts`.
+   * k is the k-th in-place area, such as a city suburb or province town.
+   * Campaigns saved before 18 Nov 2026 lack it and read as 0.
    */
   suburbIndex: number;
   /**

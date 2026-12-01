@@ -611,7 +611,7 @@ function PlaybackSpeedControl({
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        className="w-28 border-white/10 bg-black/85 p-1 text-white backdrop-blur-xl"
+        className="w-28 border-white/10 bg-black p-1 text-white"
         data-testid={`${testId}-menu`}
         side="top"
         sideOffset={8}

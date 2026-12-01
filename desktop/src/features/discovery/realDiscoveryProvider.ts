@@ -464,7 +464,7 @@ export function createDiscoveryController(
         const campaign = findCampaign(state, run.campaignId);
         if (!campaign) return;
         // The search ran out before the target: the next word, the next
-        // suburb of the chosen city, or (after a yes) the next nearby area.
+        // in-place area, or (after a yes) the next nearby area.
         if (nextSearchFor(campaign, coveredQuery)) {
           ahead.stop(campaign.id);
           patch(run.campaignId, (it) => nextSearchFor(it, coveredQuery) ?? it);
@@ -812,8 +812,8 @@ export function createDiscoveryController(
             tagCursors: [...fresh.tagCursors],
             coverage: fresh.coverage.map((entry) => ({ ...entry })),
           };
-    // Continuing a campaign whose area ran out is the owner's yes to nearby;
-    // an older campaign that ran out on the whole city goes on to its suburbs.
+    // Continuing after nearby areas ran out needs the owner's yes. An older
+    // campaign whose selected place ran out goes on to its in-place areas.
     const suburbs = (freshContinuation.suburbs?.length ?? 0) > 0;
     const nearby = (freshContinuation.nearbyAreas?.length ?? 0) > 0;
     if (nearby || suburbs) ahead.stop(fresh.id);
