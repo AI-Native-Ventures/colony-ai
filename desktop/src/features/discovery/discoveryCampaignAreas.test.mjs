@@ -170,12 +170,12 @@ test("South African suburb, city, and province searches use real nearby places",
       assert.ok(distances[index - 1] <= distances[index], selected.label);
     }
 
-      const placeKeys = available
-        .slice(0, 100)
-        .map(
-          (place) =>
-            `${shortAreaName(place.label).toLowerCase()}|${place.region}`,
-        );
+    const placeKeys = available
+      .slice(0, 100)
+      .map(
+        (place) =>
+          `${shortAreaName(place.label).toLowerCase()}|${place.region}`,
+      );
     assert.equal(new Set(placeKeys).size, placeKeys.length, selected.label);
   }
 });
@@ -197,14 +197,14 @@ test("South African nearby searches omit the selected and in-place areas", () =>
   assert.ok(
     cityNearby.every((place) => shortAreaName(place.label) !== "Johannesburg"),
   );
-    assert.ok(
-      cityNearby.every(
-        (place) =>
-          !cityAreas.has(`${shortAreaName(place.label)}|${place.region}`),
-      ),
-    );
-    assert.ok(
-      provinceNearby.every((place) => shortAreaName(place.label) !== "Gauteng"),
+  assert.ok(
+    cityNearby.every(
+      (place) =>
+        !cityAreas.has(`${shortAreaName(place.label)}|${place.region}`),
+    ),
+  );
+  assert.ok(
+    provinceNearby.every((place) => shortAreaName(place.label) !== "Gauteng"),
   );
   assert.ok(
     provinceNearby.every(

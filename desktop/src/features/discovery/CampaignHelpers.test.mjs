@@ -189,13 +189,13 @@ test("every other run state keeps its own title", () => {
 
 test("Find more previews in-place areas before nearby areas", () => {
   assert.deepEqual(
-      findMoreAreaPreview({
-        suburbsLeft: ["Benoni, Gauteng, South Africa"],
-        nearbyAreasLeft: [
-          "Springs, Gauteng, South Africa",
-          "Soweto, Gauteng, South Africa",
-        ],
-      }),
+    findMoreAreaPreview({
+      suburbsLeft: ["Benoni, Gauteng, South Africa"],
+      nearbyAreasLeft: [
+        "Springs, Gauteng, South Africa",
+        "Soweto, Gauteng, South Africa",
+      ],
+    }),
     [
       "Benoni, Gauteng, South Africa",
       "Springs, Gauteng, South Africa",
