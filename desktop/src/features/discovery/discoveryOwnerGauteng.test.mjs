@@ -18,6 +18,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { runDescription } from "./CampaignHelpers.ts";
 import { parseStoredState } from "./discoveryCampaignStore.ts";
 import { createDiscoveryController } from "./realDiscoveryProvider.ts";
 
@@ -233,7 +234,7 @@ test("one page of businesses already found does not end a word that has new ones
   );
 });
 
-test("when every word runs out before the target the search ends honestly, each word asked once", async () => {
+test("after province-wide words run out the campaign searches towns within its approved budget", async () => {
   const listed = {
     "furniture upholstery repair": range("A", 1, 12),
     upholsterers: [...range("A", 1, 12), ...range("U", 1, 5)],
@@ -246,24 +247,21 @@ test("when every word runs out before the target the search ends honestly, each 
   await controller.whenIdle();
   const done = controller.getCurrent();
   assert.equal(done.status, "complete");
-  assert.equal(done.count, 12 + 5 + 9);
-  assert.equal(done.endReason, "provider_end");
-  assert.deepEqual(wordsAsked(log), [
+  assert.ok(done.count < done.target);
+  assert.equal(done.endReason, "approved_budget");
+  assert.deepEqual(wordsAsked(log).slice(0, 5), [
     "Furniture Upholstery Repair",
     "upholsterers",
     "furniture reupholstery",
     "furniture repairers",
     "furniture restoration",
   ]);
-  assert.deepEqual(
-    log.searches.map((request) => `${request.query} @${request.skip}`),
-    [
-      "Furniture Upholstery Repair @0",
-      "upholsterers @0",
-      "furniture reupholstery @0",
-      "furniture repairers @0",
-      "furniture restoration @0",
-    ],
-    "five short lists are five requests: none asked twice, none asked ahead",
+  assert.ok(
+    log.searches.some(
+      (request) => request.location === "Johannesburg, Gauteng, South Africa",
+    ),
+    "the campaign enters the province's first town after its broad words run out",
   );
+  assert.ok(done.suburbsLeft.length > 0, "unsearched province areas remain");
+  assert.doesNotMatch(runDescription(done), /Gauteng has no more/);
 });

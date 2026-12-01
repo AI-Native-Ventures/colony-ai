@@ -1,5 +1,6 @@
 import type { StoredCampaign } from "./discoveryCampaignStore";
 import { suburbsOf } from "./discoveryCityAreas";
+import { provinceAreasOf } from "./discoveryProvinceAreas";
 import { distanceKm, type DiscoveryLocation } from "./discoveryLocation";
 import type { DiscoveryCoverage } from "./discoveryProvider";
 import {
@@ -10,14 +11,13 @@ import {
 } from "./discoverySearch";
 
 /**
- * The areas one campaign can search: the place the owner chose, its suburbs
- * when it is a big city (see `discoveryCityAreas.ts`), then the nearby areas
- * offered with it.
+ * The areas one campaign can search: the place the owner chose, its in-place
+ * areas (city suburbs or a province's towns and their listed suburbs), then
+ * the nearby areas offered with it.
  *
- * Suburbs are part of the chosen city, so the run searches them by itself
- * once the whole-city search runs out. A campaign only ever enters a nearby
- * area after the owner said yes. The run never widens the area by itself:
- * when the chosen place and its suburbs run out it stops and asks.
+ * In-place areas are part of the chosen place, so the run searches them by
+ * itself once the whole-place searches run out. A campaign only ever enters a
+ * nearby area after the owner said yes.
  */
 type AreaCampaign = Pick<StoredCampaign, "location" | "locationSelection"> &
   Partial<Pick<StoredCampaign, "areaIndex" | "suburbIndex">>;
@@ -27,9 +27,12 @@ function withoutNearby(place: DiscoveryLocation): DiscoveryLocation {
   return rest;
 }
 
-/** The chosen city's suburbs, in search order; empty for any other place. */
+/** In-place areas in search order: a province's towns or a city's suburbs. */
 export function suburbAreas(campaign: AreaCampaign): DiscoveryLocation[] {
-  return suburbsOf(campaign.locationSelection);
+  const provinceAreas = provinceAreasOf(campaign.locationSelection);
+  return provinceAreas.length
+    ? provinceAreas
+    : suburbsOf(campaign.locationSelection);
 }
 
 function areaName(label: string): string {
@@ -83,7 +86,7 @@ export function inSearchArea<T extends AreaCampaign>(campaign: T): T {
   return { ...campaign, location: area.label, locationSelection: area };
 }
 
-/** 0 while the whole city is searched, k for its k-th suburb. */
+/** 0 while the selected place is searched, k for its k-th in-place area. */
 function suburbIndexOf(campaign: AreaCampaign): number {
   const index = Math.floor(campaign.suburbIndex ?? 0);
   if (!Number.isFinite(index) || index < 0) return 0;
@@ -158,33 +161,32 @@ export function movesToNextArea(campaign: StoredCampaign): boolean {
   );
 }
 
-type SuburbCampaign = AreaCampaign &
+type InPlaceAreaCampaign = AreaCampaign &
   Pick<StoredCampaign, "pickedTags"> &
   Partial<Pick<StoredCampaign, "searchWords" | "wordIndex">>;
 
-/** How many searches one suburb has: one per word, or one for a tagged run. */
-function wordTurns(campaign: SuburbCampaign): number {
+/** How many searches one in-place area has: one per word or one for tags. */
+function wordTurns(campaign: InPlaceAreaCampaign): number {
   if (normalizePickedTags(campaign.pickedTags).length > 0) return 1;
   return Math.max(1, normalizeSearchWords(campaign.searchWords).length);
 }
 
-function wordTurnOf(campaign: SuburbCampaign): number {
+function wordTurnOf(campaign: InPlaceAreaCampaign): number {
   const index = Math.floor(campaign.wordIndex ?? 0);
   if (!Number.isFinite(index) || index < 0) return 0;
   return Math.min(index, wordTurns(campaign) - 1);
 }
 
 /**
- * Where the suburb search goes after the search it is on runs out, or null
- * when nothing is left in the chosen city.
+ * Where in-place area search goes after the current search runs out, or null
+ * when nothing is left in the chosen city or province.
  *
- * The whole city is searched first, with every word (see
- * `discoveryCampaignWords.ts`). Then each word goes through every suburb
- * before the next word starts: a suburb's first word finds mostly businesses
- * not seen yet, while a later word in the same suburb mostly repeats them.
+ * The chosen place is searched with every word first (see
+ * `discoveryCampaignWords.ts`). Then each word goes through every in-place
+ * area before the next word starts.
  */
 export function nextSuburbStep(
-  campaign: SuburbCampaign,
+  campaign: InPlaceAreaCampaign,
 ): { suburbIndex: number; wordIndex: number } | null {
   if (areaIndexOf(campaign) > 0) return null;
   const count = suburbAreas(campaign).length;
@@ -200,40 +202,37 @@ export function nextSuburbStep(
 }
 
 /**
- * Labels of the city's suburbs the campaign has not searched yet, in search
- * order. Empty when the campaign has nothing left to search in the city.
+ * Labels of the in-place areas still ahead in the search order. The cursor is
+ * authoritative so a bounded page log cannot make an old area look unsearched.
  */
 export function suburbsLeft(
-  campaign: SuburbCampaign & Pick<StoredCampaign, "pageLog">,
+  campaign: InPlaceAreaCampaign & Pick<StoredCampaign, "pageLog">,
 ): string[] {
-  if (nextSuburbStep(campaign) === null) return [];
-  const searched = new Set(
-    campaign.pageLog.map((entry) => entry.area ?? campaign.location),
-  );
+  const step = nextSuburbStep(campaign);
+  if (step === null) return [];
   const labels = suburbAreas(campaign).map((place) => place.label);
-  const unsearched = labels.filter((label) => !searched.has(label));
-  return unsearched.length ? unsearched : labels;
+  return labels.slice(step.suburbIndex - 1);
 }
 
-/** How many of the city's suburbs this campaign fetched a page from. */
+/** How many distinct in-place areas this campaign fetched a page from. */
 export function suburbsSearched(
   campaign: AreaCampaign & Pick<StoredCampaign, "pageLog">,
 ): number {
-  const suburbs = new Set(suburbAreas(campaign).map((place) => place.label));
+  const inPlaceAreas = new Set(
+    suburbAreas(campaign).map((place) => place.label),
+  );
   return new Set(
     campaign.pageLog
       .map((entry) => entry.area)
       .filter(
-        (area): area is string => area !== undefined && suburbs.has(area),
+        (area): area is string => area !== undefined && inPlaceAreas.has(area),
       ),
   ).size;
 }
 
 /**
- * Whether a running campaign goes on to its next suburb search now: the
- * search it was on ran out before the target, every word for the whole city
- * is used, and the city has a suburb search left. No yes is needed: the
- * suburbs are inside the place the owner chose.
+ * Whether a running campaign goes on to its next in-place area now. No yes is
+ * needed because these areas are inside the place the owner chose.
  */
 export function movesToNextSuburb(campaign: StoredCampaign): boolean {
   if (
@@ -287,7 +286,7 @@ function freshCursors(
 }
 
 /**
- * The campaign as it starts its next suburb search. A search an earlier
+ * The campaign as it starts its next in-place area search. A search an earlier
  * campaign on this device already covered to its end is entered and left at
  * once, so the run goes on to the one after it.
  */
@@ -297,11 +296,11 @@ export function enterNextSuburb(
 ): StoredCampaign {
   const step = nextSuburbStep(campaign);
   if (!step) return campaign;
-  const suburb = suburbAreas(campaign)[step.suburbIndex - 1];
-  if (!suburb) return campaign;
+  const area = suburbAreas(campaign)[step.suburbIndex - 1];
+  if (!area) return campaign;
   const { skip, tagCursors, hasPage } = freshCursors(
     campaign,
-    suburb,
+    area,
     step.wordIndex,
     covered,
   );
