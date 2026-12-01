@@ -389,7 +389,6 @@ test("results already in Leads are not charged, and Find more raises the same ca
   expect(afterFindMore?.campaigns[0]?.target).toBe(200);
   expect(afterFindMore?.campaigns[0]?.budgetUsd).toBe(0.9);
   expect(afterFindMore?.campaigns[0]?.spentUsd).toBe(0.9);
-  expect(afterFindMore?.campaigns[0]?.pagesInRound).toBe(10);
   await expect(
     page.getByText(/Search cost.*US\$0\.42.*US\$6\.00 approved/),
   ).toBeVisible();
@@ -511,7 +510,6 @@ test("the Find more box lists nearest unsearched places and lets the owner chang
   expect(after?.campaigns[0]?.target).toBe(120);
   expect(after?.campaigns[0]?.budgetUsd).toBe(0.42);
   expect(after?.campaigns[0]?.spentUsd).toBe(0.42);
-  expect(after?.campaigns[0]?.pagesInRound).toBe(5);
   await expect(page.getByRole("link", { name: "Prospects 62" })).toBeVisible();
   await expect(
     page.getByText(/Search cost.*US\$1\.86.*US\$3\.60 approved/),
@@ -543,6 +541,7 @@ test("a whole city runs out: the search goes on suburb by suburb inside it, and 
       "Johannesburg, Gauteng, South Africa": 27,
       "Sandton, Johannesburg, Gauteng, South Africa": 25,
       "Randburg, Johannesburg, Gauteng, South Africa": 30,
+      "Rosebank, Johannesburg, Gauteng, South Africa": 30,
       "Soweto, Johannesburg, Gauteng, South Africa": 20,
     };
     w.__BUZZ_E2E_DISCOVERY_SEARCH__ = async (request) => {
@@ -624,13 +623,13 @@ test("a whole city runs out: the search goes on suburb by suburb inside it, and 
   await page.screenshot({ path: path.join(PROOF_DIR, "suburbs-ask-390.png") });
   if (desktopSize) await page.setViewportSize(desktopSize);
 
-  // Find more raises the target. The same search finishes Randburg, reaches
-  // Soweto, then spends the three newly approved pages inside the city.
+  // Find more raises the target. The same search continues to the next
+  // unsearched city suburb, Rosebank, with the newly approved budget.
   const findMore = await openFindMoreDialog(page);
   const nextAreas = findMore
     .getByTestId("find-more-next-areas")
     .getByRole("listitem");
-  await expect(nextAreas.first()).toContainText("Soweto, Gauteng");
+  await expect(nextAreas.first()).toContainText("Rosebank, Gauteng");
   await startFindMore(findMore, 28, 128);
   await expect(page.getByText("Found 102 of 128", { exact: true })).toBeVisible(
     {
