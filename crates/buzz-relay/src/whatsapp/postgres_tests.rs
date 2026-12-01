@@ -32,9 +32,12 @@ use buzz_core::company_customers::{
     compute_customer_record, customer_d_tag, CustomerSource, ManualState, Milestone, MilestoneKind,
 };
 use buzz_core::kind::{
-    KIND_CUSTOMER_HEAD, KIND_PROSPECT_HEAD, KIND_WHATSAPP_BATCH, KIND_WHATSAPP_BATCH_DECISION,
-    KIND_WHATSAPP_CONTACT_UPDATE, KIND_WHATSAPP_SAFETY_ACTION, KIND_WHATSAPP_SEND_REQUEST,
-    KIND_WHATSAPP_SETTINGS, KIND_WHATSAPP_UNKNOWN_SEND_RECOVERY,
+    KIND_CUSTOMER_HEAD, KIND_OUTREACH_LIST_HEAD, KIND_PROSPECT_HEAD, KIND_WHATSAPP_BATCH,
+    KIND_WHATSAPP_BATCH_DECISION, KIND_WHATSAPP_CONTACT_UPDATE, KIND_WHATSAPP_SAFETY_ACTION,
+    KIND_WHATSAPP_SEND_REQUEST, KIND_WHATSAPP_SETTINGS, KIND_WHATSAPP_UNKNOWN_SEND_RECOVERY,
+};
+use buzz_core::outreach_lists::{
+    outreach_list_d_tag, ListMember, ListSource, ListSourceKind, ListStatus, OutreachListHead,
 };
 use buzz_core::tenant::{CommunityId, TenantContext};
 use buzz_core::whatsapp_stage::WhatsappStage;
@@ -46,6 +49,7 @@ use super::graph::{
 };
 use super::inbound::{load_lead_phone_lookup_paged, LeadPhoneMatch};
 use super::media;
+use super::not_contacted;
 use super::numbers;
 use super::sender;
 use crate::handlers::ingest::{HttpAuthMethod, IngestAuth, IngestError, IngestResult};
@@ -923,6 +927,242 @@ async fn seed_prospect_head_staged(
         .expect("insert prospect head");
     assert!(inserted, "the fixture prospect head is stored");
     prospect_id.to_string()
+}
+
+/// Store a complete relay-authored Outreach list head in its configured private channel.
+async fn seed_outreach_list_head(fx: &Fixture, name: &str, lead_ids: &[Uuid]) {
+    let channel_id = fx.outreach_channel().await;
+    let list_id = Uuid::new_v4();
+    let relay_pubkey = fx.state.relay_keypair.public_key().to_hex();
+    let head = OutreachListHead {
+        schema_version: BUSINESS_RECORD_SCHEMA_VERSION,
+        list_id,
+        name: name.to_owned(),
+        note: None,
+        status: ListStatus::Active,
+        outreach: None,
+        source: ListSource {
+            kind: ListSourceKind::Manual,
+            campaign_id: None,
+        },
+        default_template: None,
+        members: lead_ids
+            .iter()
+            .map(|lead_id| ListMember {
+                lead_id: *lead_id,
+                added_by: relay_pubkey.clone(),
+                added_by_agent: false,
+                added_at: base().timestamp(),
+            })
+            .collect(),
+        created_by: relay_pubkey.clone(),
+        created_by_agent: false,
+        created_at: base().timestamp(),
+        updated_by: relay_pubkey,
+        updated_at: base().timestamp(),
+        source_action_event_id: "0".repeat(64),
+    };
+    let d_tag = outreach_list_d_tag(*fx.community().as_uuid(), list_id);
+    let tags = vec![
+        Tag::parse(["d", d_tag.as_str()]).expect("Outreach list d tag"),
+        Tag::parse(["h", channel_id.to_string().as_str()]).expect("Outreach channel tag"),
+    ];
+    let event = EventBuilder::new(
+        Kind::Custom(KIND_OUTREACH_LIST_HEAD as u16),
+        serde_json::to_string(&head).expect("serialize Outreach list head"),
+    )
+    .tags(tags)
+    .sign_with_keys(&fx.state.relay_keypair)
+    .expect("sign Outreach list head");
+    let (_, inserted) = fx
+        .state
+        .db
+        .replace_parameterized_event(fx.community(), &event, &d_tag, Some(channel_id))
+        .await
+        .expect("insert Outreach list head");
+    assert!(inserted, "the Outreach list head is stored");
+}
+
+async fn seed_linked_contact(fx: &Fixture, wa_id: &str, lead_id: &str) {
+    fx.state
+        .db
+        .whatsapp_ensure_contact(fx.community(), wa_id, Some("Pipeline fixture"))
+        .await
+        .expect("create WhatsApp contact");
+    assert!(fx
+        .state
+        .db
+        .whatsapp_set_lead(fx.community(), wa_id, lead_id)
+        .await
+        .expect("link WhatsApp contact to lead"));
+}
+
+async fn seed_outbound_state(fx: &Fixture, wa_id: &str, state: &str) -> Uuid {
+    let message_id = Uuid::new_v4();
+    let message = buzz_db::whatsapp::NewOutboundMessage {
+        id: message_id,
+        wa_id: wa_id.to_owned(),
+        kind: "template".into(),
+        body: "Hi there".into(),
+        template_name: Some("intro".into()),
+        template_language: Some("en".into()),
+        params: json!([]),
+        state: state.to_owned(),
+        idempotency_key: format!("not-contacted-fixture:{}:{}", wa_id, Uuid::new_v4()),
+        batch_id: None,
+        batch_idx: None,
+        new_chat: false,
+        sender_pubkey: fx.owner.public_key().to_bytes().to_vec(),
+    };
+    assert_eq!(
+        fx.state
+            .db
+            .whatsapp_insert_outbound(fx.community(), &message)
+            .await
+            .expect("insert outbound fixture"),
+        Some(message_id)
+    );
+    message_id
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres and Redis"]
+async fn not_contacted_page_counts_untouched_list_leads_excludes_history_and_dedupes_phones() {
+    // GUARD: the production relay read model derives this column from active lists, active
+    // prospects, normalized phones and WhatsApp's durable queue/contact/stage records.
+    let fx = fixture().await;
+    let mut untouched_ids = Vec::new();
+    let mut untouched_phones = HashSet::new();
+    for index in 0..51 {
+        let phone = format!("+2782000{index:04}");
+        let lead_id = seed_prospect_head(
+            &fx,
+            &phone,
+            &format!("Untouched business {index}"),
+            "active",
+        )
+        .await
+        .parse::<Uuid>()
+        .expect("seeded prospect id");
+        untouched_ids.push(lead_id);
+        untouched_phones.insert(phone);
+    }
+
+    let duplicate_phone = "+27820000000";
+    let duplicate_lead_id = seed_prospect_head(
+        &fx,
+        duplicate_phone,
+        "Duplicate business in another list",
+        "active",
+    )
+    .await
+    .parse::<Uuid>()
+    .expect("duplicate prospect id");
+    let exclusion_fixtures = [
+        ("+27820000101", "Queued business", "queued"),
+        ("+27820000102", "Contacted business", "sent"),
+        ("+27820000103", "Opted out business", "opted_out"),
+        ("+27820000104", "Unreachable business", "not_on_whatsapp"),
+        ("+27820000105", "Other stage business", "other_stage"),
+    ];
+    let mut all_list_members = untouched_ids.clone();
+    let mut exclusion_ids = HashMap::new();
+    for (phone, name, kind) in exclusion_fixtures {
+        let lead_id = seed_prospect_head(&fx, phone, name, "active")
+            .await
+            .parse::<Uuid>()
+            .expect("seeded exclusion prospect id");
+        all_list_members.push(lead_id);
+        exclusion_ids.insert(kind, (phone.trim_start_matches('+').to_owned(), lead_id));
+    }
+    seed_outreach_list_head(&fx, "First-call candidates", &all_list_members).await;
+    seed_outreach_list_head(&fx, "Second list", &[duplicate_lead_id]).await;
+
+    let (queued_wa, queued_lead) = &exclusion_ids["queued"];
+    seed_linked_contact(&fx, queued_wa, &queued_lead.to_string()).await;
+    seed_outbound_state(&fx, queued_wa, "queued").await;
+
+    let (contacted_wa, contacted_lead) = &exclusion_ids["sent"];
+    seed_linked_contact(&fx, contacted_wa, &contacted_lead.to_string()).await;
+    seed_outbound_state(&fx, contacted_wa, "sent").await;
+
+    let (opted_out_wa, opted_out_lead) = &exclusion_ids["opted_out"];
+    seed_linked_contact(&fx, opted_out_wa, &opted_out_lead.to_string()).await;
+    assert!(fx
+        .state
+        .db
+        .whatsapp_opt_out(fx.community(), opted_out_wa, "stop", base())
+        .await
+        .expect("record opt out"));
+
+    let (unreachable_wa, unreachable_lead) = &exclusion_ids["not_on_whatsapp"];
+    seed_linked_contact(&fx, unreachable_wa, &unreachable_lead.to_string()).await;
+    let failed_id = seed_outbound_state(&fx, unreachable_wa, "failed").await;
+    sqlx::query(
+        "UPDATE whatsapp_messages SET error_code = '131026' \
+         WHERE community_id = $1 AND id = $2",
+    )
+    .bind(fx.community().as_uuid())
+    .bind(failed_id)
+    .execute(&fx.pool)
+    .await
+    .expect("mark failed number as unreachable");
+
+    let (staged_wa, staged_lead) = &exclusion_ids["other_stage"];
+    seed_linked_contact(&fx, staged_wa, &staged_lead.to_string()).await;
+    let owner_bytes = fx.owner.public_key().to_bytes();
+    assert!(fx
+        .state
+        .db
+        .whatsapp_set_contact_desk(
+            fx.community(),
+            staged_wa,
+            Some(("replied", &owner_bytes, base())),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("set another pipeline stage"));
+
+    let first_page = not_contacted::page(&fx.state, fx.community(), 50, None, None)
+        .await
+        .expect("read first Not contacted page");
+    assert_eq!(first_page["notContacted"], json!(51));
+    assert_eq!(first_page["leads"].as_array().expect("lead page").len(), 50);
+    let cursor = first_page["nextCursor"].as_str().expect("next cursor");
+
+    let second_page = not_contacted::page(&fx.state, fx.community(), 50, Some(cursor), None)
+        .await
+        .expect("read second Not contacted page");
+    assert_eq!(second_page["notContacted"], json!(51));
+    assert_eq!(second_page["leads"].as_array().expect("lead page").len(), 1);
+    assert!(second_page["nextCursor"].is_null());
+
+    let rows: Vec<&Value> = first_page["leads"]
+        .as_array()
+        .expect("first-page leads")
+        .iter()
+        .chain(second_page["leads"].as_array().expect("second-page leads"))
+        .collect();
+    let actual_phones: HashSet<String> = rows
+        .iter()
+        .map(|row| row["phone"].as_str().expect("normalized phone").to_owned())
+        .collect();
+    let expected_phones: HashSet<String> = untouched_phones
+        .into_iter()
+        .map(|phone| format!("+{}", phone.trim_start_matches('+')))
+        .collect();
+    assert_eq!(actual_phones, expected_phones);
+    let duplicate_phone_rows: Vec<&&Value> = rows
+        .iter()
+        .filter(|row| row["phone"] == "+27820000000")
+        .collect();
+    assert_eq!(duplicate_phone_rows.len(), 1);
+    assert_eq!(
+        duplicate_phone_rows[0]["listNames"],
+        json!(["First-call candidates", "Second list"])
+    );
 }
 
 async fn contact_link_snapshot(
