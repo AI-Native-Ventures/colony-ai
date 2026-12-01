@@ -3,7 +3,10 @@ import type {
   DiscoveryCampaignInput,
   DiscoveryCampaignProvider,
 } from "@/features/discovery/discoveryProvider";
-import { BUDGET_USD_PER_PROSPECT } from "@/features/discovery/discoveryCampaignContinuation";
+import {
+  BUDGET_USD_PER_PROSPECT,
+  validFindMoreCount,
+} from "@/features/discovery/discoveryCampaignContinuation";
 import {
   REFERENCE_DISCOVERY_CAMPAIGN_IDS,
   REFERENCE_AGENTS,
@@ -305,19 +308,22 @@ function createReferenceDiscoveryProvider(
     getCurrent: () => cloneCampaign(current),
     getCampaigns: () =>
       campaigns.map((campaign) => cloneCampaign(campaign) as DiscoveryCampaign),
-    getContinuationFor(campaignId) {
+    getContinuationFor(campaignId, additionalTarget = 0) {
       const campaign = campaignById(campaignId);
       if (
         campaign?.status !== "complete" ||
-        campaign.count >= campaign.target
+        (additionalTarget !== 0 && !validFindMoreCount(additionalTarget))
       ) {
         return null;
       }
+      const remainingTarget =
+        Math.max(0, campaign.target - campaign.count) + additionalTarget;
+      if (remainingTarget === 0) return null;
       return {
         campaignId: campaign.id,
         state: "ready" as const,
         message: null,
-        remainingTarget: campaign.target - campaign.count,
+        remainingTarget,
         pagesAtProviderCeiling: 1,
         spentUsd: campaign.spentUsd ?? 0,
         approvedBudgetUsd: campaign.budgetUsd,
@@ -325,10 +331,16 @@ function createReferenceDiscoveryProvider(
         recommendedAdditionalBudgetUsd: 0,
         estimatedPages: 1,
         estimatedCostUsd: 0,
+        nextAreas: [
+          ...(campaign.suburbsLeft ?? []),
+          ...(campaign.nearbyAreasLeft ?? []),
+        ].slice(0, 6),
       };
     },
-    getContinuation() {
-      return current ? this.getContinuationFor(current.id) : null;
+    getContinuation(additionalTarget) {
+      return current
+        ? this.getContinuationFor(current.id, additionalTarget)
+        : null;
     },
     async continueCampaignFor(campaignId) {
       const campaign = campaignById(campaignId);
@@ -343,6 +355,26 @@ function createReferenceDiscoveryProvider(
     },
     async continueCampaign() {
       if (current) await this.continueCampaignFor(current.id);
+    },
+    async findMoreFor(campaignId, additionalTarget) {
+      const campaign = campaignById(campaignId);
+      if (
+        campaign?.status !== "complete" ||
+        !Number.isInteger(additionalTarget) ||
+        additionalTarget < 1 ||
+        additionalTarget > 2_000
+      ) {
+        throw new Error("Choose 1 to 2,000 more prospects.");
+      }
+      update({
+        ...campaign,
+        target: campaign.target + additionalTarget,
+        budgetUsd: providerBudgetForTarget(
+          campaign.target + additionalTarget,
+        ),
+        status: "running",
+      });
+      advanceProgress(campaign.id);
     },
     async select(campaignId) {
       if (current?.id === campaignId) return;

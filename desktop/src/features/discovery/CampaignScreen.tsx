@@ -31,6 +31,7 @@ import {
   type ProspectFilter,
 } from "./CampaignHelpers";
 import { CampaignDialog, type CampaignDialogMode } from "./CampaignDialogs";
+import { CampaignFindMoreDialog } from "./CampaignFindMoreDialog";
 import {
   DiscoveryCampaignDialog,
   type CampaignFormInput,
@@ -152,6 +153,7 @@ export function CampaignScreen(context: CampaignContext) {
   const [batchDialogOpen, setBatchDialogOpen] = React.useState(false);
   const [minimumFit, setMinimumFit] = React.useState<number | null>(null);
   const [dialogMode, setDialogMode] = React.useState<CampaignDialogMode>(null);
+  const [findMoreOpen, setFindMoreOpen] = React.useState(false);
   const [relatedTypeId, setRelatedTypeId] = React.useState<string | null>(null);
   const [widenPending, setWidenPending] =
     React.useState<PendingCampaign | null>(null);
@@ -741,31 +743,17 @@ export function CampaignScreen(context: CampaignContext) {
     await navigate({ to: "/campaign" });
   }
 
-  async function continueCampaign() {
-    if (!provider) return;
-    try {
-      setError("");
-      setNotice("");
-      await provider.continueCampaign();
-    } catch (continueError) {
-      setError(errorMessage(continueError));
-    }
+  function openFindMore() {
+    setError("");
+    setFindMoreOpen(true);
   }
 
-  async function openFindMore() {
-    if (!provider) return;
-    const next = provider.getContinuation();
-    if (!next) {
-      setError(
-        "This search cannot continue from where it stopped. Retry it, or start a new search.",
-      );
-      return;
-    }
-    if (next.state === "unavailable") {
-      setError(next.message ?? "This search has no next page.");
-      return;
-    }
-    await continueCampaign();
+  async function startFindMore(additionalTarget: number) {
+    if (!provider) throw new Error("The campaign provider is unavailable.");
+    setError("");
+    setNotice("");
+    await provider.findMoreFor(campaign.id, additionalTarget);
+    setFindMoreOpen(false);
   }
 
   const waiting = campaign.status === "running" && campaign.count === 0;
@@ -831,6 +819,7 @@ export function CampaignScreen(context: CampaignContext) {
                   onNewSearch={() => void navigate({ to: "/discovery" })}
                   onOpenDetails={() => setDialogMode("details")}
                   onOpenSettings={() => setDialogMode("settings")}
+                  showFindMore={!allCities}
                   showHeading={!group}
                 />
                 <CampaignQualificationPanel
@@ -1043,6 +1032,15 @@ export function CampaignScreen(context: CampaignContext) {
               }
             : null
         }
+      />
+      <CampaignFindMoreDialog
+        campaign={campaign}
+        getContinuation={(additionalTarget) =>
+          provider.getContinuationFor(campaign.id, additionalTarget)
+        }
+        onClose={() => setFindMoreOpen(false)}
+        onStart={startFindMore}
+        open={findMoreOpen}
       />
       <DiscoveryTypeDetailsDialog
         canFind={Boolean(provider)}

@@ -152,7 +152,7 @@ export function createFetchAhead(): FetchAhead {
     const count = Math.min(
       PREFETCH_PAGES,
       affordable,
-      MAX_PAGES - campaign.pagesFetched,
+      MAX_PAGES - campaign.pagesInRound,
     );
     for (let index = pageInHand ? 1 : 0; index < count; index += 1) {
       const skip = campaign.skip + index * SEARCH_PAGE_SIZE;

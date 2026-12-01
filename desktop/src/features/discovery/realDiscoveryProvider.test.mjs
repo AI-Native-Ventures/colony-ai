@@ -655,6 +655,64 @@ test("Find more needs no new approval and keeps the same campaign instead of cre
   assert.equal(resumed.endReason, "provider_end");
 });
 
+test("Find more raises a completed target and starts a fresh bounded round in the same campaign", async () => {
+  const { controller, log, storageMap } = harness({
+    pages: (request) => {
+      if (request.skip === 0) return page(1, 20, 20);
+      if (request.skip === 20) return page(21, 20, 40);
+      if (request.skip === 40) return page(41, 5, null);
+      assert.fail(`unexpected provider request at skip ${request.skip}`);
+    },
+  });
+  const started = await controller.start({ ...INPUT, target: 20 });
+  await controller.whenIdle();
+
+  const complete = controller.getCurrent();
+  assert.equal(complete.status, "complete");
+  assert.equal(complete.count, 20);
+  assert.equal(complete.endReason, "target_reached");
+  assert.equal(complete.pagesInRound, 1);
+  assert.equal(controller.getContinuationFor(started.id), null);
+
+  const preview = controller.getContinuationFor(started.id, 25);
+  assert.equal(preview.state, "ready");
+  assert.equal(preview.remainingTarget, 25);
+  assert.equal(preview.continuingInArea, INPUT.locationSelection.label);
+  assert.equal(preview.recommendedAdditionalBudgetUsd, 0.12);
+  await controller.findMoreFor(started.id, 25);
+  await controller.whenIdle();
+
+  assert.deepEqual(log.searches.map((request) => request.skip), [0, 20, 40]);
+  assert.equal(controller.getCampaigns().length, 1);
+  const foundMore = controller.getCurrent();
+  assert.equal(foundMore.id, started.id);
+  assert.equal(foundMore.target, 45);
+  assert.equal(foundMore.count, 45);
+  assert.equal(foundMore.budgetUsd, 0.18);
+  assert.equal(foundMore.pagesFetched, 3);
+  assert.equal(foundMore.pagesInRound, 2);
+  assert.equal(foundMore.endReason, "target_reached");
+  assert.equal(stored(storageMap).campaigns[0].pagesInRound, 2);
+});
+
+test("Find more rejects an invalid added target before changing the campaign", async () => {
+  const { controller } = harness();
+  const started = await controller.start({ ...INPUT, target: 1 });
+  await controller.whenIdle();
+  const before = controller.getCurrent();
+
+  await assert.rejects(
+    controller.findMoreFor(started.id, -1),
+    /Choose 1 to 2,000 more prospects\./,
+  );
+  await assert.rejects(
+    controller.findMoreFor(started.id, 0),
+    /Choose 1 to 2,000 more prospects\./,
+  );
+  assert.equal(controller.getCurrent().target, before.target);
+  assert.equal(controller.getCurrent().status, "complete");
+});
+
 test("owner incident: 100 requested where 41 results are already Leads stops to ask, then continues free to the target", async () => {
   // Johannesburg, 12 Nov 2026: 100 results paid for, 41 already in Leads and 9
   // repeats, so 50 new. The owner: results he already has must not use his
@@ -970,7 +1028,7 @@ test("the end note tells why a run finished short, and is empty when the target 
       endReason: "approved_budget",
       pagesFetched: MAX_PAGES,
     }),
-    `This search reached its limit of ${MAX_PAGES} pages. Search a nearby area or use another business type.`,
+    `This search round reached its limit of ${MAX_PAGES} pages. Find more starts another round.`,
   );
   assert.equal(
     buildEndNote({

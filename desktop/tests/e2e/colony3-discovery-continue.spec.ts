@@ -105,6 +105,14 @@ async function installDiscoveryFixture(page: Page) {
     };
     w.__BUZZ_E2E_DISCOVERY_SEARCH__ = async (request) => {
       w.__discoveryCalls?.push(request);
+      if (request.location !== "Kempton Park, Gauteng, South Africa") {
+        return {
+          provider: "outscraper",
+          places: [],
+          estimatedCostUsd: 0.06,
+          nextSkip: null,
+        };
+      }
       const skip = Number(request.skip ?? 0);
       if (skip < 100) {
         return {
@@ -203,6 +211,23 @@ async function approve(dialog: Locator) {
   await dialog.getByRole("button", { name: /Approve & start/ }).click();
 }
 
+async function openFindMoreDialog(page: Page) {
+  await page.getByRole("button", { name: /Find more/ }).click();
+  const dialog = page.getByTestId("campaign-find-more-dialog");
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function startFindMore(dialog: Locator, amount: number, target: number) {
+  const input = dialog.getByRole("spinbutton", {
+    name: "How many more prospects?",
+  });
+  await input.fill(String(amount));
+  await expect(dialog.getByText(`Target becomes ${target}.`)).toBeVisible();
+  await dialog.getByRole("button", { name: "Start" }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
 async function searchCalls(page: Page) {
   return page.evaluate(
     () => (window as DiscoveryWindow).__discoveryCalls ?? [],
@@ -219,8 +244,10 @@ async function campaignStorage(page: Page) {
           currentId: string;
           campaigns: Array<{
             id: string;
+            target: number;
             budgetUsd: number;
             spentUsd: number;
+            pagesInRound: number;
           }>;
         })
       : null;
@@ -242,7 +269,7 @@ test.beforeEach(async ({ page }) => {
   await installDiscoveryImageMocks(page);
 });
 
-test("results already in Leads are not charged, and Find more continues the same campaign without a new approval", async ({
+test("results already in Leads are not charged, and Find more raises the same campaign target", async ({
   page,
 }) => {
   await openDiscovery(page);
@@ -267,6 +294,7 @@ test("results already in Leads are not charged, and Find more continues the same
   await expect(page.getByText("Found 11 of 100", { exact: true })).toBeVisible({
     timeout: 20_000,
   });
+  await expect(page.getByText("11 of 100 found", { exact: true })).toBeVisible();
   await expect(page.getByText("Search complete", { exact: true })).toHaveCount(
     0,
   );
@@ -298,7 +326,7 @@ test("results already in Leads are not charged, and Find more continues the same
   await expect(
     page.getByText("Search nearby areas", { exact: true }),
   ).toHaveCount(0);
-  // The title holds both numbers, so the line under it is only the question.
+  // The run title and meta row both keep the found and requested counts clear.
   await expect(
     page.getByText(/11 prospects found · 100 requested/),
   ).toHaveCount(0);
@@ -316,52 +344,67 @@ test("results already in Leads are not charged, and Find more continues the same
   expect(beforeFindMore?.campaigns[0]?.budgetUsd).toBe(0.3);
   expect(beforeFindMore?.campaigns[0]?.spentUsd).toBe(0.3);
 
-  // Continuing asks for no money: there is no approval dialog any more.
-  await page.getByRole("button", { name: /Find more/ }).click();
-  await expect(page.getByTestId("discovery-continuation-dialog")).toHaveCount(
-    0,
+  const findMore = await openFindMoreDialog(page);
+  const amount = findMore.getByRole("spinbutton", {
+    name: "How many more prospects?",
+  });
+  await expect(amount).toHaveValue("100");
+  await expect(findMore.getByText("Target becomes 200.")).toBeVisible();
+  await expect(
+    findMore.getByTestId("find-more-next-areas").getByRole("listitem").first(),
+  ).toContainText("Aston Manor, Gauteng");
+  await expect(findMore.getByTestId("find-more-cost")).toHaveText(
+    "Up to US$6.00 additional search budget for this round.",
   );
+  await startFindMore(findMore, 100, 200);
 
-  // Kempton Park ran out at 14. The search stops and asks before it goes
-  // anywhere else: nothing was asked of Edenvale or Benoni.
-  await expect(page.getByText("Found 14 of 100", { exact: true })).toBeVisible({
+  // The chosen area resumes from its saved cursor, then nearby places start
+  // with the nearest unsearched GeoNames point.
+  await expect(page.getByText("Found 14 of 200", { exact: true })).toBeVisible({
     timeout: 20_000,
   });
-  await expect(
-    page.getByText(
-      "Kempton Park has no more. Find more in Edenvale and Benoni?",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  expect(
-    new Set((await searchCalls(page)).map((call) => call.location)),
-  ).toEqual(new Set(["Kempton Park, Gauteng, South Africa"]));
-  await expect(page.getByRole("link", { name: "Prospects 14" })).toBeVisible();
-  // The five continued pages are asked for together, not one by one.
-  expect((await searchCalls(page)).map((call) => call.skip)).toEqual([
-    0, 20, 40, 60, 80, 100, 120, 140, 160, 180,
+  const callsAfterFindMore = (await searchCalls(page)).slice(5);
+  expect(callsAfterFindMore.map((call) => call.skip)).toEqual([
+    100,
+    120,
+    140,
+    160,
+    180,
+    ...Array.from({ length: 9 }, () => 0),
   ]);
+  const nearbyCalls = callsAfterFindMore.filter(
+    (call) => call.location !== "Kempton Park, Gauteng, South Africa",
+  );
+  expect(nearbyCalls[0]?.location).toBe("Aston Manor, Gauteng, South Africa");
+  expect(nearbyCalls).toHaveLength(9);
+  expect(new Set(nearbyCalls.map((call) => call.location)).size).toBe(
+    nearbyCalls.length,
+  );
+  await expect(page.getByRole("link", { name: "Prospects 14" })).toBeVisible();
   const afterFindMore = await campaignStorage(page);
   expect(afterFindMore?.campaigns).toHaveLength(1);
   expect(afterFindMore?.currentId).toBe(beforeFindMore?.currentId);
-  expect(afterFindMore?.campaigns[0]?.budgetUsd).toBe(0.6);
-  expect(afterFindMore?.campaigns[0]?.spentUsd).toBe(0.36);
+  expect(afterFindMore?.campaigns[0]?.target).toBe(200);
+  expect(afterFindMore?.campaigns[0]?.budgetUsd).toBe(0.9);
+  expect(afterFindMore?.campaigns[0]?.spentUsd).toBe(0.9);
+  expect(afterFindMore?.campaigns[0]?.pagesInRound).toBe(10);
   await expect(
-    page.getByText(/Search cost.*US\$0\.42.*US\$3\.00 approved/),
+    page.getByText(/Search cost.*US\$0\.42.*US\$6\.00 approved/),
   ).toBeVisible();
+  await expect(page.getByRole("button", { name: /Find more/ })).toBeVisible();
 });
 
-test("the chosen place runs out: one clean question, and one yes continues through the nearby areas", async ({
+test("the Find more box lists nearest unsearched places and lets the owner change the amount", async ({
   page,
 }) => {
   await installDiscoveryFixture(page);
-  // Maps lists 27 here, 25 in Edenvale and 10 in Benoni: 62 of the 100 asked.
+  // Maps lists 27 in Kempton Park, 25 in Aston Manor and 10 in Birchleigh.
   await page.addInitScript(() => {
     const w = window as DiscoveryWindow;
     const listed: Record<string, number> = {
       "Kempton Park, Gauteng, South Africa": 27,
-      "Edenvale, Gauteng, South Africa": 25,
-      "Benoni, Gauteng, South Africa": 10,
+      "Aston Manor, Gauteng, South Africa": 25,
+      "Birchleigh, Gauteng, South Africa": 10,
     };
     w.__BUZZ_E2E_DISCOVERY_SEARCH__ = async (request) => {
       w.__discoveryCalls?.push(request);
@@ -388,7 +431,7 @@ test("the chosen place runs out: one clean question, and one yes continues throu
             reviews: 20,
           };
         }),
-        estimatedCostUsd: count > 0 ? 0.06 : 0,
+        estimatedCostUsd: 0.06,
         nextSkip: skip + 20 < total ? skip + 20 : null,
       };
     };
@@ -405,12 +448,7 @@ test("the chosen place runs out: one clean question, and one yes continues throu
   await expect(page.getByText("Found 27 of 100", { exact: true })).toBeVisible({
     timeout: 20_000,
   });
-  const question = page.getByText(
-    "Kempton Park has no more. Find more in Edenvale and Benoni?",
-    { exact: true },
-  );
-  await expect(question).toBeVisible();
-  // It asked. It did not go there by itself.
+  // The result is not expanded until the owner opens Find more.
   expect(
     new Set((await searchCalls(page)).map((call) => call.location)),
   ).toEqual(new Set(["Kempton Park, Gauteng, South Africa"]));
@@ -429,31 +467,47 @@ test("the chosen place runs out: one clean question, and one yes continues throu
   await page.screenshot({ path: path.join(PROOF_DIR, "nearby-ask-390.png") });
   if (desktopSize) await page.setViewportSize(desktopSize);
 
-  // One yes: Edenvale first (nearer), then Benoni, in the same campaign.
-  await page.getByRole("button", { name: /Find more/ }).click();
-  await expect(page.getByText("Found 62 of 100", { exact: true })).toBeVisible({
+  const findMore = await openFindMoreDialog(page);
+  const amount = findMore.getByRole("spinbutton", {
+    name: "How many more prospects?",
+  });
+  await expect(amount).toHaveValue("100");
+  await expect(findMore.getByText("Target becomes 200.")).toBeVisible();
+  const nextAreas = findMore.getByTestId("find-more-next-areas").getByRole("listitem");
+  await expect(nextAreas.nth(0)).toContainText("Aston Manor, Gauteng");
+  await expect(nextAreas.nth(1)).toContainText("Birchleigh, Gauteng");
+  await amount.fill("20");
+  await expect(findMore.getByText("Target becomes 120.")).toBeVisible();
+  await expect(findMore.getByTestId("find-more-cost")).toHaveText(
+    "Up to US$1.20 additional search budget for this round.",
+  );
+  await findMore.getByRole("button", { name: "Start" }).click();
+  await expect(findMore).toHaveCount(0);
+  await expect(page.getByText("Found 62 of 120", { exact: true })).toBeVisible({
     timeout: 20_000,
   });
-  await expect(
-    page.getByText(
-      "Kempton Park and its nearby areas have no more. Try another business type.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: /Find more/ })).toHaveCount(0);
-  await expect(page.getByText("Kempton Park + 2 nearby areas")).toBeVisible();
+  await expect(page.getByText("62 of 120 found", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Find more/ })).toBeVisible();
   const areas: string[] = [];
   for (const call of await searchCalls(page)) {
     const area = String(call.location).split(",")[0] ?? "";
     if (areas.at(-1) !== area) areas.push(area);
   }
-  expect(areas).toEqual(["Kempton Park", "Edenvale", "Benoni"]);
+  expect(areas.slice(0, 3)).toEqual([
+    "Kempton Park",
+    "Aston Manor",
+    "Birchleigh",
+  ]);
+  expect(new Set(areas).size).toBe(areas.length);
   const after = await campaignStorage(page);
   expect(after?.campaigns).toHaveLength(1);
   expect(after?.currentId).toBe(before?.currentId);
+  expect(after?.campaigns[0]?.target).toBe(120);
+  expect(after?.campaigns[0]?.budgetUsd).toBe(0.42);
+  expect(after?.campaigns[0]?.spentUsd).toBe(0.42);
+  expect(after?.campaigns[0]?.pagesInRound).toBe(5);
   await expect(page.getByRole("link", { name: "Prospects 62" })).toBeVisible();
-  await waitForAnimations(page);
-  await page.screenshot({ path: path.join(PROOF_DIR, "nearby-done-1440.png") });
+  await expect(page.getByText(/Search cost.*US\$1\.86.*US\$3\.60 approved/)).toBeVisible();
 });
 
 test("a whole city runs out: the search goes on suburb by suburb inside it, and asks only to go further", async ({
@@ -508,7 +562,7 @@ test("a whole city runs out: the search goes on suburb by suburb inside it, and 
             reviews: 20,
           };
         }),
-        estimatedCostUsd: count > 0 ? 0.06 : 0,
+        estimatedCostUsd: 0.06,
         nextSkip: skip + 20 < total ? skip + 20 : null,
       };
     };
@@ -562,16 +616,21 @@ test("a whole city runs out: the search goes on suburb by suburb inside it, and 
   await page.screenshot({ path: path.join(PROOF_DIR, "suburbs-ask-390.png") });
   if (desktopSize) await page.setViewportSize(desktopSize);
 
-  // One yes: the rest of Randburg, then on through the suburbs to Soweto,
-  // where the 100th prospect is found.
-  await page.getByRole("button", { name: /Find more/ }).click();
-  await expect(page.getByRole("link", { name: "Prospects 100" })).toBeVisible({
+  // Find more raises the target. The same search finishes Randburg, reaches
+  // Soweto, then spends the three newly approved pages inside the city.
+  const findMore = await openFindMoreDialog(page);
+  const nextAreas = findMore.getByTestId("find-more-next-areas").getByRole("listitem");
+  await expect(nextAreas.first()).toContainText("Soweto, Gauteng");
+  await startFindMore(findMore, 28, 128);
+  await expect(page.getByText("Found 102 of 128", { exact: true })).toBeVisible({
     timeout: 20_000,
   });
-  await expect(page.getByText("Johannesburg + 7 suburbs")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Find more/ })).toHaveCount(0);
+  await expect(page.getByText("102 of 128 found", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Johannesburg \+/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Find more/ })).toBeVisible();
   const stored = await campaignStorage(page);
   expect(stored?.campaigns).toHaveLength(1);
+  expect(stored?.campaigns[0]?.target).toBe(128);
   const outside = (await searchCalls(page)).filter(
     (call) => !String(call.location).includes("Johannesburg"),
   );

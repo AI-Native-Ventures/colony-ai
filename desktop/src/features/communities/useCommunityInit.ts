@@ -53,6 +53,7 @@ import { resetAvatarPresentations } from "@/features/profile/avatarPresentationS
 import { resetAvatarProfileSync } from "@/features/profile/avatarProfileSync";
 import { resetSidebarRelayConnectionCardState } from "@/features/sidebar/ui/useSidebarRelayConnectionCard";
 import { resetDiscoveryRuntime } from "@/features/discovery/discoveryRuntimeRegistry";
+import { resetDiscoveryNearbyAreaCache } from "@/features/discovery/discoveryNearbyAreaCache";
 import { resetMultiCityDiscoveryRuntime } from "@/features/discovery/multiCityDiscoveryRuntime";
 import { resetTenantCommunityCache } from "./tenantCommunity";
 import { clearMarkdownNodeCache } from "@/shared/ui/markdown/nodeCache";
@@ -122,6 +123,7 @@ async function resetCommunityState({
   resetWhatsAppUnknownMessageStateWarning();
   resetMultiCityDiscoveryRuntime();
   resetDiscoveryRuntime();
+  resetDiscoveryNearbyAreaCache();
   resetTenantCommunityCache();
   resetWorkAreaState();
   resetMediaCaches();

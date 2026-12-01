@@ -48,8 +48,10 @@ function stoppedShortOfRequest(
   return campaign.status === "complete" && campaign.count < campaign.target;
 }
 
-function atPageLimit(campaign: Pick<DiscoveryCampaign, "pagesFetched">) {
-  return (campaign.pagesFetched ?? 0) >= MAX_PAGES;
+function atPageLimit(
+  campaign: Pick<DiscoveryCampaign, "pagesFetched" | "pagesInRound">,
+) {
+  return (campaign.pagesInRound ?? campaign.pagesFetched ?? 0) >= MAX_PAGES;
 }
 
 function areaRanOut(campaign: Pick<DiscoveryCampaign, "endReason">) {
@@ -60,21 +62,19 @@ function areaRanOut(campaign: Pick<DiscoveryCampaign, "endReason">) {
 }
 
 /**
- * Whether the card offers Find more: the search stopped short and can go on,
- * either in the same area or, once the owner says so, in its nearby areas.
+ * Completed campaigns can always raise their target and ask for another
+ * bounded round. Paused runs keep Resume and failed runs keep Retry.
  */
 export function canFindMore(campaign: DiscoveryCampaign): boolean {
-  if (!stoppedShortOfRequest(campaign) || atPageLimit(campaign)) return false;
-  if (areaRanOut(campaign)) {
-    return (
-      (campaign.suburbsLeft ?? []).length > 0 ||
-      (campaign.nearbyAreasLeft ?? []).length > 0
-    );
-  }
-  return (
-    campaign.endReason === "provider_repeat" ||
-    campaign.endReason === "approved_budget"
-  );
+  return campaign.status === "complete";
+}
+
+/** First in-place then nearby areas, matching the campaign's search order. */
+export function findMoreAreaPreview(
+  campaign: Pick<DiscoveryCampaign, "suburbsLeft" | "nearbyAreasLeft">,
+): string[] {
+  return [...(campaign.suburbsLeft ?? []), ...(campaign.nearbyAreasLeft ?? [])]
+    .slice(0, 6);
 }
 
 function counted(count: number, one: string, many: string): string {
@@ -131,7 +131,7 @@ function stoppedShortLine(campaign: DiscoveryCampaign): string {
   const remaining = campaign.target - campaign.count;
   const province = provinceFor(campaign.locationSelection);
   if (atPageLimit(campaign)) {
-    return `This search reached its limit of ${MAX_PAGES} pages. Try another business type or area.`;
+    return `This search round reached its limit of ${MAX_PAGES} pages. Find more starts another round.`;
   }
   if (province && campaign.endReason === "provider_repeat") {
     return "Results started repeating. Find more tries the next page.";
