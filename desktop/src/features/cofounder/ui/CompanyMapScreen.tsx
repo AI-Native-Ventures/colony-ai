@@ -1,9 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useAvailableAcpRuntimes,
+  useManagedAgentsQuery,
+} from "@/features/agents/hooks";
+import { useAgentDialogDefaults } from "@/features/agents/ui/useAgentDialogDefaults";
+import { WorkerModelDiscoveryWarmup } from "@/features/company-hiring/ui/hireConfigureModels";
 import { useCompanyTeamQuery } from "@/features/company-team/teamRelay";
 import { useChannelsQuery } from "@/features/channels/hooks";
 import { TeamPage, TeamPageTitle } from "@/features/company-team/ui/TeamPage";
 import { useCommunities } from "@/features/communities/useCommunities";
+import { useMapShellEnabled } from "@/features/map-shell/useMapShellEnabled";
 import { useIdentityQuery } from "@/shared/api/hooks";
+import { fetchCurrentCompanyHireHead } from "@/features/company-hiring/hireRelay";
 import { useProfileQuery, useUsersBatchQuery } from "@/features/profile/hooks";
 import { useMyRelayMembershipQuery } from "@/features/community-members/hooks";
 import {
@@ -11,23 +20,28 @@ import {
   useFunctionSlotsQuery,
   useWorkerRunsQuery,
 } from "../hooks";
+import { useCompanyAccessQuery } from "../accessHooks";
 import { workerEffectiveStatus } from "../cofounderRecords";
 import { FUNCTION_ORDER } from "../functions";
 import { useNeedsYouSummary } from "../needsYouSummary";
 import { useWhatsAppStatusQuery } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
-import { operationsMapWorkflows } from "../companyMapOperations";
-import { usePlaybooksQuery } from "../playbookHooks";
 import {
   companyMapScoutChannelId,
   companyMapScoutPubkey,
 } from "../companyMapScout";
 import {
   readPrebuiltHireCompletion,
+  readPrebuiltHireStartup,
   type PrebuiltHireCompletion,
+  type PrebuiltHireStartup,
 } from "../prebuiltHireStorage";
+import { findRecoverablePrebuiltHire } from "../prebuiltHireRecovery";
+import { startPrebuiltHireAgent } from "../prebuiltHireStartup";
 
 import { CompanyMapBoard } from "./companyMap/CompanyMapBoard";
+import { HireHeadChooserDialog } from "./HireHeadChooserDialog";
 import { PrebuiltHeadHireDialog } from "./PrebuiltHeadHireDialog";
+import { useCompanyMapHeadChat } from "./companyMap/useCompanyMapHeadChat";
 import type { CompanyMapWindowJob } from "../companyMapJobRoutes";
 
 export function CompanyMapScreen({
@@ -42,6 +56,17 @@ export function CompanyMapScreen({
   onMapWindowFit?: () => void;
 } = {}) {
   const { activeCommunity } = useCommunities();
+  const communityId = activeCommunity?.id ?? null;
+  const relayUrl = activeCommunity?.relayUrl ?? null;
+  const activeCommunityIdRef = useRef<string | null>(communityId);
+  activeCommunityIdRef.current = communityId;
+  const shouldWarmModelDiscovery = Boolean(activeCommunity);
+  const runtimesQuery = useAvailableAcpRuntimes({
+    enabled: shouldWarmModelDiscovery,
+  });
+  const agentDefaults = useAgentDialogDefaults({
+    open: shouldWarmModelDiscovery,
+  });
   const settingsQuery = useCofounderSettingsQuery(activeCommunity?.id ?? null);
   const slots = useFunctionSlotsQuery(activeCommunity?.id ?? null);
   const teamQuery = useCompanyTeamQuery(Boolean(activeCommunity));
@@ -50,10 +75,14 @@ export function CompanyMapScreen({
   const membershipQuery = useMyRelayMembershipQuery();
   const needsYouSummary = useNeedsYouSummary();
   const workerRunsQuery = useWorkerRunsQuery(null, { all: true });
-  const enabled = settingsQuery.data?.settings.enabled === true;
+  const mapShellEnabled = useMapShellEnabled();
+  const enabled = settingsQuery.data?.settings.enabled ?? mapShellEnabled;
   const whatsappStatus = useWhatsAppStatusQuery(enabled);
-  const playbooksQuery = usePlaybooksQuery(Boolean(activeCommunity));
   const channelsQuery = useChannelsQuery({ enabled: Boolean(activeCommunity) });
+  const accessQuery = useCompanyAccessQuery(communityId);
+  const managedAgentsQuery = useManagedAgentsQuery({
+    enabled: Boolean(activeCommunity),
+  });
   const members = teamQuery.data?.members ?? [];
   const pubkeys = members.map((member) => member.pubkey);
   const profilesQuery = useUsersBatchQuery(pubkeys, {
@@ -68,12 +97,45 @@ export function CompanyMapScreen({
   const [hireFunctionId, setHireFunctionId] = useState<
     (typeof FUNCTION_ORDER)[number] | null
   >(null);
+  // Team > Hire an agent arrives as `?hire=1`: open the chooser, then clear it so a reload
+  // does not open it again.
+  const navigate = useNavigate();
+  const hireRequested = useSearch({
+    strict: false,
+    select: (search) => (search as { hire?: unknown }).hire === "1",
+  });
+  const [hireChooserOpen, setHireChooserOpen] = useState(false);
+  useEffect(() => {
+    if (!hireRequested) return;
+    setHireChooserOpen(true);
+    void navigate({
+      to: ".",
+      search: (previous: Record<string, unknown>) => ({
+        ...previous,
+        hire: undefined,
+      }),
+      replace: true,
+    } as never);
+  }, [hireRequested, navigate]);
+  const [automaticHire, setAutomaticHire] = useState<{
+    functionId: (typeof FUNCTION_ORDER)[number];
+    hireId: string;
+  } | null>(null);
+  const attemptedAutomaticHiresRef = useRef(new Set<string>());
   const [recentPrebuiltHires, setRecentPrebuiltHires] = useState<
     Partial<Record<(typeof FUNCTION_ORDER)[number], PrebuiltHireCompletion>>
   >({});
+  const [prebuiltHireStartups, setPrebuiltHireStartups] = useState<
+    Partial<Record<(typeof FUNCTION_ORDER)[number], PrebuiltHireStartup>>
+  >({});
   useEffect(() => {
+    attemptedAutomaticHiresRef.current.clear();
+    setAutomaticHire(null);
     const restored: Partial<
       Record<(typeof FUNCTION_ORDER)[number], PrebuiltHireCompletion>
+    > = {};
+    const restoredStartups: Partial<
+      Record<(typeof FUNCTION_ORDER)[number], PrebuiltHireStartup>
     > = {};
     for (const functionId of FUNCTION_ORDER) {
       const completion = readPrebuiltHireCompletion(
@@ -81,34 +143,143 @@ export function CompanyMapScreen({
         functionId,
       );
       if (completion) restored[functionId] = completion;
+      const startup = readPrebuiltHireStartup(activeCommunity?.id, functionId);
+      if (startup) restoredStartups[functionId] = startup;
     }
     setRecentPrebuiltHires(restored);
+    setPrebuiltHireStartups(restoredStartups);
   }, [activeCommunity?.id]);
-  const operationsWorkflows = useMemo(
-    () =>
-      operationsMapWorkflows({
-        jobs: playbooksQuery.data?.jobs ?? [],
-        playbooks: playbooksQuery.data?.playbooks ?? [],
-      }),
-    [playbooksQuery.data],
+  const receivePrebuiltHireStartupStatus = useCallback(
+    (
+      functionId: (typeof FUNCTION_ORDER)[number],
+      status: PrebuiltHireStartup | null,
+    ) => {
+      setPrebuiltHireStartups((current) => {
+        if (status) return { ...current, [functionId]: status };
+        if (!current[functionId]) return current;
+        const next = { ...current };
+        delete next[functionId];
+        return next;
+      });
+    },
+    [],
   );
+  const publishPrebuiltHireStartupStatus = useCallback(
+    (
+      sourceCommunityId: string,
+      functionId: (typeof FUNCTION_ORDER)[number],
+      status: PrebuiltHireStartup | null,
+    ) => {
+      if (activeCommunityIdRef.current !== sourceCommunityId) return;
+      receivePrebuiltHireStartupStatus(functionId, status);
+    },
+    [receivePrebuiltHireStartupStatus],
+  );
+  const retryPrebuiltHireStart = useCallback(
+    (functionId: (typeof FUNCTION_ORDER)[number]) => {
+      const startup =
+        prebuiltHireStartups[functionId] ??
+        readPrebuiltHireStartup(communityId, functionId);
+      const signerPubkey = identityQuery.data?.pubkey;
+      if (!startup || !communityId || !relayUrl || !signerPubkey) return;
+      startPrebuiltHireAgent({
+        agentId: startup.agentId,
+        communityId,
+        employeePubkey: startup.employeePubkey,
+        functionId,
+        hireId: startup.hireId,
+        onStatus: (status) =>
+          publishPrebuiltHireStartupStatus(communityId, functionId, status),
+        relayUrl,
+        signerPubkey,
+      });
+    },
+    [
+      communityId,
+      identityQuery.data?.pubkey,
+      prebuiltHireStartups,
+      publishPrebuiltHireStartupStatus,
+      relayUrl,
+    ],
+  );
+  useEffect(() => {
+    if (
+      !communityId ||
+      !enabled ||
+      accessQuery.isPending ||
+      accessQuery.isError ||
+      managedAgentsQuery.isPending ||
+      managedAgentsQuery.isError
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const findAutomaticHire = async () => {
+      try {
+        for (const functionId of FUNCTION_ORDER) {
+          const recovered = await findRecoverablePrebuiltHire(
+            accessQuery.data?.slotHires ?? [],
+            functionId,
+            fetchCurrentCompanyHireHead,
+          );
+          if (cancelled || !recovered) continue;
+          const employeePubkey = recovered.head.head.employeePubkey;
+          const hasLocalEmployee = Boolean(
+            employeePubkey &&
+              managedAgentsQuery.data?.some(
+                (agent) =>
+                  agent.pubkey.toLowerCase() === employeePubkey.toLowerCase(),
+              ),
+          );
+          const attemptKey = `${communityId}:${recovered.head.head.proposal.hireId}`;
+          if (recovered.head.head.status === "approved" && hasLocalEmployee) {
+            if (attemptedAutomaticHiresRef.current.has(attemptKey)) {
+              if (
+                automaticHire?.hireId === recovered.head.head.proposal.hireId
+              ) {
+                return;
+              }
+              continue;
+            }
+            setAutomaticHire({
+              functionId,
+              hireId: recovered.head.head.proposal.hireId,
+            });
+            return;
+          }
+        }
+        if (!cancelled) setAutomaticHire(null);
+      } catch {
+        if (!cancelled) setAutomaticHire(null);
+      }
+    };
+    void findAutomaticHire();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    accessQuery.data?.slotHires,
+    accessQuery.isError,
+    accessQuery.isPending,
+    automaticHire?.hireId,
+    communityId,
+    enabled,
+    managedAgentsQuery.data,
+    managedAgentsQuery.isError,
+    managedAgentsQuery.isPending,
+  ]);
+  useEffect(() => {
+    if (!automaticHire || hireFunctionId !== null || !communityId) return;
+    const attemptKey = `${communityId}:${automaticHire.hireId}`;
+    if (attemptedAutomaticHiresRef.current.has(attemptKey)) return;
+    attemptedAutomaticHiresRef.current.add(attemptKey);
+    setHireFunctionId(automaticHire.functionId);
+  }, [automaticHire, communityId, hireFunctionId]);
   const scoutChannelId = useMemo(
     () => companyMapScoutChannelId(channelsQuery.data, scoutPubkey),
     [channelsQuery.data, scoutPubkey],
   );
-  const clientChannelId = useMemo(() => {
-    const scopedId = activeCommunity?.clientChannelId?.toLowerCase();
-    if (!scopedId) return null;
-    return (
-      channelsQuery.data?.find(
-        (channel) =>
-          channel.isMember &&
-          channel.channelType === "stream" &&
-          channel.visibility === "private" &&
-          channel.id.toLowerCase() === scopedId,
-      )?.id ?? null
-    );
-  }, [activeCommunity?.clientChannelId, channelsQuery.data]);
+  const openHeadChat = useCompanyMapHeadChat();
   const liveFunctionIds = useMemo(() => {
     const runningParentPubkeys = new Set(
       (workerRunsQuery.data ?? [])
@@ -132,7 +303,7 @@ export function CompanyMapScreen({
     });
   }, [scoutPubkey, slots, workerRunsQuery.data]);
 
-  if (settingsQuery.isLoading || teamQuery.isLoading) {
+  if ((settingsQuery.isLoading && !mapShellEnabled) || teamQuery.isLoading) {
     return (
       <TeamPage testId="cofounder-company-map" title="Company map">
         <p aria-live="polite" className="text-sm text-muted-foreground">
@@ -141,7 +312,7 @@ export function CompanyMapScreen({
       </TeamPage>
     );
   }
-  if (settingsQuery.isError || teamQuery.isError) {
+  if ((settingsQuery.isError && !mapShellEnabled) || teamQuery.isError) {
     return (
       <TeamPage testId="cofounder-company-map" title="Company map">
         <div role="alert" className="space-y-3">
@@ -165,9 +336,19 @@ export function CompanyMapScreen({
   }
   const ownerName = profileQuery.data?.displayName?.trim() || "Owner";
   const canHirePrebuiltHeads = membershipQuery.data?.role === "owner";
+  const inheritedProvider = agentDefaults.inheritedDefaults.provider.value;
+  const inheritedEnvVars = agentDefaults.inheritedEnvVars;
 
   return (
     <>
+      {(runtimesQuery.data ?? []).map((runtime) => (
+        <WorkerModelDiscoveryWarmup
+          envVars={inheritedEnvVars}
+          key={`${runtime.id}:${runtime.providerEnvVar ? inheritedProvider : ""}`}
+          providerId={runtime.providerEnvVar ? inheritedProvider : ""}
+          runtime={runtime}
+        />
+      ))}
       {!enabled ? (
         <p
           className="mx-auto mt-3 max-w-2xl rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground"
@@ -185,27 +366,46 @@ export function CompanyMapScreen({
         ownerName={ownerName}
         ownerPubkey={identityQuery.data?.pubkey}
         profiles={profiles}
-        relayUrl={activeCommunity?.relayUrl}
+        relayUrl={relayUrl ?? undefined}
         scoutPubkey={scoutPubkey}
         canHirePrebuiltHeads={canHirePrebuiltHeads}
         onHireHead={setHireFunctionId}
+        onRetryPrebuiltHireStart={retryPrebuiltHireStart}
         recentPrebuiltHires={recentPrebuiltHires}
+        prebuiltHireStartups={prebuiltHireStartups}
         slots={slots}
         liveFunctionIds={liveFunctionIds}
         mapWindowDepth={mapWindowDepth}
         mapWindowJob={mapWindowJob}
         onMapWindowClose={onMapWindowClose}
         onMapWindowFit={onMapWindowFit}
-        clientChannelId={clientChannelId}
-        operationsWorkflows={operationsWorkflows}
-        scoutChannelId={scoutChannelId}
+        onOpenHeadChat={openHeadChat}
         summary={needsYouSummary.data}
         whatsAppChannelId={whatsappStatus.data?.outreachChannelId}
       />
+      <HireHeadChooserDialog
+        canHire={canHirePrebuiltHeads}
+        onChoose={(functionId) => {
+          setHireChooserOpen(false);
+          setHireFunctionId(functionId);
+        }}
+        onOpenChange={setHireChooserOpen}
+        open={hireChooserOpen}
+        slots={slots}
+      />
       <PrebuiltHeadHireDialog
+        autoFinishHireId={
+          automaticHire?.functionId === hireFunctionId
+            ? automaticHire.hireId
+            : null
+        }
         defaultChannelId={scoutChannelId}
         functionId={hireFunctionId}
         managerPubkey={scoutPubkey}
+        onAgentStartupStatus={(functionId, status) => {
+          if (!communityId) return;
+          publishPrebuiltHireStartupStatus(communityId, functionId, status);
+        }}
         onCompleted={(completion) => {
           if (completion) {
             setRecentPrebuiltHires((current) => ({
@@ -213,6 +413,9 @@ export function CompanyMapScreen({
               [completion.functionId]: completion,
             }));
           }
+          setAutomaticHire((current) =>
+            current?.functionId === completion?.functionId ? null : current,
+          );
           setHireFunctionId(null);
         }}
         onOpenChange={(nextOpen) => {

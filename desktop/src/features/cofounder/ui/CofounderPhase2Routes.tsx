@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
@@ -15,6 +15,7 @@ import {
 import type { GapNeedsYouItem } from "@/features/cofounder/accessRecords";
 import { useCofounderSettingsQuery } from "@/features/cofounder/hooks";
 import { useNeedsYouQuery } from "@/features/cofounder/needsYouHooks";
+import { isFirstLoad } from "@/features/cofounder/queryStatus";
 import { useNeedsYouSummary } from "@/features/cofounder/needsYouSummary";
 import {
   useMoneyRailsActions,
@@ -48,17 +49,15 @@ import {
 } from "./needsYou/needsYouRows";
 import "./cofounderPhase2.css";
 
-function CofounderModeGate({ children }: { children: ReactNode }) {
-  const navigate = useNavigate();
+/**
+ * Needs you does not need co-founder mode: asks, WhatsApp items, payment
+ * links and access gaps are listed either way, and plans, playbooks and goals
+ * are left out while the mode is off (see `useNeedsYouQuery`). This only waits
+ * for the settings, so the page does not flash before it knows which it is.
+ */
+function NeedsYouSettingsGate({ children }: { children: ReactNode }) {
   const { activeCommunity } = useCommunities();
   const settingsQuery = useCofounderSettingsQuery(activeCommunity?.id ?? null);
-  const enabled = settingsQuery.data?.settings.enabled === true;
-
-  useEffect(() => {
-    if (settingsQuery.data && !settingsQuery.data.settings.enabled) {
-      void navigate({ to: "/today", replace: true });
-    }
-  }, [navigate, settingsQuery.data]);
 
   if (settingsQuery.isError) {
     return (
@@ -67,7 +66,7 @@ function CofounderModeGate({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  if (!enabled) return null;
+  if (isFirstLoad(settingsQuery)) return <Phase2Unavailable />;
   return children;
 }
 
@@ -88,8 +87,10 @@ export function CofounderNeedsYouRoute() {
   const { activeCommunity } = useCommunities();
   const settings = useCofounderSettingsQuery(activeCommunity?.id ?? null);
   const cofounderOn = settings.data?.settings.enabled === true;
-  const communityId = cofounderOn ? (activeCommunity?.id ?? null) : null;
-  const plansQuery = usePlansQuery(cofounderOn);
+  // Access gaps are counted by the top bar in either mode, so list them in
+  // either mode.
+  const communityId = activeCommunity?.id ?? null;
+  const plansQuery = usePlansQuery(settings.data?.exists === true);
   const needsYouQuery = useNeedsYouQuery();
   const companyAccessQuery = useCompanyAccessQuery(communityId);
   const summary = useNeedsYouSummary();
@@ -121,17 +122,19 @@ export function CofounderNeedsYouRoute() {
         capabilityGapHeads: companyAccessQuery.data?.gaps ?? [],
         whatsappContacts: needsYouQuery.whatsappContacts,
         whatsappDrafts: needsYouQuery.whatsappDrafts,
+        myPubkey: needsYouQuery.myPubkey,
       }),
     [
       capabilityGaps,
       companyAccessQuery.data?.gaps,
       moneyRails.paymentLinks,
       needsYouQuery.model,
+      needsYouQuery.myPubkey,
       needsYouQuery.whatsappContacts,
       needsYouQuery.whatsappDrafts,
     ],
   );
-  const { goAskDetail, goChannel } = useAppNavigation();
+  const { goAskDetail, goChannel, goSettings } = useAppNavigation();
 
   async function openBrowser(url: string, channelId?: string) {
     const refreshedChannels = channelId ? null : await channelsQuery.refetch();
@@ -166,7 +169,7 @@ export function CofounderNeedsYouRoute() {
       await openWhatsAppChat(contactWaId);
       return;
     }
-    if (row.kind === "call_request") {
+    if (row.kind === "call_request" || row.kind === "design_request") {
       await openWhatsAppChat(row.contact.waId);
       return;
     }
@@ -182,7 +185,7 @@ export function CofounderNeedsYouRoute() {
         await openBrowser(row.item.pageUrl);
         return;
       }
-      await navigate({ to: "/company/access" });
+      await goSettings("access");
       return;
     }
     const { item } = row;
@@ -197,26 +200,12 @@ export function CofounderNeedsYouRoute() {
         });
         return;
       case "review_decision":
-        await navigate({ to: "/company/weekly-review" });
-        return;
       case "playbook":
       case "playbook_job":
-        await navigate({
-          to: "/company/function/$function",
-          params: { function: "operations" },
-        });
-        return;
       case "plan":
       case "goal":
-        if (item.functionId) {
-          await navigate({
-            to: "/company/function/$function",
-            params: { function: item.functionId },
-          });
-        } else {
-          await navigate({ to: "/company/map" });
-        }
-        return;
+        // These had pages that no longer exist; the row answers them in place.
+        throw new Error("This item has no page to open.");
       case "whatsapp_drafts":
         throw new Error("This reply is no longer available.");
     }
@@ -352,10 +341,10 @@ export function CofounderNeedsYouRoute() {
   }
 
   return (
-    <CofounderModeGate>
+    <NeedsYouSettingsGate>
       {needsYouQuery.isPending ||
-      plansQuery.isPending ||
-      companyAccessQuery.isPending ||
+      isFirstLoad(plansQuery) ||
+      isFirstLoad(companyAccessQuery) ||
       needsYouQuery.whatsappSummaryIsPending ||
       summary.isPending ? (
         <Phase2Unavailable />
@@ -380,18 +369,21 @@ export function CofounderNeedsYouRoute() {
           onOpenRow={openNeedsYouRow}
         />
       )}
-    </CofounderModeGate>
+    </NeedsYouSettingsGate>
   );
 }
 
-export function CofounderAccessRoute() {
+/**
+ * The tools and accounts agents can use, with Revoke. It lives in Settings
+ * (the Access section), so it never depends on co-founder mode being on:
+ * access that was granted can always be revoked.
+ */
+export function CofounderAccessSettingsPanel() {
   const { activeCommunity } = useCommunities();
-  const settings = useCofounderSettingsQuery(activeCommunity?.id ?? null);
-  const cofounderOn = settings.data?.settings.enabled === true;
-  const communityId = cofounderOn ? (activeCommunity?.id ?? null) : null;
+  const communityId = activeCommunity?.id ?? null;
   const accessQuery = useCompanyAccessQuery(communityId);
   const accessAction = usePublishAccessAction();
-  const channelsQuery = useChannelsQuery({ enabled: cofounderOn });
+  const channelsQuery = useChannelsQuery({ enabled: communityId !== null });
   const scoutChannel = channelsQuery.data?.find(
     (channel) =>
       channel.channelType === "dm" &&
@@ -443,29 +435,28 @@ export function CofounderAccessRoute() {
     if (op === "gap_approve") await openGapBrowser(item);
   }
 
+  if (accessQuery.isPending) return <Phase2Unavailable />;
+  if (accessQuery.error) {
+    return (
+      <div className="cf2-page" role="alert">
+        Access could not be loaded. Try again.
+      </div>
+    );
+  }
   return (
-    <CofounderModeGate>
-      {accessQuery.isPending ? (
-        <Phase2Unavailable />
-      ) : accessQuery.error ? (
-        <div className="cf2-page" role="alert">
-          Access could not be loaded. Try again.
-        </div>
-      ) : (
-        <CofounderAccessScreen
-          entries={entries}
-          onApproveGap={(item) => applyGapAction(item, "gap_approve")}
-          onDeclineGap={(item) => applyGapAction(item, "gap_decline")}
-          onRevoke={async (entry) => {
-            await accessAction.mutateAsync({
-              op: "revoke",
-              accessId: entry.accessId,
-              expectedHeadEventId: entry.headEventId,
-            });
-          }}
-          pendingGaps={pendingGaps}
-        />
-      )}
-    </CofounderModeGate>
+    <CofounderAccessScreen
+      embedded
+      entries={entries}
+      onApproveGap={(item) => applyGapAction(item, "gap_approve")}
+      onDeclineGap={(item) => applyGapAction(item, "gap_decline")}
+      onRevoke={async (entry) => {
+        await accessAction.mutateAsync({
+          op: "revoke",
+          accessId: entry.accessId,
+          expectedHeadEventId: entry.headEventId,
+        });
+      }}
+      pendingGaps={pendingGaps}
+    />
   );
 }

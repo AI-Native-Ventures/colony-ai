@@ -133,7 +133,7 @@ async function openOlive(
   page: Page,
   options: Parameters<typeof openLerato>[2] = {},
 ) {
-  await openLerato(page, "/#/today", options);
+  await openLerato(page, "/#/", options);
   await page.getByTestId("channel-The Olive House").click();
   await expect(page.getByTestId("message-input")).toBeVisible();
 }
@@ -336,7 +336,7 @@ test("New message board", async ({ page }) => {
 });
 
 test("Search board", async ({ page }) => {
-  await openLerato(page, "/#/today");
+  await openLerato(page, "/#/");
   await page.getByTestId("open-search").click();
   const dialog = page.getByTestId("search-results");
   await expect(dialog).toBeVisible();
@@ -367,7 +367,7 @@ test("Search board", async ({ page }) => {
 });
 
 test("Pins board", async ({ page }) => {
-  await openLerato(page, "/#/today", {
+  await openLerato(page, "/#/", {
     team: { selfTitle: "Founder" },
   });
   await page.evaluate(

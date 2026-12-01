@@ -72,7 +72,7 @@ test.describe("community rail", () => {
     await page.addInitScript((overridesKey) => {
       window.localStorage.setItem(
         overridesKey,
-        JSON.stringify({ workspaceRail: false }),
+        JSON.stringify({ map_home: false, workspaceRail: false }),
       );
     }, FEATURE_OVERRIDES_STORAGE_KEY);
     await page.goto("/");
@@ -1164,8 +1164,8 @@ test.describe("community rail", () => {
     await installMockBridge(page, undefined, { skipCommunitySeed: true });
     await seedCommunities(page, [COMMUNITY_A, COMMUNITY_B], COMMUNITY_A.id);
     // Activity draws its own header per the design, so the shell's history
-    // controls are checked on Today.
-    await page.goto("/#/today");
+    // controls are checked on Team.
+    await page.goto("/#/team");
 
     // The first community button must start below the traffic-light band
     // (native controls sit around y<=31 with trafficLightPosition y:24).
@@ -1220,7 +1220,7 @@ test.describe("community rail", () => {
     // History controls live inside the inset content frame, clear of the
     // native traffic lights and aligned with the content left edge.
     const back = page.getByTestId("global-back");
-    // Today mounts its route after the shell, so wait for the controls.
+    // Team mounts its route after the shell, so wait for the controls.
     await expect(back).toBeVisible();
     const backBox = await back.boundingBox();
     expect(backBox).not.toBeNull();

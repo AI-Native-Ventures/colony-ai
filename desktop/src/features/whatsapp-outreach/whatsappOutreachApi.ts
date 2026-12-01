@@ -1,5 +1,11 @@
 import { relayHttpFromWs } from "@/shared/api/inviteHelpers";
 import { relayClient } from "@/shared/api/relayClient";
+import {
+  acquireRelayHttpRequest,
+  fetchRelayHttp,
+  relayHttpRateLimitError,
+  shouldPaceRelayHttpRequests,
+} from "@/shared/api/relayHttpRequestGate";
 import { signRelayEvent } from "@/shared/api/tauri";
 import {
   KIND_WHATSAPP_BATCH,
@@ -10,6 +16,14 @@ import {
   KIND_WHATSAPP_SETTINGS,
   KIND_WHATSAPP_UNKNOWN_SEND_RECOVERY,
 } from "@/shared/constants/kinds";
+import {
+  parseWhatsAppCallClosers,
+  type WhatsAppCallCloser,
+} from "./whatsappCallBrief";
+import {
+  parseWhatsAppDesigners,
+  type WhatsAppDesigner,
+} from "./whatsappDesignBrief";
 import {
   parseWhatsAppBatchDetail,
   parseWhatsAppBatchSummary,
@@ -34,20 +48,40 @@ import {
   parseWhatsAppSafetyLedger,
   type WhatsAppSafetyLedger,
 } from "./whatsappOutreachSafety";
+import { WhatsAppRelayError } from "./whatsappRelayError";
 
 const NIP98_KIND = 27235;
 const REQUEST_TIMEOUT_MS = 20_000;
 const QUERY_PATH = "/api/whatsapp/query";
 const CONNECT_PATH = "/api/whatsapp/connect";
 const DISCONNECT_PATH = "/api/whatsapp/disconnect";
-/** Opt in to the stage enum introduced after desktop-v3.0.37. Older apps omit this marker. */
-const RELAY_CAPABILITIES = ["whatsapp-outreach-stage-queued"] as const;
+/**
+ * Opt in to the stage names introduced after desktop-v3.0.37 (`queued`), after desktop-v3.0.78
+ * (`ready_to_call`) and with the design pipeline (`approved_for_design`, `design_ready`,
+ * `ready_to_show`, `shown`). Older apps omit a marker and are answered with a stage they can
+ * show.
+ */
+const RELAY_CAPABILITIES = [
+  "whatsapp-outreach-stage-queued",
+  "whatsapp-outreach-stage-ready-to-call",
+  "whatsapp-outreach-stage-design",
+] as const;
 /** Current relay query cap. The drafting runtime has its own, separate context boundary. */
 export const WHATSAPP_THREAD_VISIBLE_LIMIT = 200;
 /** Contacts per page; the relay clamps a page to 200. */
 const CONTACT_PAGE_LIMIT = 200;
 /** Pages one contact load follows (5,000 contacts), so a relay fault cannot loop for ever. */
 export const WHATSAPP_CONTACT_MAX_PAGES = 25;
+
+const contactLoadOwners = new WeakMap<
+  object,
+  Map<string, Promise<WhatsAppContactLoad>>
+>();
+const defaultContactLoadOwner = {};
+
+/** A paged contact result that keeps consumers honest when the bounded load stops early. */
+export type WhatsAppContactLoad = readonly WhatsAppContact[] &
+  Readonly<{ truncated: boolean }>;
 
 export type WhatsAppCommandKind =
   | typeof KIND_WHATSAPP_BATCH
@@ -60,12 +94,14 @@ export type WhatsAppCommandKind =
 
 type WhatsAppQuery =
   | { what: "status" }
-  | { what: "templates"; refresh?: boolean }
+  | { what: "templates"; refresh?: boolean; connectionId?: string }
   | { what: "batches"; state?: string; limit?: number }
   | { what: "batch"; batchId: string }
   | { what: "drafts"; limit?: number }
   | { what: "contacts"; limit?: number; before?: string; counts?: boolean }
   | { what: "inbox"; limit?: number }
+  | { what: "call_closers" }
+  | { what: "designers" }
   | { what: "suppressions"; limit?: number }
   | { what: "unknown_sends"; limit?: number }
   | { what: "thread"; waId: string; limit?: number };
@@ -129,6 +165,12 @@ export async function buildWhatsAppNip98Header(
   return `Nostr ${btoa(JSON.stringify(event))}`;
 }
 
+function errorCode(body: unknown): string | null {
+  if (typeof body !== "object" || body === null) return null;
+  const code = (body as Record<string, unknown>).code;
+  return typeof code === "string" && code.trim() ? code.trim() : null;
+}
+
 function safeErrorText(body: unknown, status: number): string {
   if (typeof body === "object" && body !== null) {
     const value = body as Record<string, unknown>;
@@ -142,10 +184,36 @@ function safeErrorText(body: unknown, status: number): string {
   return `WhatsApp request failed (${status}).`;
 }
 
+/** Matches the relay's accepted WhatsApp phone input before requesting a thread. */
+function normalizeWhatsAppWaId(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 40) return null;
+  let digits = "";
+  for (const [index, character] of [...trimmed].entries()) {
+    if (/^\d$/u.test(character)) {
+      digits += character;
+      continue;
+    }
+    if (character === "+" && index === 0) continue;
+    if (" -().\u00a0".includes(character)) continue;
+    return null;
+  }
+  const explicitInternational = trimmed.startsWith("+");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  else if (!explicitInternational && digits.startsWith("0")) {
+    digits = `27${digits.slice(1)}`;
+  }
+  return /^\d{8,15}$/u.test(digits) && !digits.startsWith("0") ? digits : null;
+}
+
 function testHook(
   dependencies: ApiDependencies,
 ): Window["__BUZZ_E2E_WHATSAPP__"] {
   return dependencies.testHook ?? testHookFromWindow();
+}
+
+function shouldPaceWindowTestHook(dependencies: ApiDependencies): boolean {
+  return dependencies.testHook === undefined && shouldPaceRelayHttpRequests();
 }
 
 /** One authenticated JSON POST. The request body is never persisted or logged. */
@@ -157,30 +225,57 @@ export async function postWhatsAppJson<T>(
 ): Promise<T> {
   const hook = testHook(dependencies);
   if (hook) {
-    return (await hook({ action: "post", path, body })) as T;
+    // Ordinary E2E mocks are zero-latency transport stubs. The dedicated
+    // rate-limit proof opts in to the shared gate so it exercises the same
+    // scheduling and 429 recovery seams as production.
+    const useSharedBudget = shouldPaceWindowTestHook(dependencies);
+    if (useSharedBudget) await acquireRelayHttpRequest();
+    try {
+      return (await hook({ action: "post", path, body })) as T;
+    } catch (error) {
+      if (
+        useSharedBudget &&
+        (error as { status?: unknown } | null)?.status === 429
+      ) {
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "rate-limited: quota exceeded";
+        throw relayHttpRateLimitError(
+          new Response(null, { status: 429 }),
+          message,
+        );
+      }
+      throw error;
+    }
   }
 
   const url = `${relayHttpFromWs(relayUrl).replace(/\/+$/u, "")}${path}`;
   const jsonBody = JSON.stringify(body);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let timeout: ReturnType<typeof setTimeout> | null = null;
   try {
-    const fetcher = dependencies.fetcher ?? fetch;
-    const authorization = await buildWhatsAppNip98Header(url, jsonBody, {
-      signer: dependencies.signer,
-      nonce: dependencies.nonce,
-    });
-    let response: Response;
-    try {
-      response = await fetcher(url, {
-        method: "POST",
+    const requestInit = async () => {
+      const authorization = await buildWhatsAppNip98Header(url, jsonBody, {
+        signer: dependencies.signer,
+        nonce: dependencies.nonce,
+      });
+      timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      return {
+        body: jsonBody,
         headers: {
           Authorization: authorization,
           "Content-Type": "application/json",
         },
-        body: jsonBody,
+        method: "POST",
         signal: controller.signal,
-      });
+      };
+    };
+    let response: Response;
+    try {
+      response = dependencies.fetcher
+        ? await dependencies.fetcher(url, await requestInit())
+        : await fetchRelayHttp(url, requestInit);
     } catch (error) {
       if (controller.signal.aborted) {
         throw new Error("WhatsApp took too long to respond. Try again.");
@@ -192,14 +287,23 @@ export async function postWhatsAppJson<T>(
       );
     }
     const responseBody: unknown = await response.json().catch(() => null);
-    if (!response.ok)
-      throw new Error(safeErrorText(responseBody, response.status));
+    if (!response.ok) {
+      const message = safeErrorText(responseBody, response.status);
+      if (response.status === 429) {
+        throw relayHttpRateLimitError(response, message);
+      }
+      throw new WhatsAppRelayError(
+        message,
+        response.status,
+        errorCode(responseBody),
+      );
+    }
     if (responseBody === null || typeof responseBody !== "object") {
       throw new Error("The WhatsApp relay returned an unreadable response.");
     }
     return responseBody as T;
   } finally {
-    clearTimeout(timeout);
+    if (timeout !== null) clearTimeout(timeout);
   }
 }
 
@@ -242,21 +346,53 @@ export async function loadWhatsAppTemplates(
 }
 
 /**
+ * One number's own templates, with their status on that number's WhatsApp account. A relay
+ * from before templates per number ignores the id and answers the merged list.
+ */
+export async function loadWhatsAppTemplatesForNumber(
+  relayUrl: string,
+  connectionId: string,
+  dependencies?: ApiDependencies,
+): Promise<readonly WhatsAppTemplate[]> {
+  const response = await queryWhatsApp<{ templates?: unknown }>(
+    relayUrl,
+    { what: "templates", connectionId },
+    dependencies,
+  );
+  if (!Array.isArray(response.templates)) {
+    throw new Error("The WhatsApp relay returned an invalid template list.");
+  }
+  return response.templates.map(parseWhatsAppTemplate);
+}
+
+/**
  * Every contact, newest activity first. Follows the relay's `nextCursor` page by page; an
  * answer without one (an older relay) is the whole list in one request, returned exactly as
  * sent. A contact is skipped only when an EARLIER page of this load already returned its
  * `waId` (it moved between pages while loading); contacts inside one page are all kept, in
  * order, even with equal `waId`s.
  */
-export async function loadWhatsAppContacts(
+export function contactLoad(
+  contacts: WhatsAppContact[],
+  truncated: boolean,
+): WhatsAppContactLoad {
+  return Object.defineProperty(contacts, "truncated", {
+    enumerable: false,
+    value: truncated,
+    writable: false,
+  }) as unknown as WhatsAppContactLoad;
+}
+
+async function loadWhatsAppContactsPageByPage(
   relayUrl: string,
   dependencies?: ApiDependencies,
-): Promise<readonly WhatsAppContact[]> {
+): Promise<WhatsAppContactLoad> {
   const contacts: WhatsAppContact[] = [];
   // `waId`s returned by earlier pages. The current page is added only once it is processed.
   const seenWaIds = new Set<string>();
   const usedCursors = new Set<string>();
   let before: string | undefined;
+  let truncated = false;
   for (let page = 0; page < WHATSAPP_CONTACT_MAX_PAGES; page += 1) {
     const response = await queryWhatsApp<{
       contacts?: unknown;
@@ -285,13 +421,70 @@ export async function loadWhatsAppContacts(
         "The WhatsApp relay returned an invalid contact page cursor.",
       );
     }
+    if (page === WHATSAPP_CONTACT_MAX_PAGES - 1) {
+      truncated = true;
+      break;
+    }
     if (usedCursors.has(next)) {
       throw new Error("The WhatsApp relay repeated a contact page cursor.");
     }
     usedCursors.add(next);
     before = next;
   }
-  return contacts;
+  return contactLoad(contacts, truncated);
+}
+
+/**
+ * Shares one in-flight paged contact read between every active Outreach view.
+ * React Query normally provides this sharing, but this seam keeps the same
+ * invariant when a route transition briefly mounts two consumers at once.
+ */
+export function loadWhatsAppContacts(
+  relayUrl: string,
+  dependencies?: ApiDependencies,
+): Promise<WhatsAppContactLoad> {
+  const owner = dependencies ?? defaultContactLoadOwner;
+  let loads = contactLoadOwners.get(owner);
+  if (!loads) {
+    loads = new Map();
+    contactLoadOwners.set(owner, loads);
+  }
+  const existing = loads.get(relayUrl);
+  if (existing) return existing;
+  const load = loadWhatsAppContactsPageByPage(relayUrl, dependencies).finally(
+    () => {
+      if (loads?.get(relayUrl) !== load) return;
+      loads.delete(relayUrl);
+      if (loads.size === 0) contactLoadOwners.delete(owner);
+    },
+  );
+  loads.set(relayUrl, load);
+  return load;
+}
+
+/** Clears relay-scoped in-flight contact ownership on a community switch. */
+export function resetWhatsAppContactLoads(): void {
+  contactLoadOwners.delete(defaultContactLoadOwner);
+}
+
+/** The people a lead can be given to for its call. Never an agent. */
+export async function loadWhatsAppCallClosers(
+  relayUrl: string,
+  dependencies?: ApiDependencies,
+): Promise<WhatsAppCallCloser[]> {
+  return parseWhatsAppCallClosers(
+    await queryWhatsApp(relayUrl, { what: "call_closers" }, dependencies),
+  );
+}
+
+/** The agents a lead can be given to for its design. Never a person. */
+export async function loadWhatsAppDesigners(
+  relayUrl: string,
+  dependencies?: ApiDependencies,
+): Promise<WhatsAppDesigner[]> {
+  return parseWhatsAppDesigners(
+    await queryWhatsApp(relayUrl, { what: "designers" }, dependencies),
+  );
 }
 
 /**
@@ -417,10 +610,18 @@ export async function loadWhatsAppThread(
   waId: string,
   dependencies?: ApiDependencies,
 ): Promise<WhatsAppThread> {
+  const normalizedWaId = normalizeWhatsAppWaId(waId);
+  if (!normalizedWaId) {
+    throw new Error("This WhatsApp contact has an invalid phone number.");
+  }
   return parseWhatsAppThread(
     await queryWhatsApp(
       relayUrl,
-      { what: "thread", waId, limit: WHATSAPP_THREAD_VISIBLE_LIMIT },
+      {
+        what: "thread",
+        waId: normalizedWaId,
+        limit: WHATSAPP_THREAD_VISIBLE_LIMIT,
+      },
       dependencies,
     ),
   );

@@ -53,6 +53,45 @@ macro_rules! active_whatsapp_business_stop_predicate {
     };
 }
 
+/// `SELECT` of the deduplicated templates of the accounts that still have a connected number.
+/// One row per (name, language): the owner's custom title wins, then the newest sync. `$extra`
+/// adds conditions on `t`, `$tail` goes after the order (a `LIMIT`).
+macro_rules! connected_template_select {
+    ($extra:literal, $tail:literal) => {
+        concat!(
+            "SELECT DISTINCT ON (t.name, t.language) t.name, t.language, t.category, t.status, \
+                    t.body, t.slots, t.buttons, t.title, t.title_custom, t.proposed_title, \
+                    ARRAY(SELECT x.waba_id FROM whatsapp_templates x \
+                          WHERE x.community_id = t.community_id AND x.name = t.name \
+                            AND x.language = t.language \
+                            AND EXISTS (SELECT 1 FROM whatsapp_connections n \
+                                        WHERE n.community_id = x.community_id \
+                                          AND n.waba_id = x.waba_id) \
+                          ORDER BY x.waba_id) AS waba_ids \
+             FROM whatsapp_templates t \
+             WHERE t.community_id = $1 \
+               AND EXISTS (SELECT 1 FROM whatsapp_connections n \
+                           WHERE n.community_id = t.community_id AND n.waba_id = t.waba_id) ",
+            $extra,
+            " ORDER BY t.name, t.language, t.title_custom DESC, t.synced_at DESC, t.waba_id",
+            $tail
+        )
+    };
+}
+
+/// The column list of a connection row, as one string literal (sqlx takes only static SQL).
+macro_rules! connection_columns {
+    () => {
+        "id, phone_number_id, waba_id, display_phone_number, verified_name, quality_rating, \
+         phone_status, kek_id, sealed_token, token_nonce, sealed_app_secret, app_secret_nonce, \
+         verify_token_hash, created_by, created_at, owner_paused, owner_paused_by, \
+         owner_paused_at, quality_paused, meta_paused, meta_pause_reason, meta_paused_at, \
+         token_paused, account_health_code, account_health_text, account_health_at, \
+         account_health_resume_requested_at, health_payment, health_meta, health_detail, \
+         daily_new_chat_cap"
+    };
+}
+
 async fn begin(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
     let connection = crate::observability::acquire_writer(
         pool,
@@ -62,71 +101,79 @@ async fn begin(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgre
     Ok(sqlx::Transaction::begin(connection, None).await?)
 }
 
-/// Persist the account-health fence in the same transaction as the refusal that caused it.
-/// Returns whether this is a newly unhealthy state, which callers use to avoid duplicate
-/// owner notifications while Meta keeps returning the same refusal.
+/// Persist one number's account-health fence in the same transaction as the refusal that
+/// caused it. Only that number stops: the company's other numbers keep sending. Returns whether
+/// this is a newly unhealthy state, which callers use to avoid duplicate owner notifications
+/// while Meta keeps returning the same refusal. A number removed in the meantime is not an
+/// error and is not newly unhealthy.
 async fn mark_account_unhealthy_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     community: CommunityId,
+    connection_id: Uuid,
     error_code: &str,
     error_text: &str,
     pause_reason: &str,
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    sqlx::query(
-        "INSERT INTO whatsapp_settings (community_id) VALUES ($1) \
-         ON CONFLICT (community_id) DO NOTHING",
+    let previous: Option<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT account_health_code, meta_paused FROM whatsapp_connections \
+         WHERE community_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(community.as_uuid())
-    .execute(&mut **tx)
+    .bind(connection_id)
+    .fetch_optional(&mut **tx)
     .await?;
-
-    let previous: (Option<String>, bool) = sqlx::query_as(
-        "SELECT account_health_code, system_paused FROM whatsapp_settings \
-         WHERE community_id = $1 FOR UPDATE",
-    )
-    .bind(community.as_uuid())
-    .fetch_one(&mut **tx)
-    .await?;
+    let Some(previous) = previous else {
+        return Ok(false);
+    };
     // A resumed incident stays visible until the next accepted Graph send. If the same code
     // fails again during that resume attempt, the connection has become unhealthy again and
     // the owner needs another notification even though the stored code did not change.
     let became_unhealthy = !previous.1 || previous.0.as_deref() != Some(error_code);
 
     sqlx::query(
-        "UPDATE whatsapp_settings SET system_paused = TRUE, system_pause_reason = $2, \
-             send_paused = TRUE, \
-             pause_reason = CASE \
-                 WHEN owner_paused THEN $6 \
-                 WHEN quality_paused THEN $7 \
-                 ELSE $2 \
-             END, \
-             account_health_code = $3, account_health_text = $4, account_health_at = $5, \
+        "UPDATE whatsapp_connections SET meta_paused = TRUE, meta_pause_reason = $3, \
+             meta_paused_at = $6, \
+             account_health_code = $4, account_health_text = $5, account_health_at = $6, \
              account_health_resume_requested_at = NULL, updated_at = now() \
-         WHERE community_id = $1",
+         WHERE community_id = $1 AND id = $2",
     )
     .bind(community.as_uuid())
+    .bind(connection_id)
     .bind(pause_reason.chars().take(500).collect::<String>())
     .bind(error_code.chars().take(64).collect::<String>())
     .bind(error_text.chars().take(500).collect::<String>())
     .bind(now)
-    .bind(OWNER_PAUSE_REASON)
-    .bind(QUALITY_PAUSE_REASON)
     .execute(&mut **tx)
     .await?;
     Ok(became_unhealthy)
 }
 
+/// The oldest number of the company, used when a message row predates number tracking.
+async fn oldest_connection_id_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    community: CommunityId,
+) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM whatsapp_connections WHERE community_id = $1 \
+         ORDER BY created_at, id LIMIT 1",
+    )
+    .bind(community.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
 /// Company level outreach settings.
 #[derive(Clone, Debug)]
 pub struct WhatsappSettings {
-    /// Daily cap on NEW chats.
+    /// Daily cap on NEW chats. One cap for the whole company, spread over its numbers.
     pub daily_new_chat_cap: i32,
     /// Private Outreach channel, once created.
     pub outreach_channel_id: Option<Uuid>,
-    /// Sending is stopped (for example quality RED).
+    /// The owner has paused all sending. Per number pauses live on the connection rows, and the
+    /// company only counts as paused when this is set or no number can send.
     pub send_paused: bool,
-    /// Plain reason for the pause.
+    /// Plain reason for the company wide pause.
     pub pause_reason: Option<String>,
     /// Whether an owner or admin has manually paused sending.
     pub owner_paused: bool,
@@ -134,27 +181,13 @@ pub struct WhatsappSettings {
     pub owner_paused_by: Option<Vec<u8>>,
     /// When the active manual pause was made.
     pub owner_paused_at: Option<DateTime<Utc>>,
-    /// Whether Meta RED quality has independently paused sending.
-    pub quality_paused: bool,
-    /// Whether a non-quality automatic incident has independently paused sending.
-    pub system_paused: bool,
-    /// Reason for the non-quality automatic pause.
-    pub system_pause_reason: Option<String>,
-    /// Meta account failure that caused the automatic sender pause, if any.
-    pub account_health_code: Option<String>,
-    /// Meta's stored error text for the automatic account pause.
-    pub account_health_text: Option<String>,
-    /// When the automatic account pause was recorded.
-    pub account_health_at: Option<DateTime<Utc>>,
-    /// When an owner or admin last asked the relay to retry the account queue.
-    pub account_health_resume_requested_at: Option<DateTime<Utc>>,
-    /// Visible issues: `[{code, message, at}]`.
+    /// Visible issues: `[{code, message, at, connectionId?}]`.
     pub issues: Value,
     /// Last template sync.
     pub templates_synced_at: Option<DateTime<Utc>>,
 }
 
-/// A stored connection. Secrets are still sealed.
+/// A stored connection (one WhatsApp number). Secrets are still sealed.
 #[derive(Clone)]
 pub struct WhatsappConnection {
     /// Connection id used in the webhook URL.
@@ -185,6 +218,117 @@ pub struct WhatsappConnection {
     pub verify_token_hash: Vec<u8>,
     /// Who connected the number.
     pub created_by: Vec<u8>,
+    /// When the number was connected.
+    pub created_at: DateTime<Utc>,
+    /// An owner or admin paused this number.
+    pub owner_paused: bool,
+    /// Who paused this number.
+    pub owner_paused_by: Option<Vec<u8>>,
+    /// When this number was paused by an owner or admin.
+    pub owner_paused_at: Option<DateTime<Utc>>,
+    /// Meta's RED quality rating stopped this number.
+    pub quality_paused: bool,
+    /// An account level Meta refusal stopped this number.
+    pub meta_paused: bool,
+    /// Plain reason for the Meta pause.
+    pub meta_pause_reason: Option<String>,
+    /// When the Meta pause was recorded.
+    pub meta_paused_at: Option<DateTime<Utc>>,
+    /// The number's access token was refused, which stopped this number.
+    pub token_paused: bool,
+    /// Meta account failure that caused the automatic pause of this number, if any.
+    pub account_health_code: Option<String>,
+    /// Meta's stored error text for the automatic account pause.
+    pub account_health_text: Option<String>,
+    /// When the automatic account pause was recorded.
+    pub account_health_at: Option<DateTime<Utc>>,
+    /// When an owner or admin last asked the relay to retry this number's account queue.
+    pub account_health_resume_requested_at: Option<DateTime<Utc>>,
+    /// Meta's account health says sending is blocked by a payment problem. Set and cleared only
+    /// by the health check, and clears by itself when Meta reports the account available.
+    pub health_payment: bool,
+    /// Meta's account health says sending is blocked for another reason.
+    pub health_meta: bool,
+    /// Meta's description of the health block.
+    pub health_detail: Option<String>,
+    /// This number's own cap on NEW chats per day (0 to 1000).
+    pub daily_new_chat_cap: i32,
+}
+
+/// Meta error codes that mean the account has a payment problem.
+pub const PAYMENT_ERROR_CODES: [&str; 2] = ["141006", "131042"];
+
+/// Fixed text shown while a number waits for a payment method.
+pub const PAYMENT_PAUSE_REASON: &str =
+    "Meta needs a payment method on this WhatsApp account. Add a card in Meta, then sending resumes.";
+
+/// Fixed text shown while a number waits for a new access token.
+pub const TOKEN_PAUSE_REASON: &str =
+    "The WhatsApp access token expired or was revoked. Reconnect the number.";
+
+impl WhatsappConnection {
+    /// Whether any source stops this number. The company wide owner pause is separate.
+    pub fn is_paused(&self) -> bool {
+        self.owner_paused
+            || self.quality_paused
+            || self.meta_paused
+            || self.token_paused
+            || self.health_payment
+            || self.health_meta
+    }
+
+    /// Whether this number can send, ignoring the company wide owner pause.
+    pub fn can_send(&self) -> bool {
+        !self.is_paused()
+    }
+
+    /// A refused send for a payment problem (131042) holds the number.
+    fn send_payment_pause(&self) -> bool {
+        self.meta_paused && self.account_health_code.as_deref() == Some("131042")
+    }
+
+    /// The single source shown for this number: `owner`, `token`, `payment`, `meta` or
+    /// `quality`, in that order. `None` while the number is sending.
+    pub fn pause_kind(&self) -> Option<&'static str> {
+        if self.owner_paused {
+            Some("owner")
+        } else if self.token_paused {
+            Some("token")
+        } else if self.health_payment || self.send_payment_pause() {
+            Some("payment")
+        } else if self.meta_paused || self.health_meta {
+            Some("meta")
+        } else if self.quality_paused {
+            Some("quality")
+        } else {
+            None
+        }
+    }
+
+    /// Plain text for [`Self::pause_kind`].
+    pub fn pause_detail(&self) -> Option<String> {
+        match self.pause_kind()? {
+            "owner" => Some(OWNER_PAUSE_REASON.to_string()),
+            "token" => Some(TOKEN_PAUSE_REASON.to_string()),
+            "payment" => Some(
+                if self.health_payment {
+                    self.health_detail.clone()
+                } else {
+                    self.meta_pause_reason.clone()
+                }
+                .unwrap_or_else(|| PAYMENT_PAUSE_REASON.to_string()),
+            ),
+            "meta" => Some(
+                if self.meta_paused {
+                    self.meta_pause_reason.clone()
+                } else {
+                    self.health_detail.clone()
+                }
+                .unwrap_or_else(|| "Meta stopped sending from this number.".to_string()),
+            ),
+            _ => Some(QUALITY_PAUSE_REASON.to_string()),
+        }
+    }
 }
 
 impl std::fmt::Debug for WhatsappConnection {
@@ -229,6 +373,21 @@ pub struct NewWhatsappConnection {
     pub created_by: Vec<u8>,
 }
 
+/// One template message that has not reached Meta yet.
+#[derive(Clone, Debug)]
+pub struct WhatsappUnsentTemplateMessage {
+    /// Message id.
+    pub id: Uuid,
+    /// Template name.
+    pub template_name: String,
+    /// Template language.
+    pub template_language: String,
+    /// Template parameters.
+    pub params: Value,
+    /// Text as stored when the message was prepared.
+    pub body: String,
+}
+
 /// An approved template.
 #[derive(Clone, Debug)]
 pub struct WhatsappTemplate {
@@ -252,6 +411,9 @@ pub struct WhatsappTemplate {
     pub title_custom: bool,
     /// A better title proposed by an agent, waiting for an owner or admin.
     pub proposed_title: Option<String>,
+    /// WhatsApp accounts that list this template. Filled when templates are read, and ignored
+    /// when they are written (a sync names its one account).
+    pub waba_ids: Vec<String>,
 }
 
 /// What a contact's outbound rows say about the conversation, for the contact status.
@@ -291,6 +453,45 @@ pub struct DeskFacts {
     pub last_outcome_state: Option<String>,
     /// Meta error code of that outcome when it failed.
     pub last_outcome_code: Option<String>,
+    /// Where the work prepared for the call is, if a person attached it.
+    pub call_brief_link: Option<String>,
+    /// What the person who calls needs to know, if written.
+    pub call_brief_note: Option<String>,
+    /// The person who will phone the business, if assigned.
+    pub call_assignee: Option<Vec<u8>>,
+    /// Who last changed the call brief.
+    pub call_brief_by: Option<Vec<u8>>,
+    /// When they changed it.
+    pub call_brief_at: Option<DateTime<Utc>>,
+    /// Where the contact stands in the design pipeline.
+    pub design: super::whatsapp_design::DesignRun,
+}
+
+/// A change to a contact's call brief. Each of `link`, `note` and `assignee` is
+/// `Some(Some(value))` to set it, `Some(None)` to clear it and `None` to leave it alone.
+#[derive(Clone, Copy, Debug)]
+pub struct CallBriefChange<'a> {
+    /// Where the prepared work is.
+    pub link: Option<Option<&'a str>>,
+    /// What the person who calls needs to know.
+    pub note: Option<Option<&'a str>>,
+    /// The person who will make the call.
+    pub assignee: Option<Option<&'a [u8]>>,
+    /// Who makes this change.
+    pub by: &'a [u8],
+    /// When they make it.
+    pub at: DateTime<Utc>,
+}
+
+/// A person who can be given a call to close.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallCloser {
+    /// Hex pubkey.
+    pub pubkey: String,
+    /// `owner`, `admin` or `member`.
+    pub role: String,
+    /// Profile name, when one is set.
+    pub display_name: Option<String>,
 }
 
 /// A WhatsApp contact (one per wa_id and company).
@@ -324,6 +525,9 @@ pub struct WhatsappContact {
     pub retry_after: Option<DateTime<Utc>>,
     /// When the contact was first seen.
     pub created_at: DateTime<Utc>,
+    /// The number this contact talks to: set when its first message is claimed and moved to the
+    /// receiving number on every inbound message.
+    pub connection_id: Option<Uuid>,
 }
 
 impl WhatsappContact {
@@ -771,6 +975,7 @@ fn row_to_contact(row: &PgRow) -> Result<WhatsappContact> {
         pause_reason: row.try_get("pause_reason")?,
         retry_after: row.try_get("retry_after")?,
         created_at: row.try_get("created_at")?,
+        connection_id: row.try_get("connection_id")?,
     })
 }
 
@@ -825,6 +1030,7 @@ fn row_to_template(row: &PgRow) -> Result<WhatsappTemplate> {
         title: row.try_get("title")?,
         title_custom: row.try_get("title_custom")?,
         proposed_title: row.try_get("proposed_title")?,
+        waba_ids: row.try_get("waba_ids")?,
     })
 }
 
@@ -844,6 +1050,23 @@ fn row_to_connection(row: &PgRow) -> Result<WhatsappConnection> {
         app_secret_nonce: row.try_get("app_secret_nonce")?,
         verify_token_hash: row.try_get("verify_token_hash")?,
         created_by: row.try_get("created_by")?,
+        created_at: row.try_get("created_at")?,
+        owner_paused: row.try_get("owner_paused")?,
+        owner_paused_by: row.try_get("owner_paused_by")?,
+        owner_paused_at: row.try_get("owner_paused_at")?,
+        quality_paused: row.try_get("quality_paused")?,
+        meta_paused: row.try_get("meta_paused")?,
+        meta_pause_reason: row.try_get("meta_pause_reason")?,
+        meta_paused_at: row.try_get("meta_paused_at")?,
+        token_paused: row.try_get("token_paused")?,
+        account_health_code: row.try_get("account_health_code")?,
+        account_health_text: row.try_get("account_health_text")?,
+        account_health_at: row.try_get("account_health_at")?,
+        account_health_resume_requested_at: row.try_get("account_health_resume_requested_at")?,
+        health_payment: row.try_get("health_payment")?,
+        health_meta: row.try_get("health_meta")?,
+        health_detail: row.try_get("health_detail")?,
+        daily_new_chat_cap: row.try_get("daily_new_chat_cap")?,
     })
 }
 
@@ -890,10 +1113,7 @@ impl Db {
         .await?;
         let row = sqlx::query(
             "SELECT daily_new_chat_cap, outreach_channel_id, send_paused, pause_reason, \
-                    owner_paused, owner_paused_by, owner_paused_at, quality_paused, \
-                    system_paused, system_pause_reason, \
-                    account_health_code, account_health_text, account_health_at, \
-                    account_health_resume_requested_at, issues, templates_synced_at \
+                    owner_paused, owner_paused_by, owner_paused_at, issues, templates_synced_at \
              FROM whatsapp_settings WHERE community_id = $1",
         )
         .bind(community.as_uuid())
@@ -907,20 +1127,14 @@ impl Db {
             owner_paused: row.try_get("owner_paused")?,
             owner_paused_by: row.try_get("owner_paused_by")?,
             owner_paused_at: row.try_get("owner_paused_at")?,
-            quality_paused: row.try_get("quality_paused")?,
-            system_paused: row.try_get("system_paused")?,
-            system_pause_reason: row.try_get("system_pause_reason")?,
-            account_health_code: row.try_get("account_health_code")?,
-            account_health_text: row.try_get("account_health_text")?,
-            account_health_at: row.try_get("account_health_at")?,
-            account_health_resume_requested_at: row
-                .try_get("account_health_resume_requested_at")?,
             issues: row.try_get("issues")?,
             templates_synced_at: row.try_get("templates_synced_at")?,
         })
     }
 
-    /// Change the daily cap on NEW chats. Takes effect on the next send decision.
+    /// Change the daily cap on NEW chats of EVERY number of the company (the legacy company
+    /// cap of older desktops and the CLI). The company's own setting follows. Takes effect on the
+    /// next send decision.
     pub async fn whatsapp_set_daily_cap(&self, community: CommunityId, cap: i32) -> Result<()> {
         if !(0..=MAX_DAILY_NEW_CHAT_CAP).contains(&cap) {
             return Err(DbError::InvalidData(format!(
@@ -928,15 +1142,50 @@ impl Db {
             )));
         }
         self.whatsapp_ensure_settings(community).await?;
+        let mut tx = begin(&self.pool).await?;
         sqlx::query(
             "UPDATE whatsapp_settings SET daily_new_chat_cap = $2, updated_at = now() \
              WHERE community_id = $1",
         )
         .bind(community.as_uuid())
         .bind(cap)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE whatsapp_connections SET daily_new_chat_cap = $2, updated_at = now() \
+             WHERE community_id = $1",
+        )
+        .bind(community.as_uuid())
+        .bind(cap)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Change the daily cap on NEW chats of ONE number. `false` when the company has no such
+    /// number. The other numbers keep their own caps.
+    pub async fn whatsapp_set_number_daily_cap(
+        &self,
+        community: CommunityId,
+        connection_id: Uuid,
+        cap: i32,
+    ) -> Result<bool> {
+        if !(0..=MAX_DAILY_NEW_CHAT_CAP).contains(&cap) {
+            return Err(DbError::InvalidData(format!(
+                "daily cap must be 0 through {MAX_DAILY_NEW_CHAT_CAP}"
+            )));
+        }
+        let result = sqlx::query(
+            "UPDATE whatsapp_connections SET daily_new_chat_cap = $3, updated_at = now() \
+             WHERE community_id = $1 AND id = $2",
+        )
+        .bind(community.as_uuid())
+        .bind(connection_id)
+        .bind(cap)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     /// Remember the Outreach channel.
@@ -957,7 +1206,8 @@ impl Db {
         Ok(())
     }
 
-    /// Set or clear the manual owner pause without disturbing quality or automatic stops.
+    /// Set or clear the owner's company wide "pause all sending". Per number stops live on the
+    /// connection rows and are not touched here.
     pub async fn whatsapp_set_owner_send_paused(
         &self,
         community: CommunityId,
@@ -976,13 +1226,8 @@ impl Db {
                  owner_paused = $2, \
                  owner_paused_by = CASE WHEN $2 THEN $3 ELSE NULL END, \
                  owner_paused_at = CASE WHEN $2 THEN $4 ELSE NULL END, \
-                 send_paused = $2 OR quality_paused OR system_paused, \
-                 pause_reason = CASE \
-                     WHEN $2 THEN $5 \
-                     WHEN quality_paused THEN $6 \
-                     WHEN system_paused THEN system_pause_reason \
-                     ELSE NULL \
-                 END, \
+                 send_paused = $2, \
+                 pause_reason = CASE WHEN $2 THEN $5 ELSE NULL END, \
                  updated_at = now() \
              WHERE community_id = $1",
         )
@@ -991,85 +1236,111 @@ impl Db {
         .bind(actor)
         .bind(at)
         .bind(OWNER_PAUSE_REASON)
-        .bind(QUALITY_PAUSE_REASON)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Set or clear the RED-quality pause without disturbing owner or automatic stops.
-    pub async fn whatsapp_set_quality_send_paused(
+    /// Set or clear the owner's pause of ONE number. The other numbers keep sending. `false`
+    /// when the company has no such number.
+    pub async fn whatsapp_set_number_owner_paused(
         &self,
         community: CommunityId,
+        connection_id: Uuid,
         paused: bool,
-    ) -> Result<()> {
-        self.whatsapp_ensure_settings(community).await?;
-        sqlx::query(
-            "UPDATE whatsapp_settings SET \
-                 quality_paused = $2, \
-                 send_paused = owner_paused OR $2 OR system_paused, \
-                 pause_reason = CASE \
-                     WHEN owner_paused THEN $3 \
-                     WHEN $2 THEN $4 \
-                     WHEN system_paused THEN system_pause_reason \
-                     ELSE NULL \
-                 END, \
+        actor: &[u8],
+        at: DateTime<Utc>,
+    ) -> Result<bool> {
+        if actor.len() != 32 {
+            return Err(DbError::InvalidData(
+                "owner pause actor must be a 32-byte public key".to_string(),
+            ));
+        }
+        let result = sqlx::query(
+            "UPDATE whatsapp_connections SET \
+                 owner_paused = $3, \
+                 owner_paused_by = CASE WHEN $3 THEN $4 ELSE NULL END, \
+                 owner_paused_at = CASE WHEN $3 THEN $5 ELSE NULL END, \
                  updated_at = now() \
-             WHERE community_id = $1",
+             WHERE community_id = $1 AND id = $2",
         )
         .bind(community.as_uuid())
+        .bind(connection_id)
         .bind(paused)
-        .bind(OWNER_PAUSE_REASON)
-        .bind(QUALITY_PAUSE_REASON)
+        .bind(actor)
+        .bind(at)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
-    /// Set or clear a non-quality automatic pause without disturbing an owner or quality pause.
-    pub async fn whatsapp_set_system_send_paused(
+    /// Set or clear the RED-quality pause of ONE number. It never touches another number's
+    /// pause, so a GREEN reading of number B cannot lift number A's RED stop.
+    pub async fn whatsapp_set_number_quality_paused(
         &self,
         community: CommunityId,
+        connection_id: Uuid,
         paused: bool,
-        reason: Option<&str>,
     ) -> Result<()> {
-        self.whatsapp_ensure_settings(community).await?;
         sqlx::query(
-            "UPDATE whatsapp_settings SET \
-                 system_paused = $2, \
-                 system_pause_reason = CASE WHEN $2 THEN $3 ELSE NULL END, \
-                 send_paused = owner_paused OR quality_paused OR $2, \
-                 pause_reason = CASE \
-                     WHEN owner_paused THEN $4 \
-                     WHEN quality_paused THEN $5 \
-                     WHEN $2 THEN $3 \
-                     ELSE NULL \
-                 END, \
-                 updated_at = now() \
-             WHERE community_id = $1",
+            "UPDATE whatsapp_connections SET quality_paused = $3, updated_at = now() \
+             WHERE community_id = $1 AND id = $2",
         )
         .bind(community.as_uuid())
+        .bind(connection_id)
         .bind(paused)
-        .bind(reason.map(|r| r.chars().take(500).collect::<String>()))
-        .bind(OWNER_PAUSE_REASON)
-        .bind(QUALITY_PAUSE_REASON)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Compatibility wrapper for existing internal callers that represent an automatic pause.
-    pub async fn whatsapp_set_send_paused(
+    /// Set or clear the expired-token pause of ONE number.
+    pub async fn whatsapp_set_number_token_paused(
         &self,
         community: CommunityId,
+        connection_id: Uuid,
         paused: bool,
-        reason: Option<&str>,
     ) -> Result<()> {
-        self.whatsapp_set_system_send_paused(community, paused, reason)
-            .await
+        sqlx::query(
+            "UPDATE whatsapp_connections SET token_paused = $3, updated_at = now() \
+             WHERE community_id = $1 AND id = $2",
+        )
+        .bind(community.as_uuid())
+        .bind(connection_id)
+        .bind(paused)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
-    /// Show an issue to the owner. One entry per code; a repeat replaces the old entry.
+    /// Record what Meta's account health says about ONE number: a payment block, another
+    /// block, or neither. Only the health columns change; a send refusal or an owner pause is
+    /// never cleared here.
+    pub async fn whatsapp_set_number_health(
+        &self,
+        community: CommunityId,
+        connection_id: Uuid,
+        payment: bool,
+        other: bool,
+        detail: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE whatsapp_connections SET health_payment = $3, health_meta = $4, \
+                 health_detail = CASE WHEN $3 OR $4 THEN $5 ELSE NULL END, updated_at = now() \
+             WHERE community_id = $1 AND id = $2",
+        )
+        .bind(community.as_uuid())
+        .bind(connection_id)
+        .bind(payment)
+        .bind(other)
+        .bind(detail.map(|text| text.chars().take(500).collect::<String>()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Show a company issue to the owner. One entry per code; a repeat replaces the old entry.
+    /// Issues of a number use [`Self::whatsapp_set_number_issue`].
     pub async fn whatsapp_set_issue(
         &self,
         community: CommunityId,
@@ -1077,38 +1348,93 @@ impl Db {
         message: &str,
         at: DateTime<Utc>,
     ) -> Result<()> {
+        self.set_issue_entry(community, None, code, message, at)
+            .await
+    }
+
+    /// Show an issue of ONE number. One entry per (code, number): another number's entry with
+    /// the same code is left alone.
+    pub async fn whatsapp_set_number_issue(
+        &self,
+        community: CommunityId,
+        connection_id: Uuid,
+        code: &str,
+        message: &str,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.set_issue_entry(community, Some(connection_id), code, message, at)
+            .await
+    }
+
+    async fn set_issue_entry(
+        &self,
+        community: CommunityId,
+        connection_id: Option<Uuid>,
+        code: &str,
+        message: &str,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
         self.whatsapp_ensure_settings(community).await?;
-        let entry = serde_json::json!({
+        let mut entry = serde_json::json!({
             "code": code,
             "message": message.chars().take(500).collect::<String>(),
             "at": at.to_rfc3339(),
         });
+        if let (Some(id), Some(object)) = (connection_id, entry.as_object_mut()) {
+            object.insert("connectionId".to_string(), Value::from(id.to_string()));
+        }
         sqlx::query(
             "UPDATE whatsapp_settings SET issues = \
                  COALESCE((SELECT jsonb_agg(i) FROM jsonb_array_elements(issues) AS i \
-                           WHERE i->>'code' <> $2), '[]'::jsonb) || jsonb_build_array($3::jsonb), \
+                           WHERE NOT (i->>'code' = $2 \
+                                      AND (i->>'connectionId') IS NOT DISTINCT FROM $4)), \
+                          '[]'::jsonb) || jsonb_build_array($3::jsonb), \
                  updated_at = now() \
              WHERE community_id = $1",
         )
         .bind(community.as_uuid())
         .bind(code)
         .bind(entry)
+        .bind(connection_id.map(|id| id.to_string()))
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Remove a resolved issue.
+    /// Remove a resolved company issue.
     pub async fn whatsapp_clear_issue(&self, community: CommunityId, code: &str) -> Result<()> {
+        self.clear_issue_entry(community, None, code).await
+    }
+
+    /// Remove a resolved issue of ONE number. Another number's entry with the same code stays.
+    pub async fn whatsapp_clear_number_issue(
+        &self,
+        community: CommunityId,
+        connection_id: Uuid,
+        code: &str,
+    ) -> Result<()> {
+        self.clear_issue_entry(community, Some(connection_id), code)
+            .await
+    }
+
+    async fn clear_issue_entry(
+        &self,
+        community: CommunityId,
+        connection_id: Option<Uuid>,
+        code: &str,
+    ) -> Result<()> {
         sqlx::query(
             "UPDATE whatsapp_settings SET issues = \
                  COALESCE((SELECT jsonb_agg(i) FROM jsonb_array_elements(issues) AS i \
-                           WHERE i->>'code' <> $2), '[]'::jsonb), \
+                           WHERE NOT (i->>'code' = $2 \
+                                      AND (i->>'connectionId') IS NOT DISTINCT FROM $3)), \
+                          '[]'::jsonb), \
                  updated_at = now() \
              WHERE community_id = $1",
         )
         .bind(community.as_uuid())
         .bind(code)
+        .bind(connection_id.map(|id| id.to_string()))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1116,7 +1442,7 @@ impl Db {
 
     // ── connection ─────────────────────────────────────────────────────────────
 
-    /// Store a new connection. Returns `false` when the company already has one.
+    /// Store a new number. Returns `false` when the company already has this phone number.
     pub async fn whatsapp_insert_connection(
         &self,
         community: CommunityId,
@@ -1128,7 +1454,7 @@ impl Db {
               quality_rating, phone_status, kek_id, sealed_token, token_nonce, \
               sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
-             ON CONFLICT (community_id) DO NOTHING",
+             ON CONFLICT DO NOTHING",
         )
         .bind(community.as_uuid())
         .bind(connection.id)
@@ -1150,35 +1476,51 @@ impl Db {
         Ok(result.rows_affected() == 1)
     }
 
-    /// The company's connection, if any.
+    /// The company's oldest number, if any. Use it only where any number will do (an existence
+    /// check); sending, status and webhooks name their number explicitly.
     pub async fn whatsapp_get_connection(
         &self,
         community: CommunityId,
     ) -> Result<Option<WhatsappConnection>> {
-        let row = sqlx::query(
-            "SELECT id, phone_number_id, waba_id, display_phone_number, verified_name, \
-                    quality_rating, phone_status, kek_id, sealed_token, token_nonce, \
-                    sealed_app_secret, app_secret_nonce, verify_token_hash, created_by \
-             FROM whatsapp_connections WHERE community_id = $1",
-        )
+        let row = sqlx::query(concat!(
+            "SELECT ",
+            connection_columns!(),
+            " FROM whatsapp_connections WHERE community_id = $1 \
+              ORDER BY created_at, id LIMIT 1"
+        ))
         .bind(community.as_uuid())
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref().map(row_to_connection).transpose()
     }
 
-    /// The company's connection when `connection_id` is its connection id.
+    /// Every number of the company, oldest first.
+    pub async fn whatsapp_list_connections(
+        &self,
+        community: CommunityId,
+    ) -> Result<Vec<WhatsappConnection>> {
+        let rows = sqlx::query(concat!(
+            "SELECT ",
+            connection_columns!(),
+            " FROM whatsapp_connections WHERE community_id = $1 ORDER BY created_at, id"
+        ))
+        .bind(community.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_connection).collect()
+    }
+
+    /// The company's number when `connection_id` is its connection id.
     pub async fn whatsapp_get_connection_by_id(
         &self,
         community: CommunityId,
         connection_id: Uuid,
     ) -> Result<Option<WhatsappConnection>> {
-        let row = sqlx::query(
-            "SELECT id, phone_number_id, waba_id, display_phone_number, verified_name, \
-                    quality_rating, phone_status, kek_id, sealed_token, token_nonce, \
-                    sealed_app_secret, app_secret_nonce, verify_token_hash, created_by \
-             FROM whatsapp_connections WHERE community_id = $1 AND id = $2",
-        )
+        let row = sqlx::query(concat!(
+            "SELECT ",
+            connection_columns!(),
+            " FROM whatsapp_connections WHERE community_id = $1 AND id = $2"
+        ))
         .bind(community.as_uuid())
         .bind(connection_id)
         .fetch_optional(&self.pool)
@@ -1186,42 +1528,124 @@ impl Db {
         row.as_ref().map(row_to_connection).transpose()
     }
 
-    /// Delete the connection and with it the sealed secrets.
-    pub async fn whatsapp_delete_connection(&self, community: CommunityId) -> Result<bool> {
-        let result = sqlx::query("DELETE FROM whatsapp_connections WHERE community_id = $1")
+    /// The company's number with this Meta phone number id, if it has been added.
+    pub async fn whatsapp_get_connection_by_phone(
+        &self,
+        community: CommunityId,
+        phone_number_id: &str,
+    ) -> Result<Option<WhatsappConnection>> {
+        let row = sqlx::query(concat!(
+            "SELECT ",
+            connection_columns!(),
+            " FROM whatsapp_connections WHERE community_id = $1 AND phone_number_id = $2"
+        ))
+        .bind(community.as_uuid())
+        .bind(phone_number_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_connection).transpose()
+    }
+
+    /// Delete ONE number and with it its sealed secrets. Contacts that talked to it lose their
+    /// number (the next message picks one again); message history stays as it was. The number's
+    /// own issues go with it. `false` when the company has no such number.
+    pub async fn whatsapp_remove_connection(
+        &self,
+        community: CommunityId,
+        connection_id: Uuid,
+    ) -> Result<bool> {
+        let mut tx = begin(&self.pool).await?;
+        let deleted =
+            sqlx::query("DELETE FROM whatsapp_connections WHERE community_id = $1 AND id = $2")
+                .bind(community.as_uuid())
+                .bind(connection_id)
+                .execute(&mut *tx)
+                .await?;
+        if deleted.rows_affected() != 1 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE whatsapp_contacts SET connection_id = NULL, updated_at = now() \
+             WHERE community_id = $1 AND connection_id = $2",
+        )
+        .bind(community.as_uuid())
+        .bind(connection_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE whatsapp_settings SET issues = \
+                 COALESCE((SELECT jsonb_agg(i) FROM jsonb_array_elements(issues) AS i \
+                           WHERE (i->>'connectionId') IS DISTINCT FROM $2), '[]'::jsonb), \
+                 updated_at = now() \
+             WHERE community_id = $1",
+        )
+        .bind(community.as_uuid())
+        .bind(connection_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Delete every number of the company (disconnect) and the numbers its contacts point at.
+    /// Returns how many numbers were removed.
+    pub async fn whatsapp_delete_connection(&self, community: CommunityId) -> Result<u64> {
+        let mut tx = begin(&self.pool).await?;
+        let deleted = sqlx::query("DELETE FROM whatsapp_connections WHERE community_id = $1")
             .bind(community.as_uuid())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(result.rows_affected() == 1)
+        sqlx::query(
+            "UPDATE whatsapp_contacts SET connection_id = NULL, updated_at = now() \
+             WHERE community_id = $1 AND connection_id IS NOT NULL",
+        )
+        .bind(community.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE whatsapp_settings SET issues = \
+                 COALESCE((SELECT jsonb_agg(i) FROM jsonb_array_elements(issues) AS i \
+                           WHERE (i->>'connectionId') IS NULL), '[]'::jsonb), \
+                 updated_at = now() \
+             WHERE community_id = $1",
+        )
+        .bind(community.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(deleted.rows_affected())
     }
 
     /// Every connected company, for the sender loop.
     pub async fn whatsapp_list_connected_communities(&self) -> Result<Vec<CommunityId>> {
-        let rows =
-            sqlx::query("SELECT community_id FROM whatsapp_connections ORDER BY community_id")
-                .fetch_all(&self.pool)
-                .await?;
+        let rows = sqlx::query(
+            "SELECT DISTINCT community_id FROM whatsapp_connections ORDER BY community_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter()
             .map(|row| Ok(CommunityId::from_uuid(row.try_get("community_id")?)))
             .collect()
     }
 
-    /// Record what Meta says about the number.
+    /// Record what Meta says about ONE number.
     pub async fn whatsapp_update_phone_info(
         &self,
         community: CommunityId,
+        connection_id: Uuid,
         display_phone_number: Option<&str>,
         verified_name: Option<&str>,
         quality_rating: &str,
         phone_status: Option<&str>,
     ) -> Result<()> {
         sqlx::query(
-            "UPDATE whatsapp_connections SET display_phone_number = COALESCE($2, display_phone_number), \
-                 verified_name = COALESCE($3, verified_name), quality_rating = $4, \
-                 phone_status = COALESCE($5, phone_status), updated_at = now() \
-             WHERE community_id = $1",
+            "UPDATE whatsapp_connections SET display_phone_number = COALESCE($3, display_phone_number), \
+                 verified_name = COALESCE($4, verified_name), quality_rating = $5, \
+                 phone_status = COALESCE($6, phone_status), updated_at = now() \
+             WHERE community_id = $1 AND id = $2",
         )
         .bind(community.as_uuid())
+        .bind(connection_id)
         .bind(display_phone_number)
         .bind(verified_name)
         .bind(quality_rating)
@@ -1233,10 +1657,13 @@ impl Db {
 
     // ── templates ──────────────────────────────────────────────────────────────
 
-    /// Replace the synced template list in one transaction.
+    /// Replace ONE WhatsApp account's synced template list in one transaction. Another
+    /// account's templates are never touched, so numbers of different accounts do not wipe each
+    /// other's templates.
     pub async fn whatsapp_replace_templates(
         &self,
         community: CommunityId,
+        waba_id: &str,
         templates: &[WhatsappTemplate],
         synced_at: DateTime<Utc>,
     ) -> Result<()> {
@@ -1246,10 +1673,17 @@ impl Db {
         for template in templates {
             sqlx::query(
                 "INSERT INTO whatsapp_templates \
-                 (community_id, name, language, category, status, body, slots, buttons, synced_at, \
-                  title) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-                 ON CONFLICT (community_id, name, language) DO UPDATE SET \
+                 (community_id, waba_id, name, language, category, status, body, slots, buttons, \
+                  synced_at, title, title_custom) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+                         COALESCE((SELECT o.title FROM whatsapp_templates o \
+                                   WHERE o.community_id = $1 AND o.name = $3 \
+                                     AND o.language = $4 AND o.title_custom \
+                                   ORDER BY o.synced_at DESC LIMIT 1), $11), \
+                         EXISTS (SELECT 1 FROM whatsapp_templates o \
+                                 WHERE o.community_id = $1 AND o.name = $3 \
+                                   AND o.language = $4 AND o.title_custom)) \
+                 ON CONFLICT (community_id, waba_id, name, language) DO UPDATE SET \
                      category = EXCLUDED.category, status = EXCLUDED.status, \
                      body = EXCLUDED.body, slots = EXCLUDED.slots, buttons = EXCLUDED.buttons, \
                      synced_at = EXCLUDED.synced_at, \
@@ -1257,6 +1691,7 @@ impl Db {
                                   THEN whatsapp_templates.title ELSE EXCLUDED.title END",
             )
             .bind(community.as_uuid())
+            .bind(waba_id)
             .bind(&template.name)
             .bind(&template.language)
             .bind(&template.category)
@@ -1269,12 +1704,16 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         }
-        // Templates Meta no longer lists as approved are gone from this sync.
-        sqlx::query("DELETE FROM whatsapp_templates WHERE community_id = $1 AND synced_at <> $2")
-            .bind(community.as_uuid())
-            .bind(synced_at)
-            .execute(&mut *tx)
-            .await?;
+        // Templates Meta no longer lists as approved are gone from this account's sync.
+        sqlx::query(
+            "DELETE FROM whatsapp_templates \
+             WHERE community_id = $1 AND waba_id = $2 AND synced_at <> $3",
+        )
+        .bind(community.as_uuid())
+        .bind(waba_id)
+        .bind(synced_at)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "UPDATE whatsapp_settings SET templates_synced_at = $2, updated_at = now() \
              WHERE community_id = $1",
@@ -1287,19 +1726,81 @@ impl Db {
         Ok(())
     }
 
-    /// Synced templates, newest names last.
+    /// A page of template messages that have not reached Meta yet, in id order.
+    ///
+    /// Not reached Meta yet means held for approval, approved and waiting, a draft, or queued.
+    pub async fn whatsapp_unsent_template_messages(
+        &self,
+        community: CommunityId,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<WhatsappUnsentTemplateMessage>> {
+        let rows = sqlx::query(
+            "SELECT id, template_name, template_language, params, body \
+             FROM whatsapp_messages \
+             WHERE community_id = $1 AND direction = 'out' AND kind = 'template' \
+               AND state IN ('held', 'ready', 'draft', 'queued') \
+               AND template_name IS NOT NULL AND template_language IS NOT NULL \
+               AND ($2::uuid IS NULL OR id > $2) \
+             ORDER BY id LIMIT $3",
+        )
+        .bind(community.as_uuid())
+        .bind(after)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(WhatsappUnsentTemplateMessage {
+                    id: row.try_get("id")?,
+                    template_name: row.try_get("template_name")?,
+                    template_language: row.try_get("template_language")?,
+                    params: row.try_get("params")?,
+                    body: row.try_get("body")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Store the current wording for template messages that have not reached Meta yet.
+    ///
+    /// A message that was claimed or sent meanwhile keeps its text. `updated_at` is left alone:
+    /// it is when the message was queued. Returns how many messages changed.
+    pub async fn whatsapp_set_unsent_template_text(
+        &self,
+        community: CommunityId,
+        texts: &[(Uuid, String)],
+    ) -> Result<u64> {
+        if texts.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<Uuid> = texts.iter().map(|(id, _)| *id).collect();
+        let bodies: Vec<String> = texts.iter().map(|(_, body)| body.clone()).collect();
+        let result = sqlx::query(
+            "UPDATE whatsapp_messages AS m SET body = fresh.body \
+             FROM unnest($2::uuid[], $3::text[]) AS fresh(id, body) \
+             WHERE m.community_id = $1 AND m.id = fresh.id AND m.direction = 'out' \
+               AND m.kind = 'template' AND m.state IN ('held', 'ready', 'draft', 'queued')",
+        )
+        .bind(community.as_uuid())
+        .bind(&ids)
+        .bind(&bodies)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    /// Synced templates, one entry per (name, language) however many WhatsApp accounts list
+    /// it, each with the accounts that do (`waba_ids`). Only accounts that still have a
+    /// connected number count.
     pub async fn whatsapp_list_templates(
         &self,
         community: CommunityId,
     ) -> Result<Vec<WhatsappTemplate>> {
-        let rows = sqlx::query(
-            "SELECT name, language, category, status, body, slots, buttons, title, title_custom, \
-                    proposed_title \
-             FROM whatsapp_templates WHERE community_id = $1 ORDER BY name, language",
-        )
-        .bind(community.as_uuid())
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = sqlx::query(connected_template_select!("", ""))
+            .bind(community.as_uuid())
+            .fetch_all(&self.pool)
+            .await?;
         rows.iter().map(row_to_template).collect()
     }
 
@@ -1310,11 +1811,10 @@ impl Db {
         name: &str,
         language: &str,
     ) -> Result<Option<WhatsappTemplate>> {
-        let row = sqlx::query(
-            "SELECT name, language, category, status, body, slots, buttons, title, title_custom, \
-                    proposed_title \
-             FROM whatsapp_templates WHERE community_id = $1 AND name = $2 AND language = $3",
-        )
+        let row = sqlx::query(connected_template_select!(
+            "AND t.name = $2 AND t.language = $3",
+            ""
+        ))
         .bind(community.as_uuid())
         .bind(name)
         .bind(language)
@@ -1334,13 +1834,10 @@ impl Db {
         if let Some(found) = self.whatsapp_get_template(community, key, language).await? {
             return Ok(Some(found));
         }
-        let rows = sqlx::query(
-            "SELECT name, language, category, status, body, slots, buttons, title, title_custom, \
-                    proposed_title \
-             FROM whatsapp_templates \
-             WHERE community_id = $1 AND language = $2 AND lower(title) = lower($3) \
-             ORDER BY name LIMIT 2",
-        )
+        let rows = sqlx::query(connected_template_select!(
+            "AND t.language = $2 AND lower(t.title) = lower($3)",
+            " LIMIT 2"
+        ))
         .bind(community.as_uuid())
         .bind(language)
         .bind(key.trim())
@@ -1352,6 +1849,75 @@ impl Db {
         } else {
             Ok(None)
         }
+    }
+
+    /// The templates of ONE WhatsApp account with their own status, category, language and
+    /// title. Owner titles are kept per (name, language) across accounts, so a rename shows the
+    /// same on every number.
+    pub async fn whatsapp_list_templates_for_waba(
+        &self,
+        community: CommunityId,
+        waba_id: &str,
+    ) -> Result<Vec<WhatsappTemplate>> {
+        let rows = sqlx::query(
+            "SELECT name, language, category, status, body, slots, buttons, title, title_custom, \
+                    proposed_title, ARRAY[waba_id] AS waba_ids \
+             FROM whatsapp_templates WHERE community_id = $1 AND waba_id = $2 \
+             ORDER BY name, language",
+        )
+        .bind(community.as_uuid())
+        .bind(waba_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_template).collect()
+    }
+
+    /// Every stored template row as `(waba_id, name, language, status)`, so a merged list can
+    /// say per account what Meta says.
+    pub async fn whatsapp_list_template_statuses(
+        &self,
+        community: CommunityId,
+    ) -> Result<Vec<(String, String, String, String)>> {
+        let rows = sqlx::query(
+            "SELECT waba_id, name, language, status FROM whatsapp_templates \
+             WHERE community_id = $1",
+        )
+        .bind(community.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get("waba_id")?,
+                    row.try_get("name")?,
+                    row.try_get("language")?,
+                    row.try_get("status")?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Which WhatsApp accounts hold which template, as `(waba_id, name, language)`. The sender
+    /// uses it to send a template only from a number whose account has it.
+    pub async fn whatsapp_list_template_wabas(
+        &self,
+        community: CommunityId,
+    ) -> Result<Vec<(String, String, String)>> {
+        let rows = sqlx::query(
+            "SELECT waba_id, name, language FROM whatsapp_templates WHERE community_id = $1",
+        )
+        .bind(community.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get("waba_id")?,
+                    row.try_get("name")?,
+                    row.try_get("language")?,
+                ))
+            })
+            .collect()
     }
 
     /// Owner or admin renames a template. The new title survives later syncs.
@@ -1473,8 +2039,10 @@ impl Db {
         if wa_ids.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
-        let rows = sqlx::query(
+        let sql = format!(
             "SELECT c.wa_id, c.label, c.manual_stage, c.manual_stage_by, c.manual_stage_at, \
+                    c.call_brief_link, c.call_brief_note, c.call_assignee, \
+                    c.call_brief_by, c.call_brief_at, {design_columns}, \
                     max(COALESCE(m.sent_at, m.created_at)) FILTER ( \
                         WHERE m.direction = 'out' AND m.state IN ('sent', 'delivered', 'read') \
                     ) AS last_contacted_at, \
@@ -1514,11 +2082,14 @@ impl Db {
                     ON b.community_id = m.community_id AND b.id = m.batch_id \
              WHERE c.community_id = $1 AND c.wa_id = ANY($2) \
              GROUP BY c.community_id, c.wa_id",
-        )
-        .bind(community.as_uuid())
-        .bind(wa_ids)
-        .fetch_all(&self.pool)
-        .await?;
+            design_columns = super::whatsapp_design::DESIGN_COLUMNS,
+        );
+        // The only interpolated part is a compile-time constant column list.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(community.as_uuid())
+            .bind(wa_ids)
+            .fetch_all(&self.pool)
+            .await?;
         rows.iter()
             .map(|row| {
                 Ok((
@@ -1535,28 +2106,79 @@ impl Db {
                         last_outcome_at: row.try_get("last_outcome_at")?,
                         last_outcome_state: row.try_get("last_outcome_state")?,
                         last_outcome_code: row.try_get("last_outcome_code")?,
+                        call_brief_link: row.try_get("call_brief_link")?,
+                        call_brief_note: row.try_get("call_brief_note")?,
+                        call_assignee: row.try_get("call_assignee")?,
+                        call_brief_by: row.try_get("call_brief_by")?,
+                        call_brief_at: row.try_get("call_brief_at")?,
+                        design: super::whatsapp_design::DesignRun::from_row(row)?,
                     },
                 ))
             })
             .collect()
     }
 
-    /// Set a contact's stage and/or label. `stage` is `Some((stage, by, at))` to set it;
-    /// `label` is `Some(Some(text))` to set, `Some(None)` to clear, `None` to leave alone.
-    /// Returns `false` when the contact does not exist.
+    /// Set a contact's stage, label, call brief and/or design request in ONE statement, so a
+    /// move to `ready_to_call` or `approved_for_design` and the brief that goes with it are
+    /// stored together or not at all. `stage` is `Some((stage, by, at))` to set it; `label` is
+    /// `Some(Some(text))` to set, `Some(None)` to clear, `None` to leave alone; `brief` is
+    /// `None` to leave the call brief alone; `design` is `None` to leave the design run alone
+    /// and `Some` to store the brief of a new request and RESET the run (claim, tries, failure,
+    /// result, approval and hosting), stamped with the time of `stage`. Returns `false` when the
+    /// contact does not exist.
     pub async fn whatsapp_set_contact_desk(
         &self,
         community: CommunityId,
         wa_id: &str,
         stage: Option<(&str, &[u8], DateTime<Utc>)>,
         label: Option<Option<&str>>,
+        brief: Option<CallBriefChange<'_>>,
+        design: Option<super::whatsapp_design::DesignRequest<'_>>,
     ) -> Result<bool> {
+        if design.is_some() && stage.is_none() {
+            return Err(DbError::InvalidData(
+                "a design request is stored together with its stage".to_owned(),
+            ));
+        }
+        let link = brief.and_then(|brief| brief.link);
+        let note = brief.and_then(|brief| brief.note);
+        let assignee = brief.and_then(|brief| brief.assignee);
         let result = sqlx::query(
             "UPDATE whatsapp_contacts SET \
                  manual_stage = CASE WHEN $3 THEN $4 ELSE manual_stage END, \
                  manual_stage_by = CASE WHEN $3 THEN $5 ELSE manual_stage_by END, \
                  manual_stage_at = CASE WHEN $3 THEN $6 ELSE manual_stage_at END, \
                  label = CASE WHEN $7 THEN $8 ELSE label END, \
+                 call_brief_link = CASE WHEN $9 THEN $10 ELSE call_brief_link END, \
+                 call_brief_note = CASE WHEN $11 THEN $12 ELSE call_brief_note END, \
+                 call_assignee = CASE WHEN $13 THEN $14 ELSE call_assignee END, \
+                 call_brief_by = CASE WHEN $15 THEN $16 ELSE call_brief_by END, \
+                 call_brief_at = CASE WHEN $15 THEN $17 ELSE call_brief_at END, \
+                 design_note = CASE WHEN $18 THEN $19 ELSE design_note END, \
+                 design_links = CASE WHEN $18 THEN $20 ELSE design_links END, \
+                 design_designer = CASE WHEN $18 THEN $21 ELSE design_designer END, \
+                 design_requested_at = CASE WHEN $18 THEN $6 ELSE design_requested_at END, \
+                 design_started_at = CASE WHEN $18 THEN NULL ELSE design_started_at END, \
+                 design_attempts = CASE WHEN $18 THEN 0 ELSE design_attempts END, \
+                 design_failed_reason = CASE WHEN $18 THEN NULL ELSE design_failed_reason END, \
+                 design_notified_at = CASE WHEN $18 THEN NULL ELSE design_notified_at END, \
+                 design_mentions = CASE WHEN $18 THEN 0 ELSE design_mentions END, \
+                 design_canvas_url = CASE WHEN $18 THEN NULL ELSE design_canvas_url END, \
+                 design_ready_at = CASE WHEN $18 THEN NULL ELSE design_ready_at END, \
+                 design_approved_at = CASE WHEN $18 THEN NULL ELSE design_approved_at END, \
+                 design_approved_by = CASE WHEN $18 THEN NULL ELSE design_approved_by END, \
+                 design_host_started_at = CASE WHEN $18 THEN NULL ELSE design_host_started_at END, \
+                 design_host_attempts = CASE WHEN $18 THEN 0 ELSE design_host_attempts END, \
+                 design_host_failed_reason = \
+                     CASE WHEN $18 THEN NULL ELSE design_host_failed_reason END, \
+                 design_host_notified_at = \
+                     CASE WHEN $18 THEN NULL ELSE design_host_notified_at END, \
+                 design_host_mentions = CASE WHEN $18 THEN 0 ELSE design_host_mentions END, \
+                 design_site_url = CASE WHEN $18 THEN NULL ELSE design_site_url END, \
+                 design_hosted_at = CASE WHEN $18 THEN NULL ELSE design_hosted_at END, \
+                 design_notice = CASE WHEN $18 THEN NULL ELSE design_notice END, \
+                 design_notice_tries = CASE WHEN $18 THEN 0 ELSE design_notice_tries END, \
+                 design_notice_at = CASE WHEN $18 THEN NULL ELSE design_notice_at END, \
                  updated_at = now() \
              WHERE community_id = $1 AND wa_id = $2",
         )
@@ -1568,9 +2190,78 @@ impl Db {
         .bind(stage.map(|(_, _, at)| at))
         .bind(label.is_some())
         .bind(label.flatten())
+        .bind(link.is_some())
+        .bind(link.flatten())
+        .bind(note.is_some())
+        .bind(note.flatten())
+        .bind(assignee.is_some())
+        .bind(assignee.flatten())
+        .bind(brief.is_some())
+        .bind(brief.map(|brief| brief.by))
+        .bind(brief.map(|brief| brief.at))
+        .bind(design.is_some())
+        .bind(design.and_then(|design| design.note))
+        .bind(design.map_or_else(Vec::new, |design| design.links.to_vec()))
+        .bind(design.map(|design| design.designer))
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    /// The people who can be given a call to close: owners and admins, and members of the
+    /// Outreach channel, which is who can open Outreach. Never an agent: a profile with a
+    /// recorded agent owner or an agent type is left out, as is a deactivated one. Owners
+    /// first, then admins, then by name. At most `limit` rows.
+    pub async fn whatsapp_list_call_closers(
+        &self,
+        community: CommunityId,
+        outreach_channel: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<CallCloser>> {
+        let rows = sqlx::query(
+            "SELECT p.pubkey, p.role, u.display_name \
+             FROM ( \
+                 SELECT rm.pubkey AS pubkey, rm.role AS role \
+                 FROM relay_members rm \
+                 WHERE rm.community_id = $1 AND rm.role IN ('owner', 'admin') \
+                 UNION \
+                 SELECT encode(cm.pubkey, 'hex') AS pubkey, 'member' AS role \
+                 FROM channel_members cm \
+                 JOIN channels c \
+                   ON c.community_id = cm.community_id AND c.id = cm.channel_id \
+                  AND c.deleted_at IS NULL \
+                 WHERE cm.community_id = $1 AND cm.channel_id = $2 \
+                   AND cm.removed_at IS NULL \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM relay_members held \
+                       WHERE held.community_id = cm.community_id \
+                         AND held.pubkey = encode(cm.pubkey, 'hex') \
+                         AND held.role IN ('owner', 'admin')) \
+             ) p \
+             LEFT JOIN users u \
+                    ON u.community_id = $1 AND encode(u.pubkey, 'hex') = p.pubkey \
+             WHERE p.pubkey ~ '^[0-9a-f]{64}$' \
+               AND (u.pubkey IS NULL \
+                    OR (u.agent_owner_pubkey IS NULL AND u.agent_type IS NULL \
+                        AND u.deactivated_at IS NULL)) \
+             ORDER BY CASE p.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, \
+                      lower(COALESCE(u.display_name, '')), p.pubkey \
+             LIMIT $3",
+        )
+        .bind(community.as_uuid())
+        .bind(outreach_channel)
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(CallCloser {
+                    pubkey: row.try_get("pubkey")?,
+                    role: row.try_get("role")?,
+                    display_name: row.try_get("display_name")?,
+                })
+            })
+            .collect()
     }
 
     /// Record what an inbound message means (`wants_call`). Safe to repeat.
@@ -1621,7 +2312,7 @@ impl Db {
         let row = sqlx::query(
             "SELECT wa_id, display_name, lead_id, owner_pubkey, thread_root_event_id, \
                     last_inbound_at, last_outbound_at, outbound_since_inbound, opted_out_at, \
-                    opt_out_reason, paused_at, pause_reason, retry_after, created_at \
+                    opt_out_reason, paused_at, pause_reason, retry_after, created_at, connection_id \
              FROM whatsapp_contacts WHERE community_id = $1 AND wa_id = $2",
         )
         .bind(community.as_uuid())
@@ -1640,7 +2331,7 @@ impl Db {
         let rows = sqlx::query(
             "SELECT wa_id, display_name, lead_id, owner_pubkey, thread_root_event_id, \
                     last_inbound_at, last_outbound_at, outbound_since_inbound, opted_out_at, \
-                    opt_out_reason, paused_at, pause_reason, retry_after, created_at \
+                    opt_out_reason, paused_at, pause_reason, retry_after, created_at, connection_id \
              FROM whatsapp_contacts WHERE community_id = $1 \
              ORDER BY created_at, wa_id LIMIT $2",
         )
@@ -1701,7 +2392,7 @@ impl Db {
         let row = sqlx::query(
             "SELECT wa_id, display_name, lead_id, owner_pubkey, thread_root_event_id, \
                     last_inbound_at, last_outbound_at, outbound_since_inbound, opted_out_at, \
-                    opt_out_reason, paused_at, pause_reason, retry_after, created_at \
+                    opt_out_reason, paused_at, pause_reason, retry_after, created_at, connection_id \
              FROM whatsapp_contacts WHERE community_id = $1 AND thread_root_event_id = $2",
         )
         .bind(community.as_uuid())
@@ -1867,6 +2558,7 @@ impl Db {
         at: DateTime<Utc>,
         opt_out_reason: Option<&str>,
         matched_rule: Option<&str>,
+        connection_id: Option<Uuid>,
     ) -> Result<InboundSafetyOutcome> {
         let mut tx = begin(&self.pool).await?;
         // A lead link is first-writer-wins, matching the previous inbound path. The same
@@ -1882,15 +2574,19 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         }
+        // The latest inbound message wins: the contact moves to the number that received it, so
+        // an owner reply leaves from the number the business last wrote to. A redelivered older
+        // message changes nothing.
         sqlx::query(
             "UPDATE whatsapp_contacts SET last_inbound_at = $3, outbound_since_inbound = 0, \
-                 updated_at = now() \
+                 connection_id = COALESCE($4, connection_id), updated_at = now() \
              WHERE community_id = $1 AND wa_id = $2 \
                AND (last_inbound_at IS NULL OR last_inbound_at < $3)",
         )
         .bind(community.as_uuid())
         .bind(wa_id)
         .bind(at)
+        .bind(connection_id)
         .execute(&mut *tx)
         .await?;
 
@@ -2252,7 +2948,7 @@ impl Db {
         let rows = sqlx::query(
             "SELECT wa_id, display_name, lead_id, owner_pubkey, thread_root_event_id, \
                     last_inbound_at, last_outbound_at, outbound_since_inbound, opted_out_at, \
-                    opt_out_reason, paused_at, pause_reason, retry_after, created_at \
+                    opt_out_reason, paused_at, pause_reason, retry_after, created_at, connection_id \
              FROM whatsapp_contacts WHERE community_id = $1 \
                AND ($2::timestamptz IS NULL \
                     OR (GREATEST(last_inbound_at, last_outbound_at, created_at), wa_id) \
@@ -2279,7 +2975,7 @@ impl Db {
         let rows = sqlx::query(
             "SELECT wa_id, display_name, lead_id, owner_pubkey, thread_root_event_id, \
                     last_inbound_at, last_outbound_at, outbound_since_inbound, opted_out_at, \
-                    opt_out_reason, paused_at, pause_reason, retry_after, created_at \
+                    opt_out_reason, paused_at, pause_reason, retry_after, created_at, connection_id \
              FROM whatsapp_contacts \
              WHERE community_id = $1 AND last_inbound_at IS NOT NULL AND opted_out_at IS NULL \
                AND (last_outbound_at IS NULL OR last_outbound_at < last_inbound_at) \
@@ -2777,6 +3473,12 @@ impl Db {
     /// `send_after` is the owner's existing Send now marker, not a generic eligibility clock.
     /// A delayed per-contact retry stays `failed` until its deadline releases it, so filtering
     /// ready work by this field would silently strand an owner-released batch.
+    ///
+    /// A row whose contact talks to a paused number is left out: it waits for that number, and
+    /// listing it would let a stopped number's backlog crowd the other numbers' rows out of the
+    /// page. So is a template row for a contact without a number when the template lives only
+    /// on accounts whose numbers are all paused. A template no connected account has is still
+    /// listed, so the sender can say why it is skipped.
     pub async fn whatsapp_list_sendable(
         &self,
         community: CommunityId,
@@ -2788,7 +3490,28 @@ impl Db {
                     m.error_code, m.error_text, m.event_id, m.batch_id, m.batch_idx, \
                     m.new_chat, m.send_after, m.sender_pubkey, m.sent_at, m.created_at \
              FROM whatsapp_messages m \
+             LEFT JOIN whatsapp_contacts c \
+                    ON c.community_id = m.community_id AND c.wa_id = m.wa_id \
              WHERE m.community_id = $1 AND m.state IN ('queued', 'ready') \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM whatsapp_connections n \
+                   WHERE n.community_id = m.community_id AND n.id = c.connection_id \
+                     AND (n.owner_paused OR n.quality_paused OR n.meta_paused OR n.token_paused OR n.health_payment OR n.health_meta)) \
+               AND (m.kind <> 'template' OR c.connection_id IS NOT NULL \
+                    OR EXISTS ( \
+                        SELECT 1 FROM whatsapp_templates t \
+                        JOIN whatsapp_connections n \
+                          ON n.community_id = t.community_id AND n.waba_id = t.waba_id \
+                        WHERE t.community_id = m.community_id AND t.name = m.template_name \
+                          AND t.language = m.template_language \
+                          AND NOT (n.owner_paused OR n.quality_paused OR n.meta_paused \
+                                   OR n.token_paused OR n.health_payment OR n.health_meta)) \
+                    OR NOT EXISTS ( \
+                        SELECT 1 FROM whatsapp_templates t \
+                        JOIN whatsapp_connections n \
+                          ON n.community_id = t.community_id AND n.waba_id = t.waba_id \
+                        WHERE t.community_id = m.community_id AND t.name = m.template_name \
+                          AND t.language = m.template_language)) \
              ORDER BY (m.state = 'queued') DESC, (m.send_after IS NOT NULL) DESC, \
                       m.created_at, m.batch_idx NULLS FIRST, m.id \
              LIMIT $2",
@@ -2800,23 +3523,52 @@ impl Db {
         rows.iter().map(row_to_message).collect()
     }
 
-    /// Lease one sendable message before the Graph call. `false` means someone else took it.
+    /// Lease one sendable message for ONE number before the Graph call. `false` means someone
+    /// else took it, the number is paused or removed, the company is paused, or the contact
+    /// talks to another number.
+    ///
+    /// The lease records the number on the message and on the contact in one transaction, so a
+    /// contact's later rows go from the same number. The contact row is locked first, which
+    /// keeps two racing claims from pinning one contact to two numbers.
     pub async fn whatsapp_claim_message(
         &self,
         community: CommunityId,
         message_id: Uuid,
+        connection_id: Uuid,
         lease_token: Uuid,
         lease_until: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<bool> {
+        let mut tx = begin(&self.pool).await?;
+        let pinned: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT c.connection_id FROM whatsapp_contacts c \
+             JOIN whatsapp_messages m ON m.community_id = c.community_id AND m.wa_id = c.wa_id \
+             WHERE m.community_id = $1 AND m.id = $2 FOR UPDATE OF c",
+        )
+        .bind(community.as_uuid())
+        .bind(message_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(pinned) = pinned else {
+            return Ok(false);
+        };
+        if pinned.is_some_and(|other| other != connection_id) {
+            return Ok(false);
+        }
         let query = concat!(
             "UPDATE whatsapp_messages AS m SET state = 'sending', lease_token = $3, lease_until = $4, \
-                 sent_at = $5, updated_at = now() \
+                 sent_at = $5, connection_id = $6, updated_at = now() \
              WHERE m.community_id = $1 AND m.id = $2 AND m.state IN ('queued', 'ready') \
                AND NOT EXISTS ( \
                    SELECT 1 FROM whatsapp_settings s \
                    WHERE s.community_id = m.community_id \
                      AND s.send_paused \
+               ) \
+               AND EXISTS ( \
+                   SELECT 1 FROM whatsapp_connections n \
+                   WHERE n.community_id = m.community_id AND n.id = $6 \
+                     AND NOT (n.owner_paused OR n.quality_paused OR n.meta_paused \
+                              OR n.token_paused OR n.health_payment OR n.health_meta) \
                ) \
                AND NOT EXISTS ( \
                    SELECT 1 FROM whatsapp_contacts c \
@@ -2835,17 +3587,32 @@ impl Db {
                    WHERE c.community_id = m.community_id AND c.wa_id = m.wa_id \
                      AND ",
             active_whatsapp_business_stop_predicate!(),
-            " )",
+            " ) \
+             RETURNING m.wa_id",
         );
-        let result = sqlx::query(query)
+        let claimed: Option<String> = sqlx::query_scalar(query)
             .bind(community.as_uuid())
             .bind(message_id)
             .bind(lease_token)
             .bind(lease_until)
             .bind(now)
-            .execute(&self.pool)
+            .bind(connection_id)
+            .fetch_optional(&mut *tx)
             .await?;
-        Ok(result.rows_affected() == 1)
+        let Some(wa_id) = claimed else {
+            return Ok(false);
+        };
+        sqlx::query(
+            "UPDATE whatsapp_contacts SET connection_id = $3, updated_at = now() \
+             WHERE community_id = $1 AND wa_id = $2 AND connection_id IS DISTINCT FROM $3",
+        )
+        .bind(community.as_uuid())
+        .bind(&wa_id)
+        .bind(connection_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Record the Graph acceptance and update the contact, in one transaction.
@@ -2858,20 +3625,22 @@ impl Db {
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let mut tx = begin(&self.pool).await?;
-        let result = sqlx::query(
+        let sent = sqlx::query(
             "UPDATE whatsapp_messages SET state = 'sent', wamid = $4, lease_token = NULL, \
                  lease_until = NULL, updated_at = now() \
-             WHERE community_id = $1 AND id = $2 AND state = 'sending' AND lease_token = $3",
+             WHERE community_id = $1 AND id = $2 AND state = 'sending' AND lease_token = $3 \
+             RETURNING connection_id",
         )
         .bind(community.as_uuid())
         .bind(message.id)
         .bind(lease_token)
         .bind(wamid)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if result.rows_affected() != 1 {
+        let Some(sent) = sent else {
             return Ok(false);
-        }
+        };
+        let connection_id: Option<Uuid> = sent.try_get("connection_id")?;
         sqlx::query(
             "UPDATE whatsapp_contacts SET last_outbound_at = $3, \
                  outbound_since_inbound = outbound_since_inbound + 1, updated_at = now() \
@@ -2882,16 +3651,18 @@ impl Db {
         .bind(now)
         .execute(&mut *tx)
         .await?;
-        // A resumed account health incident is cleared only after Meta accepts a new send.
-        // The health record stays visible while a resume request is still waiting in the queue.
+        // A resumed account health incident is cleared only after Meta accepts a new send from
+        // the same number. The health record stays visible while a resume request is still
+        // waiting in the queue.
         sqlx::query(
-            "UPDATE whatsapp_settings SET account_health_code = NULL, account_health_text = NULL, \
-                 account_health_at = NULL, account_health_resume_requested_at = NULL, \
-                 updated_at = now() \
-             WHERE community_id = $1 AND NOT system_paused \
+            "UPDATE whatsapp_connections SET account_health_code = NULL, \
+                 account_health_text = NULL, account_health_at = NULL, \
+                 account_health_resume_requested_at = NULL, updated_at = now() \
+             WHERE community_id = $1 AND id = $2 AND NOT meta_paused \
                AND account_health_resume_requested_at IS NOT NULL",
         )
         .bind(community.as_uuid())
+        .bind(connection_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -2931,31 +3702,45 @@ impl Db {
         failure: &WhatsappAccountFailure<'_>,
     ) -> Result<AccountFailureOutcome> {
         let mut tx = begin(&self.pool).await?;
-        let result = sqlx::query(
+        let failed = sqlx::query(
             "UPDATE whatsapp_messages SET state = 'failed', error_code = $4, error_text = $5, \
                  lease_token = NULL, lease_until = NULL, updated_at = now() \
-             WHERE community_id = $1 AND id = $2 AND state = 'sending' AND lease_token = $3",
+             WHERE community_id = $1 AND id = $2 AND state = 'sending' AND lease_token = $3 \
+             RETURNING connection_id",
         )
         .bind(community.as_uuid())
         .bind(failure.message_id)
         .bind(failure.lease_token)
         .bind(failure.error_code.chars().take(64).collect::<String>())
         .bind(failure.error_text.chars().take(500).collect::<String>())
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if result.rows_affected() != 1 {
+        let Some(failed) = failed else {
             tx.commit().await?;
             return Ok(AccountFailureOutcome::default());
-        }
-        let became_unhealthy = mark_account_unhealthy_in(
-            &mut tx,
-            community,
-            failure.error_code,
-            failure.error_text,
-            failure.pause_reason,
-            failure.at,
-        )
-        .await?;
+        };
+        // The refusal belongs to the number that carried the message. A row that predates
+        // number tracking falls back to the company's oldest number.
+        let recorded: Option<Uuid> = failed.try_get("connection_id")?;
+        let connection_id = match recorded {
+            Some(id) => Some(id),
+            None => oldest_connection_id_in(&mut tx, community).await?,
+        };
+        let became_unhealthy = match connection_id {
+            Some(connection_id) => {
+                mark_account_unhealthy_in(
+                    &mut tx,
+                    community,
+                    connection_id,
+                    failure.error_code,
+                    failure.error_text,
+                    failure.pause_reason,
+                    failure.at,
+                )
+                .await?
+            }
+            None => false,
+        };
         tx.commit().await?;
         Ok(AccountFailureOutcome {
             failed: true,
@@ -3124,32 +3909,18 @@ impl Db {
             return Ok(0);
         }
         let mut tx = begin(&self.pool).await?;
-        sqlx::query(
-            "INSERT INTO whatsapp_settings (community_id) VALUES ($1) \
-             ON CONFLICT (community_id) DO NOTHING",
-        )
-        .bind(community.as_uuid())
-        .execute(&mut *tx)
-        .await?;
 
-        // Clear only the automatic account-health source. An owner or quality pause stays
-        // active, and the health record remains visible until Meta accepts a subsequent send.
+        // Clear only the automatic account-health source of every number that has one. An
+        // owner, quality or token pause stays active, and the health record remains visible
+        // until Meta accepts a subsequent send from that number.
         sqlx::query(
-            "UPDATE whatsapp_settings SET \
-                 system_paused = FALSE, system_pause_reason = NULL, \
-                 send_paused = owner_paused OR quality_paused, \
-                 pause_reason = CASE \
-                     WHEN owner_paused THEN $3 \
-                     WHEN quality_paused THEN $4 \
-                     ELSE NULL \
-                 END, \
+            "UPDATE whatsapp_connections SET \
+                 meta_paused = FALSE, meta_pause_reason = NULL, meta_paused_at = NULL, \
                  account_health_resume_requested_at = $2, updated_at = now() \
              WHERE community_id = $1 AND account_health_code IS NOT NULL",
         )
         .bind(community.as_uuid())
         .bind(now)
-        .bind(OWNER_PAUSE_REASON)
-        .bind(QUALITY_PAUSE_REASON)
         .execute(&mut *tx)
         .await?;
 
@@ -3730,7 +4501,7 @@ impl Db {
                AND state NOT IN ('failed') \
              RETURNING id, wa_id, direction, kind, body, template_name, template_language, params, \
                  state, skip_reason, wamid, error_code, error_text, event_id, batch_id, batch_idx, \
-                 new_chat, send_after, sender_pubkey, sent_at, created_at",
+                 new_chat, send_after, sender_pubkey, sent_at, created_at, connection_id",
         )
         .bind(community.as_uuid())
         .bind(update.wamid)
@@ -3748,6 +4519,12 @@ impl Db {
         .fetch_optional(&mut *tx)
         .await?;
         let message = row.as_ref().map(row_to_message).transpose()?;
+        // The refusal belongs to the number that carried the message (a row that predates
+        // number tracking falls back to the company's oldest number).
+        let recorded: Option<Uuid> = match row.as_ref() {
+            Some(row) => row.try_get("connection_id")?,
+            None => None,
+        };
         let became_unhealthy = match (
             message.as_ref(),
             update.error_code,
@@ -3755,8 +4532,25 @@ impl Db {
             update.account_pause_reason,
         ) {
             (Some(_), Some(code), Some(text), Some(pause_reason)) if update.state == "failed" => {
-                mark_account_unhealthy_in(&mut tx, community, code, text, pause_reason, update.at)
-                    .await?
+                let connection_id = match recorded {
+                    Some(id) => Some(id),
+                    None => oldest_connection_id_in(&mut tx, community).await?,
+                };
+                match connection_id {
+                    Some(connection_id) => {
+                        mark_account_unhealthy_in(
+                            &mut tx,
+                            community,
+                            connection_id,
+                            code,
+                            text,
+                            pause_reason,
+                            update.at,
+                        )
+                        .await?
+                    }
+                    None => false,
+                }
             }
             _ => false,
         };
@@ -3816,6 +4610,88 @@ impl Db {
         .fetch_one(&self.pool)
         .await?;
         Ok(at)
+    }
+
+    /// NEW chats already attempted since `since`, per number (failed refusals do not count).
+    /// A row with no number (history from before numbers were tracked) belongs to none.
+    pub async fn whatsapp_count_new_chats_by_number_since(
+        &self,
+        community: CommunityId,
+        since: DateTime<Utc>,
+    ) -> Result<std::collections::HashMap<Uuid, i64>> {
+        let rows = sqlx::query(
+            "SELECT connection_id, count(*) AS sent FROM whatsapp_messages \
+             WHERE community_id = $1 AND new_chat AND sent_at >= $2 AND state <> 'failed' \
+               AND connection_id IS NOT NULL \
+             GROUP BY connection_id",
+        )
+        .bind(community.as_uuid())
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = std::collections::HashMap::new();
+        for row in &rows {
+            out.insert(row.try_get("connection_id")?, row.try_get("sent")?);
+        }
+        Ok(out)
+    }
+
+    /// Time of the latest NEW chat attempt of each number, for per-number pacing. A row with no
+    /// number (history from before numbers were tracked) belongs to none.
+    pub async fn whatsapp_last_new_chat_by_number(
+        &self,
+        community: CommunityId,
+    ) -> Result<std::collections::HashMap<Uuid, DateTime<Utc>>> {
+        let rows = sqlx::query(
+            "SELECT connection_id, max(sent_at) AS last_at FROM whatsapp_messages \
+             WHERE community_id = $1 AND new_chat AND sent_at IS NOT NULL \
+               AND connection_id IS NOT NULL \
+             GROUP BY connection_id",
+        )
+        .bind(community.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = std::collections::HashMap::new();
+        for row in &rows {
+            out.insert(row.try_get("connection_id")?, row.try_get("last_at")?);
+        }
+        Ok(out)
+    }
+
+    /// Remember which number received an inbound message. Only a message with no number yet
+    /// changes, so a redelivery repeats it harmlessly.
+    pub async fn whatsapp_set_message_connection(
+        &self,
+        community: CommunityId,
+        message_id: Uuid,
+        connection_id: Uuid,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE whatsapp_messages SET connection_id = $3 \
+             WHERE community_id = $1 AND id = $2 AND connection_id IS NULL",
+        )
+        .bind(community.as_uuid())
+        .bind(message_id)
+        .bind(connection_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The number that carried a message, if one is recorded.
+    pub async fn whatsapp_message_connection(
+        &self,
+        community: CommunityId,
+        message_id: Uuid,
+    ) -> Result<Option<Uuid>> {
+        let id: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT connection_id FROM whatsapp_messages WHERE community_id = $1 AND id = $2",
+        )
+        .bind(community.as_uuid())
+        .bind(message_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(id.flatten())
     }
 
     /// Outbound messages to this contact that are drafted, approved or queued but not yet
@@ -4266,6 +5142,23 @@ mod tests {
             app_secret_nonce: vec![0; 12],
             verify_token_hash: vec![0; 32],
             created_by: vec![0; 32],
+            created_at: Utc::now(),
+            owner_paused: false,
+            owner_paused_by: None,
+            owner_paused_at: None,
+            quality_paused: false,
+            meta_paused: false,
+            meta_pause_reason: None,
+            meta_paused_at: None,
+            token_paused: false,
+            account_health_code: None,
+            account_health_text: None,
+            account_health_at: None,
+            account_health_resume_requested_at: None,
+            health_payment: false,
+            health_meta: false,
+            health_detail: None,
+            daily_new_chat_cap: 30,
         };
         let shown = format!("{connection:?}");
         assert!(shown.contains("REDACTED"));

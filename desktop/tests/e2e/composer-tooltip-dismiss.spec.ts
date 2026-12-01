@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 /**
  * Composer tooltips set disableHoverableContent, so they must dismiss the
@@ -40,7 +41,7 @@ test("composer toolbar tooltip dismisses when cursor leaves the trigger", async 
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   await expectTooltipDismissesOnLeave(
@@ -54,7 +55,7 @@ test("adjacent composer tooltips each require a fresh dwell", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   await page.getByTestId("message-insert-mention").hover();
@@ -74,7 +75,7 @@ test("formatting sub-toolbar tooltip dismisses when cursor leaves the trigger", 
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   // Open the formatting sub-toolbar (Bold / Italic / lists / Quote …).
@@ -94,7 +95,7 @@ test("emoji picker tooltip dismisses when cursor leaves the trigger", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   // The emoji button wraps its tooltip around a nested PopoverTrigger, so

@@ -1,11 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { HireRolesScreen } from "@/features/company-hiring/ui/HireRolesScreen";
+import { redirectToMapHome } from "@/app/navigation/cutScreenRedirect";
 
 export const Route = createFileRoute("/hire/roles")({
-  component: HireRolesRoute,
+  beforeLoad: redirectToMapHome,
 });
-
-function HireRolesRoute() {
-  return <HireRolesScreen />;
-}

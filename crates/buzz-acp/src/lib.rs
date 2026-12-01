@@ -5,13 +5,17 @@ mod business_context;
 mod business_profile;
 
 mod acp;
+mod answered;
 #[cfg(test)]
 mod brand_guard_tests;
+mod cloud_boot;
 mod config;
 mod connection_test;
 mod engram_fetch;
 mod filter;
+mod free_route;
 mod observer;
+mod placement;
 mod pool;
 mod pool_lifecycle;
 mod private_folders;
@@ -24,6 +28,7 @@ mod role_context;
 mod scope;
 mod setup_mode;
 mod startup_watch;
+mod step_labels;
 mod tool_permissions;
 mod turn_reply;
 mod usage;
@@ -2483,8 +2488,22 @@ mod replay_floor_tests {
 }
 
 pub fn run() -> Result<()> {
+    // On a Colony cloud machine the secrets arrive through a one-time boot
+    // token. Redeem it before anything reads the environment.
+    cloud_boot::run_boot_if_requested().context("cloud boot failed")?;
     config::propagate_legacy_env_vars();
-    tokio_main()
+    let result = tokio_main();
+    // Placed in another home: exit with the code that says "do not restart me".
+    // Done here, not in `main`, so every launcher (the buzz-acp binary and the
+    // Sprig multicall) reports it.
+    if result.is_ok() && placement::moved_away() {
+        std::process::exit(placement::PLACEMENT_MOVED_EXIT_CODE);
+    }
+    // The free route was refused: "boot me again on the other free route".
+    if result.is_ok() && free_route::refused() {
+        std::process::exit(free_route::FREE_ROUTE_REFUSED_EXIT_CODE);
+    }
+    result
 }
 
 #[tokio::main]
@@ -2634,6 +2653,13 @@ async fn tokio_main() -> Result<()> {
             }
         }
     }
+    // The wake ledger is a local file per home and does not travel between
+    // "This Mac" and "Cloud". The relay knows which messages another home left
+    // unanswered, so every start replays at least the last 24 hours and checks
+    // each replayed message against the relay before it runs (see `answered`).
+    if let Some(ledger) = handled_wakes.as_mut() {
+        ledger.widen_catch_up(answered::replay_floor(now_unix));
+    }
     let catch_up_since = handled_wakes
         .as_ref()
         .and_then(wake_ledger::WakeLedger::catch_up_since);
@@ -2661,13 +2687,23 @@ async fn tokio_main() -> Result<()> {
         startup_watch::WATCHDOG_TICK,
         startup_watch::exit_on_stall,
     );
-    let mut relay = startup_watch::bounded(
+    let relay = startup_watch::bounded(
         "relay_connect",
         startup_watch::RELAY_CONNECT_BUDGET,
         HarnessRelay::connect(&config.relay_url, &config.keys, &pubkey_hex, relay_auth_tag),
     )
-    .await?
-    .map_err(|e| anyhow::anyhow!("relay connect error: {e}"))?;
+    .await?;
+    let mut relay = match relay {
+        Ok(relay) => relay,
+        // The relay refused this agent because it works in another home now:
+        // not a failure to retry or to report. Leave with the moved-away code.
+        Err(e) if relay::is_home_fence_error(&e) => {
+            tracing::info!("relay says this agent works in another home - exiting");
+            placement::mark_moved_away();
+            return Ok(());
+        }
+        Err(e) => return Err(anyhow::anyhow!("relay connect error: {e}")),
+    };
 
     // Tell the relay background task the watermark so it can use
     // `since = watermark - 5s` on the first REQ instead of `since=now`.
@@ -2680,6 +2716,29 @@ async fn tokio_main() -> Result<()> {
     tracing::info!("connected to relay at {}", config.relay_url);
 
     let relay_rest_client = relay.rest_client();
+
+    // Where does this agent work now? A Mac harness started while the agent is
+    // placed in the cloud, or a cloud machine left over from an older
+    // generation, must not take a single message.
+    let mut placement_watch = placement::PlacementWatch::new(config.placement);
+    match placement::poll_once(&relay_rest_client, &config.keys.public_key()).await {
+        Ok(head) => {
+            placement_watch.observe(head.as_ref());
+        }
+        Err(error) => tracing::warn!(
+            %error,
+            "placement head could not be read at start; the watch keeps trying"
+        ),
+    }
+    if placement_watch.is_moved() {
+        tracing::info!(
+            home = ?config.placement.home,
+            "agent is placed in another home - exiting before taking any message"
+        );
+        placement::mark_moved_away();
+        return Ok(());
+    }
+
     startup.enter("author_gate");
     let mut author_gate_ctx =
         InboundAuthorGate::connect(&relay_rest_client, &pubkey_hex, "startup").await;
@@ -2887,6 +2946,11 @@ async fn tokio_main() -> Result<()> {
         );
     }
 
+    // A cloud machine records its steps so replies carry the "in the cloud" chips.
+    if cloud_boot::home_token().is_some() {
+        step_labels::enable();
+    }
+
     let base_prompt_content = config.base_prompt_content.take();
     let cwd = current_working_directory()?;
     let ctx = Arc::new(PromptContext {
@@ -3052,6 +3116,20 @@ async fn tokio_main() -> Result<()> {
         });
     }
 
+    // Placement watch: a cloud harness leaves when the agent is placed in
+    // another home. A move stops new messages and new turns at once, lets the
+    // running turn finish, then shuts down through the normal path (offline
+    // presence included). A Mac harness runs no recurring poll: the relay
+    // closes its connection and refuses its next AUTH when the agent moves
+    // (see `relay::is_home_fence_refusal`), and it read the head once at start.
+    let mut placement_rx = placement::spawn_watch(
+        relay_rest_client.clone(),
+        config.keys.public_key(),
+        config.placement.home,
+    );
+    let mut placement_rx_open = placement_rx.is_some();
+    let mut placement_exit_timer: Option<tokio::time::Interval> = None;
+
     // Track the newest membership notification timestamp per channel.
     // On reconnect the relay replays events newest-first, so the first event
     // per channel is authoritative. Any later event with ts < newest is stale.
@@ -3117,6 +3195,7 @@ async fn tokio_main() -> Result<()> {
         // (possibly past) `retry_at` until the next wake, so sleeping on it
         // unconditionally would complete instantly on every iteration — a
         // busy spin — whenever the queued work drained after a failed wake.
+        let placement_watching = placement_rx_open && !placement_watch.is_moved();
         let mut lazy_wake_work_pending = false;
         if config.lazy_pool && !pool_ready {
             lazy_wake_work_pending = queue.has_flushable_work();
@@ -3522,6 +3601,18 @@ async fn tokio_main() -> Result<()> {
                                 continue;
                             }
 
+                            // The agent works in another home now: take nothing.
+                            // The event is not admitted to the wake ledger, so the
+                            // new home still finds it unanswered on the relay.
+                            if placement_watch.is_moved() {
+                                tracing::debug!(
+                                    channel_id = %buzz_event.channel_id,
+                                    event_id = %buzz_event.event.id.to_hex(),
+                                    "agent moved to another home - leaving the event for it"
+                                );
+                                continue;
+                            }
+
                             // Restart catch-up: skip an event this employee
                             // already handled, and drop a control command that
                             // only arrived because the subscription replayed
@@ -3546,39 +3637,46 @@ async fn tokio_main() -> Result<()> {
                                 continue;
                             }
 
-                            // A restart delivered this mention again because its
-                            // turn was cut off. If the agent had already answered
-                            // before the process went away, settle it instead of
-                            // answering twice. A relay that cannot be asked means
-                            // one possible duplicate, never silence.
+                            // A message that arrived by replay (this home started
+                            // after it was sent, or a restart delivered it again
+                            // after its turn was cut off) may already have been
+                            // answered, here or by the agent's other home. The
+                            // relay knows. A relay that cannot be asked means one
+                            // possible duplicate, never silence.
                             let event_id_hex = buzz_event.event.id.to_hex();
-                            if handled_wakes
-                                .as_ref()
-                                .is_some_and(|ledger| ledger.is_redelivery(&event_id_hex))
-                            {
-                                let is_dm =
-                                    is_dm_channel(buzz_event.channel_id, &ctx.channel_info).await;
-                                let answered = turn_reply::agent_answered_event(
-                                    &ctx.rest_client,
-                                    &buzz_event.event,
-                                    buzz_event.channel_id,
-                                    is_dm,
-                                )
-                                .await;
-                                if answered == Some(true) {
-                                    tracing::info!(
-                                        event_id = %event_id_hex,
-                                        "redelivered mention was already answered - settled without running it again"
+                            let verdict = answered::catch_up_verdict(
+                                handled_wakes.as_ref(),
+                                &event_id_hex,
+                                buzz_event.event.created_at.as_secs(),
+                                || async {
+                                    let is_dm = is_dm_channel(
+                                        buzz_event.channel_id,
+                                        &ctx.channel_info,
+                                    )
+                                    .await;
+                                    turn_reply::agent_answered_event(
+                                        &ctx.rest_client,
+                                        &buzz_event.event,
+                                        buzz_event.channel_id,
+                                        is_dm,
+                                    )
+                                    .await
+                                },
+                            )
+                            .await;
+                            if verdict == answered::CatchUpVerdict::SkipAnswered {
+                                tracing::info!(
+                                    event_id = %event_id_hex,
+                                    "replayed message was already answered - settled without running it again"
+                                );
+                                if let Some(ledger) = handled_wakes.as_mut() {
+                                    ledger.settle_answered(
+                                        &event_id_hex,
+                                        queue.pending_events(),
+                                        wake_ledger::unix_now(),
                                     );
-                                    if let Some(ledger) = handled_wakes.as_mut() {
-                                        ledger.settle_answered(
-                                            &event_id_hex,
-                                            queue.pending_events(),
-                                            wake_ledger::unix_now(),
-                                        );
-                                    }
-                                    continue;
                                 }
+                                continue;
                             }
 
                             // Check: kind:9, content "!shutdown", from owner, mentions THIS agent.
@@ -3953,6 +4051,45 @@ async fn tokio_main() -> Result<()> {
                                 tracing::debug!("typing indicator dropped for {ch}: {e}");
                             }
                         }
+                    }
+                    None
+                }
+                head = async {
+                    match placement_rx.as_mut() {
+                        Some(rx) if placement_watching => rx.recv().await,
+                        _ => std::future::pending().await,
+                    }
+                } => {
+                    let _ = result_rx;
+                    match head {
+                        Some(head) => {
+                            if placement_watch.observe(head.as_ref()) {
+                                tracing::info!(
+                                    home = ?config.placement.home,
+                                    "agent was placed in another home - finishing the current turn, then exiting"
+                                );
+                                placement::mark_moved_away();
+                                placement_exit_timer =
+                                    Some(tokio::time::interval(Duration::from_secs(1)));
+                            }
+                        }
+                        None => {
+                            tracing::error!("placement watch stopped unexpectedly");
+                            placement_rx_open = false;
+                        }
+                    }
+                    None
+                }
+                _ = async {
+                    match placement_exit_timer.as_mut() {
+                        Some(timer) => timer.tick().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let _ = result_rx;
+                    if placement_watch.may_exit(queue.has_in_flight() || heartbeat_in_flight) {
+                        tracing::info!("placed in another home and no turn is running - exiting gracefully");
+                        let _ = shutdown_tx.send(());
                     }
                     None
                 }
@@ -4425,6 +4562,13 @@ async fn tokio_main() -> Result<()> {
 
     if let Some(handle) = relay_observer_publisher_task.take() {
         handle.abort();
+    }
+
+    // The OpenCode free route was refused: tell the relay so the next boot
+    // uses the OpenRouter free route. Skipped when the agent moved home, where
+    // the relay has already cleared this machine's token.
+    if free_route::refused() && !placement::moved_away() {
+        free_route::report_refusal(&ctx.rest_client).await;
     }
 
     // Graceful relay shutdown — sends WebSocket close frame and waits up to 5s
@@ -5805,6 +5949,11 @@ fn dispatch_pending(
     // Turns that ended since the last dispatch settle their events first, so
     // the snapshot below already shows what is still unanswered.
     settle_finished_turns(ledger.as_deref_mut(), queue);
+    // The agent works in another home now: start no new turn. Queued events stay
+    // queued (and unanswered on the relay) for the new home.
+    if placement::moved_away() {
+        return Vec::new();
+    }
     // Keyed by the exact session scope, not the channel: two threads dispatching
     // concurrently in one channel get distinct typing entries so completing one
     // never clears the other's indicator.
@@ -6079,7 +6228,40 @@ fn spawn_failure_notice(
     batch: &FlushBatch,
     content: String,
 ) {
-    let _ = spawn_failure_notice_task(rest_client, batch, content);
+    let _ = spawn_failure_notice_task(rest_client, batch, content, None);
+}
+
+/// [`spawn_failure_notice`] for a failed turn: a credit refusal is posted once,
+/// with its `colony_notice` tag (and, on a cloud machine, the short card copy).
+/// The batch is dead-lettered by the caller, so there is no retry and no second
+/// notice for the same turn.
+fn spawn_turn_failure_notice(
+    rest_client: Option<&relay::RestClient>,
+    config: &Config,
+    batch: &FlushBatch,
+    outcome: &PromptOutcome,
+    content: String,
+) {
+    let cloud = config.placement.home == buzz_core::agent_placement::Home::Cloud;
+    let (content, notice) = match outcome {
+        // The free chain is used up: one short card, no retry.
+        PromptOutcome::Error(error)
+            if provider_failure::free_route_notice(
+                error,
+                cloud,
+                config.cloud_route == free_route::Route::OpenrouterFree,
+            )
+            .is_some() =>
+        {
+            (
+                provider_failure::FREE_AI_BUSY_COPY.to_owned(),
+                Some(provider_failure::CreditNoticeKind::FreeAiBusy),
+            )
+        }
+        PromptOutcome::Error(error) => provider_failure::credit_notice(error, cloud, content),
+        _ => (content, None),
+    };
+    let _ = spawn_failure_notice_task(rest_client, batch, content, notice);
 }
 
 /// Like `spawn_failure_notice`, but returns the task so a caller that is about
@@ -6088,6 +6270,7 @@ fn spawn_failure_notice_task(
     rest_client: Option<&relay::RestClient>,
     batch: &FlushBatch,
     content: String,
+    notice: Option<provider_failure::CreditNoticeKind>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let rest = rest_client?.clone();
     let thread_tags = batch
@@ -6097,7 +6280,7 @@ fn spawn_failure_notice_task(
         .unwrap_or_default();
     let channel_id = batch.channel_id;
     Some(tokio::spawn(async move {
-        pool::post_failure_notice(&rest, channel_id, &thread_tags, &content).await;
+        pool::post_failure_notice_tagged(&rest, channel_id, &thread_tags, &content, notice).await;
     }))
 }
 
@@ -6237,6 +6420,11 @@ fn handle_prompt_result_inner(
     // match arm in the death_message construction reads it.
     let mut hard_timeout_fate_suffix: Option<&'static str> = None;
     let mut free_model_exit: Option<FreeModelExit> = None;
+    // On the OpenCode free route every finished turn is judged: a refusal (or
+    // three failures in a row) ends this machine's run without a word in the
+    // chat, so the next boot can answer on the OpenRouter free route.
+    let free_route_refused = config.cloud_route == free_route::Route::OpenCodeFree
+        && free_route::judge(free_route_turn(config, &result.outcome));
 
     // Requeue BEFORE mark_complete: requeue() sets retry_after with a future
     // deadline, and mark_complete() checks for it to decide whether to preserve
@@ -6247,7 +6435,18 @@ fn handle_prompt_result_inner(
         // Don't requeue batches for channels the agent was removed from —
         // those events are stale and should be silently dropped.
         if !removed_channels.contains(&batch.channel_id) {
-            if config.managed_credits_session.is_some()
+            if free_route_refused {
+                // Post nothing and keep the message unanswered: put the batch
+                // back untouched (no retry accounting, no dead letter) so the
+                // wake ledger leaves it unhandled and the next boot replays it.
+                tracing::warn!(
+                    channel_id = %batch.channel_id,
+                    events = batch.events.len(),
+                    "OpenCode free route refused: keeping the message unanswered and stopping"
+                );
+                queue.requeue_preserve_timestamps(batch);
+                hard_timeout_fate_suffix = Some(" (kept for the next free route)");
+            } else if config.managed_credits_session.is_some()
                 && !matches!(result.outcome, PromptOutcome::Ok(_))
             {
                 // A lost ACP response, process exit, timeout or cancellation may
@@ -6258,7 +6457,7 @@ fn handle_prompt_result_inner(
                     _ => None,
                 }
                 .unwrap_or_else(|| provider_failure::credits_interrupted_notice().to_owned());
-                spawn_failure_notice(rest_client, &batch, notice);
+                spawn_turn_failure_notice(rest_client, config, &batch, &result.outcome, notice);
                 hard_timeout_fate_suffix = Some(" (automatic replay stopped for Colony credits)");
             } else if matches!(
                 result.outcome,
@@ -6343,7 +6542,7 @@ fn handle_prompt_result_inner(
                 );
                 free_model_exit = Some(FreeModelExit {
                     error,
-                    notice: spawn_failure_notice_task(rest_client, &batch, content),
+                    notice: spawn_failure_notice_task(rest_client, &batch, content, None),
                 });
             } else if matches!(
                 &result.outcome,
@@ -6367,7 +6566,7 @@ fn handle_prompt_result_inner(
                 _ => None,
             } {
                 // Permanent provider failures cannot recover through backoff.
-                spawn_failure_notice(rest_client, &batch, content);
+                spawn_turn_failure_notice(rest_client, config, &batch, &result.outcome, content);
             } else if matches!(&result.outcome, PromptOutcome::Error(e) if is_auth_error(e)) {
                 // Auth errors are non-retryable: the token won't self-repair
                 // between retries, so requeueing only wastes attempt slots and
@@ -6647,9 +6846,36 @@ fn handle_prompt_result_inner(
             }
         }
     }
+    if free_route_refused {
+        free_route::mark_refused();
+        return LoopAction::Exit;
+    }
     match free_model_exit {
         Some(exit) => LoopAction::FreeModelEnded(exit),
         None => LoopAction::Continue,
+    }
+}
+
+/// What a finished turn means for the OpenCode free route.
+fn free_route_turn<'a>(config: &Config, outcome: &'a PromptOutcome) -> free_route::TurnResult<'a> {
+    use free_route::TurnResult;
+    match outcome {
+        PromptOutcome::Ok(_) => TurnResult::Ok,
+        PromptOutcome::Cancelled
+        | PromptOutcome::CancelDrainTimeout(_)
+        | PromptOutcome::ProjectContextIndeterminate(_) => TurnResult::Neutral,
+        PromptOutcome::Error(error) => {
+            if silent_free_limit_notice(config, outcome).is_some() {
+                TurnResult::Silent {
+                    log_shows_limit: true,
+                }
+            } else {
+                TurnResult::Error(error)
+            }
+        }
+        PromptOutcome::Timeout(_) | PromptOutcome::AgentExited => TurnResult::Silent {
+            log_shows_limit: silent_free_limit_notice(config, outcome).is_some(),
+        },
     }
 }
 
@@ -7581,6 +7807,17 @@ fn build_mcp_servers(config: &Config) -> Vec<McpServer> {
                         });
                     }
                 }
+            }
+            // A cloud machine: tell the Colony CLI where the turn's step log is,
+            // so the agent's chat replies carry the same chips as the harness's.
+            if cloud_boot::home_token().is_some() {
+                env.push(EnvVar {
+                    name: step_labels::STEPS_FILE_VAR.into(),
+                    value: step_labels::run_dir_from_env()
+                        .join(step_labels::STEPS_FILE)
+                        .to_string_lossy()
+                        .into_owned(),
+                });
             }
             env
         },
@@ -10834,6 +11071,8 @@ mod build_mcp_servers_tests {
             has_generated_codex_config: false,
             relay_observer: false,
             exit_after_inactivity_secs: 0,
+            placement: config::PlacementIdentity::MAC,
+            cloud_route: free_route::Route::Other,
             lazy_pool: false,
             idle_pool_sleep_secs: 0,
             replay_floor_unix: None,
@@ -11109,6 +11348,8 @@ mod error_outcome_emission_tests {
             has_generated_codex_config: false,
             relay_observer: false,
             exit_after_inactivity_secs: 0,
+            placement: config::PlacementIdentity::MAC,
+            cloud_route: free_route::Route::Other,
             lazy_pool: false,
             idle_pool_sleep_secs: 0,
             replay_floor_unix: None,
@@ -12893,6 +13134,105 @@ mod error_outcome_emission_tests {
         )
         .await;
         assert!(matches!(action, LoopAction::Continue));
+    }
+
+    /// [red-proof] A refusal on the OpenCode free route posts nothing, keeps
+    /// the message unanswered (queued, so the wake ledger leaves it unhandled)
+    /// and stops the harness for the exit-76 hand-over.
+    #[tokio::test]
+    async fn free_route_refusal_keeps_the_message_and_posts_nothing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rest = relay::RestClient {
+            http: reqwest::Client::new(),
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            keys: Keys::generate(),
+            auth_tag_json: None,
+        };
+        let keys = Keys::generate();
+        let event = EventBuilder::new(Kind::Custom(9), "hello")
+            .sign_with_keys(&keys)
+            .unwrap();
+        let event_id = event.id.to_hex();
+        let channel_id = uuid::Uuid::new_v4();
+        let batch = FlushBatch {
+            channel_id,
+            scope: scope::SessionScope::Conversation { channel_id },
+            events: vec![BatchEvent {
+                event,
+                prompt_tag: "test".into(),
+                received_at: std::time::Instant::now(),
+            }],
+            cancelled_events: vec![],
+            cancel_reason: None,
+        };
+        let agent = dummy_agent(0).await;
+        let mut pool = AgentPool::from_slots(vec![None]);
+        let task_id = pool.join_set.spawn(async {}).id();
+        pool.task_map_mut().insert(
+            task_id,
+            crate::pool::TaskMeta {
+                agent_index: 0,
+                channel_id: None,
+                scope: None,
+                turn_id: "refused-turn".to_string(),
+                recoverable_batch: None,
+                control_tx: None,
+                steer_tx: None,
+                successful_steer_deliveries: HashSet::new(),
+            },
+        );
+        let mut queue = EventQueue::new(config::DedupMode::Queue);
+        let mut config = test_config();
+        config.cloud_route = free_route::Route::OpenCodeFree;
+        let mut heartbeat_in_flight = false;
+        let removed_channels = std::collections::HashSet::new();
+        let mut crash_history = vec![SlotCircuit {
+            crash_times: Vec::new(),
+            open_until: None,
+            respawn_in_flight: false,
+        }];
+        let (respawn_tx, _respawn_rx) = mpsc::channel(8);
+        let mut respawn_tasks = tokio::task::JoinSet::new();
+        let result = PromptResult {
+            agent,
+            source: PromptSource::Channel(scope::SessionScope::Conversation { channel_id }),
+            turn_id: "refused-turn".to_string(),
+            outcome: PromptOutcome::Error(AcpError::AgentError {
+                code: -32000,
+                message: "OpenCode's free tier can only be used from within OpenCode".into(),
+            }),
+            batch: Some(batch),
+        };
+        let action = handle_prompt_result(
+            &mut pool,
+            &mut queue,
+            &config,
+            result,
+            &mut heartbeat_in_flight,
+            &removed_channels,
+            &mut crash_history,
+            &respawn_tx,
+            &mut respawn_tasks,
+            None,
+            Some(&rest),
+        );
+
+        assert!(
+            matches!(action, LoopAction::Exit),
+            "a refused free route stops the harness"
+        );
+        assert!(free_route::refused(), "the exit-76 hand-over is armed");
+        assert!(
+            queue.holds_event(&event_id),
+            "the message stays queued, so it is not lost and not dead-lettered"
+        );
+        assert_eq!(
+            queue.take_finished_turns(),
+            vec![("refused-turn".to_string(), false)],
+            "the wake ledger must not mark the message handled"
+        );
+        let posted = tokio::time::timeout(Duration::from_millis(400), listener.accept()).await;
+        assert!(posted.is_err(), "nothing is posted to the chat");
     }
 
     #[tokio::test]

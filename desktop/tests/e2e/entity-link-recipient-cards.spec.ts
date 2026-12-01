@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const SHOTS = "test-results/entity-link-recipient-cards";
 
@@ -31,7 +32,7 @@ test("deleted reply links identify deletion and fall back to their thread root",
     },
     { id: threadRootId },
   );
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await page.getByTestId("message-input").fill(`Deleted reply ${link}`);
   await page.getByTestId("send-message").click();
 
@@ -65,7 +66,7 @@ test("deleted top-level message links identify deletion and fall back to channel
   const link = `buzz://message?channel=${channelId}&id=${missingMessageId}`;
   await installMockBridge(page, { deletedEventIds: [missingMessageId] });
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await page.getByTestId("message-input").fill(`Missing link ${link}`);
   await page.getByTestId("send-message").click();
 

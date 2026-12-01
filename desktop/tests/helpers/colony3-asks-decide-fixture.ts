@@ -7,7 +7,7 @@ import { installMockBridge } from "./bridge";
 import { COLONY3_NOW } from "./colony3Fixture";
 
 /** The employee the funding ask is about ("Olive Studio" on the board). */
-export const OLIVE_STUDIO_PUBKEY = "0".repeat(60) + "0a1e";
+export const OLIVE_STUDIO_PUBKEY = `${"0".repeat(60)}0a1e`;
 export const DECISION_ASK_ID = "c3d00000-0000-4000-8000-000000000001";
 export const FUNDING_ASK_ID = "c3d00000-0000-4000-8000-000000000002";
 export const WORK_ITEM_ID = "b1b17000-0000-4000-8000-000000000001";

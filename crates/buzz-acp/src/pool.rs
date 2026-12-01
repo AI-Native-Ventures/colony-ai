@@ -1515,6 +1515,26 @@ fn required_model_missing(desired: &str) -> AcpError {
     }
 }
 
+/// The MCP servers of one new session: the configured ones with the channel's
+/// git origin and the managed browser.
+fn session_mcp_servers(
+    ctx: &PromptContext,
+    channel: &NewSessionChannelContext<'_>,
+) -> Result<Vec<McpServer>, AcpError> {
+    let mcp_servers = mcp_servers_with_git_origin(
+        &ctx.mcp_servers,
+        channel.scope.map(SessionScope::channel_id),
+        channel.channel_type,
+        ctx.session_title.as_deref(),
+    );
+    crate::browser_runtime::mcp_servers_with_browser(
+        mcp_servers,
+        channel.scope,
+        &ctx.agent_keys.public_key().to_hex(),
+        &ctx.relay_url,
+    )
+}
+
 async fn create_session_and_apply_model(
     agent: &mut OwnedAgent,
     ctx: &PromptContext,
@@ -1553,18 +1573,7 @@ async fn create_session_and_apply_model(
             channel.scope.and_then(SessionScope::root_event_id),
         )
     });
-    let mcp_servers = mcp_servers_with_git_origin(
-        &ctx.mcp_servers,
-        channel.scope.map(SessionScope::channel_id),
-        channel.channel_type,
-        ctx.session_title.as_deref(),
-    );
-    let mcp_servers = crate::browser_runtime::mcp_servers_with_browser(
-        mcp_servers,
-        channel.scope,
-        &ctx.agent_keys.public_key().to_hex(),
-        &ctx.relay_url,
-    )?;
+    let mcp_servers = session_mcp_servers(ctx, &channel)?;
 
     let resp = agent
         .acp
@@ -2317,6 +2326,7 @@ pub async fn run_prompt_task(
         Some(b) => PromptSource::Channel(b.scope.clone()),
         None => PromptSource::Heartbeat,
     };
+    crate::step_labels::begin_turn();
     let permission_context = batch.as_ref().map(|batch| {
         let thread_root_event_id = batch.scope.root_event_id().map(str::to_owned).or_else(|| {
             let roots: HashSet<String> = batch
@@ -5496,6 +5506,18 @@ pub(crate) async fn post_failure_notice(
     thread_tags: &ThreadTags,
     content: &str,
 ) {
+    post_failure_notice_tagged(rest, channel_id, thread_tags, content, None).await;
+}
+
+/// Build the signed kind:9 failure notice. A credit refusal carries
+/// `["colony_notice", "outOfCredit" | "dailyLimit"]` so the app can show its card.
+pub(crate) fn build_failure_notice(
+    keys: &nostr::Keys,
+    channel_id: Uuid,
+    thread_tags: &ThreadTags,
+    content: &str,
+    notice: Option<crate::provider_failure::CreditNoticeKind>,
+) -> Result<nostr::Event, String> {
     let thread_ref = thread_tags.root_event_id.as_deref().and_then(|root| {
         let root_id = nostr::EventId::from_hex(root).ok()?;
         let parent_id = thread_tags
@@ -5508,7 +5530,7 @@ pub(crate) async fn post_failure_notice(
             parent_event_id: parent_id,
         })
     });
-    let builder = match buzz_sdk::build_message(
+    let mut builder = buzz_sdk::build_message(
         channel_id,
         content,
         thread_ref.as_ref(),
@@ -5516,17 +5538,30 @@ pub(crate) async fn post_failure_notice(
         false,
         &[],
         &[],
-    ) {
-        Ok(b) => b,
+    )
+    .map_err(|e| format!("build failed: {e}"))?;
+    if let Some(kind) = notice {
+        let tag = nostr::Tag::parse([crate::provider_failure::NOTICE_TAG_NAME, kind.tag_value()])
+            .map_err(|e| format!("notice tag failed: {e}"))?;
+        builder = builder.tags([tag]);
+    }
+    builder
+        .sign_with_keys(keys)
+        .map_err(|e| format!("sign failed: {e}"))
+}
+
+/// [`post_failure_notice`] with an optional credit-notice tag.
+pub(crate) async fn post_failure_notice_tagged(
+    rest: &crate::relay::RestClient,
+    channel_id: Uuid,
+    thread_tags: &ThreadTags,
+    content: &str,
+    notice: Option<crate::provider_failure::CreditNoticeKind>,
+) {
+    let event = match build_failure_notice(&rest.keys, channel_id, thread_tags, content, notice) {
+        Ok(event) => event,
         Err(e) => {
-            tracing::warn!(channel = %channel_id, "failure notice: build failed: {e}");
-            return;
-        }
-    };
-    let event = match builder.sign_with_keys(&rest.keys) {
-        Ok(e) => e,
-        Err(e) => {
-            tracing::warn!(channel = %channel_id, "failure notice: sign failed: {e}");
+            tracing::warn!(channel = %channel_id, "failure notice: {e}");
             return;
         }
     };
@@ -12393,3 +12428,86 @@ mod pi_prompt_tests;
 #[cfg(all(test, unix))]
 #[path = "pool/turn_reply_tests.rs"]
 mod turn_reply_tests;
+
+#[cfg(test)]
+mod failure_notice_tests {
+    use super::*;
+    use crate::provider_failure::CreditNoticeKind;
+
+    fn tag_rows(event: &nostr::Event) -> Vec<Vec<String>> {
+        event.tags.iter().map(|t| t.as_slice().to_vec()).collect()
+    }
+
+    #[test]
+    fn credit_notice_event_carries_the_colony_notice_tag() {
+        let keys = nostr::Keys::generate();
+        let channel = Uuid::new_v4();
+        let event = build_failure_notice(
+            &keys,
+            channel,
+            &ThreadTags::default(),
+            "Out of AI credit.",
+            Some(CreditNoticeKind::OutOfCredit),
+        )
+        .expect("notice event");
+        assert_eq!(event.kind.as_u16(), 9);
+        assert_eq!(event.content, "Out of AI credit.");
+        let rows = tag_rows(&event);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.first().map(String::as_str) == Some("colony_notice"))
+                .collect::<Vec<_>>(),
+            vec![&vec!["colony_notice".to_owned(), "outOfCredit".to_owned()]],
+            "exactly one colony_notice tag"
+        );
+        assert!(rows.contains(&vec!["h".to_owned(), channel.to_string()]));
+
+        let daily = build_failure_notice(
+            &keys,
+            channel,
+            &ThreadTags::default(),
+            "Out of AI credit.",
+            Some(CreditNoticeKind::DailyLimit),
+        )
+        .expect("daily notice");
+        assert!(
+            tag_rows(&daily).contains(&vec!["colony_notice".to_owned(), "dailyLimit".to_owned()])
+        );
+    }
+
+    #[test]
+    fn free_ai_busy_notice_event_carries_its_tag_once() {
+        let event = build_failure_notice(
+            &nostr::Keys::generate(),
+            Uuid::new_v4(),
+            &ThreadTags::default(),
+            crate::provider_failure::FREE_AI_BUSY_COPY,
+            Some(CreditNoticeKind::FreeAiBusy),
+        )
+        .expect("free ai busy notice");
+        assert_eq!(event.content, "Free AI is busy right now.");
+        let notices: Vec<Vec<String>> = tag_rows(&event)
+            .into_iter()
+            .filter(|row| row.first().map(String::as_str) == Some("colony_notice"))
+            .collect();
+        assert_eq!(
+            notices,
+            vec![vec!["colony_notice".to_owned(), "freeAiBusy".to_owned()]]
+        );
+    }
+
+    #[test]
+    fn plain_failure_notice_has_no_notice_tag() {
+        let event = build_failure_notice(
+            &nostr::Keys::generate(),
+            Uuid::new_v4(),
+            &ThreadTags::default(),
+            "⚠️ plain",
+            None,
+        )
+        .expect("plain event");
+        assert!(tag_rows(&event)
+            .iter()
+            .all(|row| row.first().map(String::as_str) != Some("colony_notice")));
+    }
+}

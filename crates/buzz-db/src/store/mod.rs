@@ -20,6 +20,9 @@ pub mod business_records;
 pub mod channel;
 /// Channel membership and roster persistence.
 pub mod channel_members;
+/// Cloud agent registry, boot tokens and the durable Fly operation journal.
+pub mod cloud_agents;
+/// Tasks of cloud agents that wait for the owner's Mac to come back.
 /// Community lifecycle and host-map persistence.
 /// Durable queue of wakes for Scout in co-founder mode.
 pub mod cofounder_wakes;
@@ -76,5 +79,9 @@ pub mod usage;
 pub mod user;
 /// Per-company WhatsApp outreach connection, contacts, messages and batches.
 pub mod whatsapp;
+/// The design pipeline of the Outreach desk: approve, design, approve again, put online.
+pub mod whatsapp_design;
+/// Approved WhatsApp batch messages waiting to be sent, and their removal from the queue.
+pub mod whatsapp_queue;
 /// Workflow, run, and approval persistence.
 pub mod workflow;

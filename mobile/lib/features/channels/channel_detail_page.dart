@@ -11,6 +11,9 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
+import '../../shared/agent_placement/agent_placement_copy.dart';
+import '../../shared/agent_placement/agent_placement_provider.dart';
+import '../../shared/agent_placement/step_chips.dart';
 import '../../shared/animated_avatar.dart';
 import '../../shared/emoji/emoji_burst.dart';
 import '../../shared/huddle/huddle.dart';

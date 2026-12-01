@@ -16,7 +16,7 @@ use buzz_db::whatsapp::{WhatsappConnection, WhatsappStatusHealthUpdate};
 use buzz_db::EventQuery;
 
 use super::channel;
-use super::connect::{refresh_phone_info, sync_templates};
+use super::connect::{refresh_waba_phone_info, sync_templates};
 use super::policy::{
     account_retry_error_codes, classify_failure_code, contact_label, e164,
     has_complaint_or_legal_signal, is_wants_call_tap, match_opt_out, normalize_wa_id, FailureKind,
@@ -647,7 +647,8 @@ pub async fn process_payload(
         }
     }
     if parsed.phone_changed {
-        if let Err(error) = refresh_phone_info(state, tenant).await {
+        // Meta names the account, not the number: every number of that account is read again.
+        if let Err(error) = refresh_waba_phone_info(state, tenant, &connection.waba_id).await {
             tracing::warn!("whatsapp phone refresh failed: {error}");
         }
     }
@@ -708,6 +709,12 @@ async fn handle_message(
     let Some(stored) = stored else {
         return Err("stored message vanished".into());
     };
+    // The message records the number that received it. A redelivery repeats this harmlessly.
+    state
+        .db
+        .whatsapp_set_message_connection(community, stored.id, connection.id)
+        .await
+        .map_err(|error| error.to_string())?;
 
     if contact.lead_id.is_none() {
         if let LeadPhoneMatch::Unique(lead_id) =
@@ -729,6 +736,7 @@ async fn handle_message(
             message.at,
             opt_out_kind.map(OptOutKind::reason),
             opt_out.map(|matched| matched.rule_id),
+            Some(connection.id),
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -914,7 +922,29 @@ async fn handle_status(
             }
         }
         if let Some(message) = updated.message.filter(|_| account_failure.is_none()) {
-            handle_failure(state, tenant, &message, status.code, error_text).await;
+            // A refusal belongs to the number that carried the message.
+            let connection = match state
+                .db
+                .whatsapp_message_connection(community, message.id)
+                .await
+            {
+                Ok(Some(id)) => state
+                    .db
+                    .whatsapp_get_connection_by_id(community, id)
+                    .await
+                    .ok()
+                    .flatten(),
+                _ => None,
+            };
+            handle_failure(
+                state,
+                tenant,
+                &message,
+                connection.as_ref(),
+                status.code,
+                error_text,
+            )
+            .await;
         }
     }
     Ok(())

@@ -6,6 +6,8 @@ import {
   describeNeedsYouAction,
   groupNeedsYouRows,
   needsYouRowCopy,
+  needsYouRowFunctionId,
+  needsYouRowHasDetail,
 } from "./needsYouRows.ts";
 
 function item(overrides = {}) {
@@ -94,6 +96,116 @@ test("page rows expand each reply draft and deduplicate call requests", () => {
   assert.equal(needsYouRowCopy(rows[0]).noLabel, "No");
   assert.equal(needsYouRowCopy(rows[2]).yesLabel, "Pick a time");
   assert.equal(needsYouRowCopy(rows[2]).noLabel, null);
+});
+
+test("a lead that is ready to call is a row for the person it was given to", () => {
+  const zaina = "ab".repeat(32);
+  const basheer = "cd".repeat(32);
+  const ready = {
+    waId: "wa-ready",
+    e164: "+27821230001",
+    displayName: "Thandeka",
+    profileName: null,
+    businessName: "Plane Tree Guesthouse",
+    ownerPubkey: null,
+    stage: "ready_to_call",
+    callBrief: { assigneePubkey: zaina },
+  };
+  const rowsFor = (myPubkey) =>
+    buildNeedsYouRows({
+      model: { approve: [], do: [], decide: [], total: 0 },
+      paymentLinks: [],
+      capabilityGaps: [],
+      capabilityGapHeads: [],
+      whatsappContacts: [ready],
+      whatsappDrafts: [],
+      myPubkey,
+    });
+
+  const hers = rowsFor(zaina);
+  assert.deepEqual(
+    hers.map((row) => row.kind),
+    ["call_request"],
+  );
+  const copy = needsYouRowCopy(hers[0]);
+  assert.equal(copy.subtitle, "Ready to call. The brief is in Outreach.");
+  assert.equal(copy.yesLabel, "Open chat");
+  assert.equal(copy.noLabel, null);
+  // Given to someone else: not a row for this person.
+  assert.deepEqual(rowsFor(basheer), []);
+});
+
+test("a design to approve and a failed design are rows, approvals first", () => {
+  // GUARD: `designNeed` in `buildNeedsYouRows`. Without it a finished design waits unseen on
+  // Home and a failed one is never noticed.
+  const designer = "ab".repeat(32);
+  const base = {
+    e164: "+27821230001",
+    displayName: "Thandeka",
+    profileName: null,
+    businessName: "Plane Tree Guesthouse",
+    ownerPubkey: null,
+  };
+  const failed = {
+    ...base,
+    waId: "wa-failed",
+    stage: "approved_for_design",
+    designBrief: { designer, failedReason: "Design was not available" },
+  };
+  const ready = {
+    ...base,
+    waId: "wa-ready",
+    stage: "design_ready",
+    designBrief: { designer, canvasUrl: "https://claude.ai/artifact/abc" },
+  };
+  const hostFailed = {
+    ...base,
+    waId: "wa-host",
+    stage: "design_ready",
+    designBrief: {
+      designer,
+      canvasUrl: "https://claude.ai/artifact/abc",
+      approvedAt: 1_700_000_300,
+      hostFailedReason: "Site name is taken",
+    },
+  };
+  const hosting = {
+    ...base,
+    waId: "wa-hosting",
+    stage: "design_ready",
+    designBrief: { designer, approvedAt: 1_700_000_300 },
+  };
+  const rows = buildNeedsYouRows({
+    model: { approve: [], do: [], decide: [], total: 0 },
+    paymentLinks: [],
+    capabilityGaps: [],
+    capabilityGapHeads: [],
+    whatsappContacts: [failed, hosting, hostFailed, ready],
+    whatsappDrafts: [],
+  });
+  assert.deepEqual(
+    rows.map((row) => [row.kind, row.contact.waId, row.need]),
+    [
+      ["design_request", "wa-ready", "approve"],
+      ["design_request", "wa-failed", "design_failed"],
+      ["design_request", "wa-host", "host_failed"],
+    ],
+  );
+  const copy = rows.map((row) => needsYouRowCopy(row));
+  assert.equal(
+    copy[0].title,
+    "Approve the design for Thandeka at Plane Tree Guesthouse",
+  );
+  assert.equal(copy[0].yesLabel, "Open chat");
+  assert.equal(copy[0].noLabel, null);
+  assert.equal(copy[1].subtitle, "Failed: Design was not available");
+  assert.equal(copy[2].subtitle, "Failed: Site name is taken");
+  assert.deepEqual(describeNeedsYouAction(rows[0], "yes"), {
+    kind: "open",
+    row: rows[0],
+  });
+  assert.equal(describeNeedsYouAction(rows[0], "no"), null);
+  assert.equal(needsYouRowFunctionId(rows[0]), "sales");
 });
 
 test("copy names each board action and preserves plain source details", () => {
@@ -466,4 +578,60 @@ test("yes and no buttons map each source to its existing action path", () => {
   assert.equal(describeNeedsYouAction(batch, "no").decision, "reject");
   assert.equal(describeNeedsYouAction(ask, "yes").kind, "open");
   assert.equal(describeNeedsYouAction(ask, "no"), null);
+});
+
+test("only rows that still have a page behind them can be opened", () => {
+  const source = (kind, extra = {}) => ({ kind, ...extra });
+  // These were opened on pages that are gone (weekly review, function pages):
+  // the row is answered with Yes or No on the row itself.
+  for (const kind of [
+    "review_decision",
+    "playbook",
+    "playbook_job",
+    "plan",
+    "goal",
+  ]) {
+    assert.equal(
+      needsYouRowHasDetail({
+        kind: "item",
+        id: `${kind}-1`,
+        item: item({ source: source(kind) }),
+      }),
+      false,
+      `${kind} has no page to open`,
+    );
+  }
+  // These still open something that exists.
+  assert.equal(
+    needsYouRowHasDetail({
+      kind: "item",
+      id: "ask-1",
+      item: item({ source: source("ask", { channelId: "c", askId: "a" }) }),
+    }),
+    true,
+  );
+  assert.equal(
+    needsYouRowHasDetail({
+      kind: "item",
+      id: "batch-1",
+      item: item({ source: source("whatsapp_batch", { batchId: "b" }) }),
+    }),
+    true,
+  );
+  assert.equal(
+    needsYouRowHasDetail({
+      kind: "call_request",
+      id: "call-1",
+      contact: { waId: "wa-1" },
+    }),
+    true,
+  );
+  assert.equal(
+    needsYouRowHasDetail({
+      kind: "payment_link",
+      id: "pay-1",
+      card: { customerPartyId: "party-1" },
+    }),
+    true,
+  );
 });

@@ -99,7 +99,7 @@ pub enum CompanyCommand {
     CofounderAction(crate::company_cofounder::CofounderAction),
     /// Company function slot change (kind 47061).
     FunctionAction(crate::company_functions::FunctionAction),
-    /// Company job assignment change (kind 47071).
+    /// Company job assignment change (kind 47080).
     JobAction(crate::company_jobs::JobAction),
     /// Access list, capability gap or slot hire write (kind 47066).
     AccessAction(crate::company_access::AccessAction),
@@ -2737,6 +2737,7 @@ mod tests {
         slot_hire_set: crate::company_access::AccessAction,
         approve: HireAction,
         attach_employee: HireAction,
+        deny: HireAction,
         complete: HireAction,
     }
 
@@ -2765,6 +2766,7 @@ mod tests {
         );
         assert!(validate_hire_action(&fixture.approve).is_ok());
         assert!(validate_hire_action(&fixture.attach_employee).is_ok());
+        assert!(validate_hire_action(&fixture.deny).is_ok());
         assert!(validate_hire_action(&fixture.complete).is_ok());
     }
 

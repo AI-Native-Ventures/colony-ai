@@ -13,27 +13,8 @@ import { expect, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
-import {
-  openAgentsDirectoryView,
-  openPersonaProfilePanel,
-} from "../helpers/agentWorkspace";
 
 const SHOTS = "test-results/screenshots-lifecycle";
-
-// Persona ID used across the cascade-delete test. Must be a custom (non-builtin)
-// persona so the profile panel renders the Delete path.
-const CASCADE_PERSONA_ID = "custom:test-cascade";
-
-/**
- * Open the persona's profile panel on the Agents route and trigger its Delete
- * row, which opens the persona delete confirm dialog.
- */
-async function openPersonaDeleteDialog(page: import("@playwright/test").Page) {
-  await page.goto("/");
-  await openAgentsDirectoryView(page);
-  await openPersonaProfilePanel(page, CASCADE_PERSONA_ID);
-  await page.getByTestId("user-profile-delete-agent-row").click();
-}
 
 async function openAiDefaultsSettings(page: import("@playwright/test").Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -155,28 +136,6 @@ test.describe("agent lifecycle feedback screenshots", () => {
 
   // Shot 05: persona delete confirm dialog  -  zero linked instances.
   // No managed agents linked to the persona → "Also deletes…" line absent.
-  test("05-delete-cascade-zero-instances", async ({ page }) => {
-    await installMockBridge(page, {
-      personas: [
-        {
-          id: CASCADE_PERSONA_ID,
-          displayName: "Cascade Test Agent",
-          systemPrompt: "A test persona.",
-          isActive: true,
-        },
-      ],
-      managedAgents: [],
-    });
-
-    await openPersonaDeleteDialog(page);
-
-    const dialog = page.getByRole("alertdialog");
-    await expect(dialog).toBeVisible({ timeout: 5_000 });
-
-    // No linked instances → no cascade warning.
-    await expect(dialog).not.toContainText("Also deletes");
-  });
-
   // Shot 06: global config save  -  singular "Saved. Restarted 1 agent."
   test("06-save-restarted-singular", async ({ page }) => {
     await installMockBridge(page, {

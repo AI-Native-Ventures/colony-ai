@@ -1,8 +1,10 @@
 # WhatsApp outreach (official Cloud API)
 
 Task C3-WA-RELAY-1. This is the contract between the relay, the `colony` CLI and the
-desktop UI (C3-WA-UI-1). One WhatsApp Business number per company (a company is a
-community, host-bound like every other relay API).
+desktop UI (C3-WA-UI-1). A company (a community, host-bound like every other relay API) has
+one or more WhatsApp Business numbers. Each number is its own row with its own sealed
+secrets, webhook URL, pause state and daily cap on new chats. Each number paces itself, so the
+numbers send in parallel.
 
 The relay is the only place that calls the Graph API. Secrets (access token, app
 secret) are sealed with the relay KEK, never logged, never returned, never sent to agents.
@@ -14,13 +16,14 @@ Graph version lives in one constant: `GRAPH_API_VERSION` in
 
 | Action | Owner/admin | Agent (owned by owner/admin, or Outreach channel member) | Other members |
 | --- | --- | --- | --- |
-| connect, disconnect | yes | no | no |
+| connect, disconnect, add or remove a number, pause or resume one number | yes | no | no |
 | change daily cap, sync templates | yes | no | no |
 | approve, reject, edit or drop batch rows | yes | no | no |
 | `send_now` on an approved test batch (at most 3 rows) | yes | no, never | no |
 | add or undo an opt-out or never-contact entry | yes | no | no |
 | check, mark delivered, or resend an unknown send | yes | no | no |
 | create batch | yes | yes | no |
+| take approved messages that still wait out of the queue (`remove_queued`) | yes | yes, it only shrinks what is sent | no |
 | send a message (free text in the window, follow-up template) | yes, sent at once | yes, but only as a DRAFT | no |
 | approve, edit or reject an agent draft | yes | no | no |
 | send a template to a NEW chat outside a batch | yes (counts to cap) | no, use a batch | no |
@@ -61,10 +64,88 @@ syncs approved templates. Response: the status object below. Errors carry `code`
 `whatsapp_token_rejected` (502), `whatsapp_graph_unavailable` (502),
 `whatsapp_already_connected` (409, disconnect first).
 
+`connect` is for the first number. A company that already has a number gets `409
+whatsapp_already_connected`: further numbers go through `numbers/add`.
+
 ### `POST /api/whatsapp/disconnect` (owner/admin)
 
-Removes the webhook override, deletes the sealed secrets, marks the connection
-disconnected. History stays. Response: status object.
+Removes the webhook override of every number, deletes all the sealed secrets, clears the number
+of every contact. History stays. Response: status object. To remove one number use
+`numbers/remove`.
+
+### `POST /api/whatsapp/numbers/available` (owner/admin)
+
+```json
+{ "wabaId": "optional", "wabaIds": ["optional", "..."], "accessToken": "optional" }
+```
+
+Lists the numbers Meta shows for a WhatsApp account (`GET /{waba}/phone_numbers`). Without
+`wabaId` it lists every account that already has a number in Colony, using the stored key. With
+`wabaId` it lists that account, using `accessToken` when given, else the stored key of an
+existing number (of that account when there is one). `wabaIds` lists up to 20 accounts in one
+call (and may be combined with `wabaId`; repeats are dropped). With several accounts asked for,
+an account Meta refuses is listed with `"numbers": []` and an `"error": { "code", "message" }`
+of its own while the others are answered; one account asked for alone fails the request as
+above. An empty body is the same as `{}`.
+
+```json
+{ "accounts": [{ "wabaId": "123", "numbers": [{
+  "phoneNumberId": "998947009973995", "displayPhoneNumber": "+27 61 534 0627",
+  "verifiedName": "Horizon Systems", "quality": "RED", "status": "CONNECTED",
+  "ready": true, "connectionId": "uuid or null" }] }] }
+```
+
+`ready` is true when the number runs on the Cloud API and its status is `CONNECTED`.
+`connectionId` is set when the number is already in Colony. `quality` is `GREEN`, `YELLOW`, `RED`
+or `null`, never `UNKNOWN`. When Meta refuses the account (the system user has no access to it)
+the answer is `502` with code `whatsapp_waba_not_visible` and a plain message saying Colony's
+Meta key cannot see that account and the system user needs access in Meta Business Settings. A
+refused or expired key is `whatsapp_token_rejected`. This endpoint never answers `404`: a desktop
+treats a `404` as a relay that does not know numbers yet.
+
+### `POST /api/whatsapp/numbers/add` (owner/admin)
+
+```json
+{ "wabaId": "123", "phoneNumberIds": ["998947009973995", "..."], "accessToken": "optional", "appSecret": "optional" }
+```
+
+Adds up to 20 numbers of one account. Without `accessToken` or `appSecret` the key and the app
+secret of an existing number are reused (of that account when there is one), sealed again for each
+new number under its own connection id. Per number the relay reads the number from Graph, stores
+the row, points that number's webhook at its own URL, and subscribes the app to the account once
+per request. After the numbers it syncs that account's templates. Each number is its own step: a
+failure rolls back only that number's row and the others stay.
+
+```json
+{ "results": [
+  { "phoneNumberId": "998947009973995", "ok": true, "connectionId": "uuid" },
+  { "phoneNumberId": "123", "ok": false, "code": "whatsapp_number_already_connected", "message": "That number is already in Colony." } ] }
+```
+
+Every result also carries `templatesCopied` and `templatesFailed` (integers, 0 for a number that
+was not added). A new number is usually its own WhatsApp account with no templates and no payment
+method. When the account has no approved template after the sync, the relay asks Meta to copy
+the approved templates of the account of the company's oldest number into it
+(`POST /{dest_waba}/migrate_message_templates`, at most 500) and syncs again. The counts are
+Meta's; a refused call counts every template it tried as failed. A copy failure never fails the
+add. All numbers added in one request share the account, so they report the same counts.
+After the add the relay also reads the account's health (see the status object), so a number
+without a payment method is held at once.
+
+Per number codes: `whatsapp_number_already_connected`, `whatsapp_token_rejected`,
+`whatsapp_graph_unavailable`, `whatsapp_internal`. Request level errors are the same as
+`connect` (`whatsapp_not_configured`, `whatsapp_invalid_input`).
+
+### `POST /api/whatsapp/numbers/remove` (owner/admin)
+
+```json
+{ "connectionId": "uuid" }
+```
+
+Clears that number's webhook override and deletes only that row. Contacts that talked to it lose
+their number (the next message takes one by the rules below), the number's issues go with it and
+the message history stays as it was. The company's other numbers are untouched. Response: status
+object. An unknown id is `404 whatsapp_number_not_found`.
 
 ### `POST /api/whatsapp/query`
 
@@ -73,15 +154,20 @@ Body `{ "what": "<name>", ... }`. Every response is JSON.
 | `what` | extra fields | roles | result |
 | --- | --- | --- | --- |
 | `status` | none | any member | status object |
-| `templates` | `refresh` (bool, owner/admin only) | any member | `{ "templates": [Template] }` |
+| `templates` | `refresh` (bool, owner/admin only), `connectionId` optional | any member | `{ "templates": [Template] }`. With `connectionId`: exactly that number's account's templates with their own status, category, language and title, plus `connectionId` (an unknown number is `404 whatsapp_number_not_found`). Without it: the merged list (one entry per name and language), each entry with `numbers: [{ connectionId, status }]` for the numbers whose account has it (a number that is not listed does not have it). A rename is kept per name and language, so it shows on every number. `refresh` syncs every connected account |
 | `batches` | `state` optional | owner/admin, Outreach member | `{ "batches": [BatchSummary] }` |
 | `batch` | `batchId` | owner/admin, Outreach member | `BatchDetail` |
+| `queue` | `batchId` optional | owner/admin, Outreach member | `{ "queued": n, "groups": [{ "industry", "vertical", "queued" }] }`: approved batch messages still waiting to be sent, grouped by the industry and vertical of their lead, largest group first. Messages whose contact has no lead record are the group `No lead record`. More than 5000 waiting messages are refused: name one batch |
 | `drafts` | `limit` | owner/admin, Outreach member | `{ "drafts": [Message + to, params] }` pending agent drafts, oldest first |
 | `safety_check` | `identities: [{kind: "phone"|"email"|"domain", value}]` | any member | `{ "matches": [{kind, value}] }` for caller-provided active suppressions only |
 | `suppressions` | `limit` | owner/admin | `{ "suppressions": [Suppression], "businessStops": [BusinessStop] }` |
 | `unknown_sends` | `limit` | owner/admin | `{ "unknownSends": [Message] }` whose result needs an owner decision |
 | `contacts` | `limit`, `before`, `counts` | owner/admin, Outreach member | `{ "contacts": [Contact], "nextCursor": string \| null }`, plus the count fields below when `counts` is true |
 | `inbox` | `limit` | owner/admin, Outreach member | contacts whose latest inbound message has no reply yet |
+| `call_closers` | none | owner/admin, Outreach member | `{ "closers": [{ "pubkey", "role", "name" }] }`: the people a lead can be given to for its call (owners and admins, then Outreach channel members; never an agent; at most 200). `name` is `null` without a profile name |
+| `designers` | none | owner/admin, Outreach member | `{ "designers": [{ "pubkey", "role": "agent", "name" }] }`: the agents a website design can be given to (agents that are members of the Outreach channel; never a person; at most 200). `name` is `null` without a profile name |
+| `design_next` | none | the designer (an Outreach agent) | CLAIMS the oldest `approved_for_design` contact given to the caller, atomically, and answers `{ "contact": { "id", "phone", "businessName", "website", "address", "category", "city", "googleMapsUrl", "designBrief" } }` (`null` fields where the lead record holds nothing), or `{ "contact": null }` when nothing waits. A contact whose claim is older than 30 minutes can be claimed again; a failed one cannot until the owner asks again; at most 3 claims |
+| `design_host_next` | none | the designer | the same for the oldest approved `design_ready` contact waiting to be put online (`designBrief.canvasUrl` is the design to host) |
 | `thread` | `waId`, `limit`, `includeHeld` (rows still waiting for a batch approval are left out unless true, so an older app never labels them approved) | owner/admin, Outreach member | `{ "contact": Contact, "messages": [Message] }` with live delivery state |
 
 `thread` lists every message of the conversation except dropped rows, including rows of a batch that
@@ -150,21 +236,52 @@ Status object:
   "ownerPaused": false,
   "ownerPausedBy": null,
   "ownerPausedAt": null,
-  "issues": [{ "code": "quality_red", "message": "...", "at": "2026-10-29T08:00:00Z" }],
+  "issues": [{ "code": "quality_red", "message": "...", "at": "2026-10-29T08:00:00Z", "connectionId": "uuid" }],
   "outreachChannelId": "uuid",
   "templatesSyncedAt": "2026-10-29T08:00:00Z",
   "templates": [],
-  "webhookUrl": "https://host/hooks/whatsapp/uuid"
+  "webhookUrl": "https://host/hooks/whatsapp/uuid",
+  "numbers": [{
+    "connectionId": "uuid", "displayPhoneNumber": "+27 ...", "verifiedName": "Horizon Labs",
+    "wabaId": "123", "quality": "GREEN", "phoneStatus": "CONNECTED", "sending": true,
+    "pauseReason": null, "pauseDetail": null, "newChatsSentToday": 4, "templatesApproved": 6,
+    "dailyNewChatCap": 30, "newChatsLeftToday": 26 }]
 }
 ```
 
+`numbers` lists every number, oldest first. `quality` is `GREEN`, `YELLOW`, `RED` or `null`, never
+`UNKNOWN` (Meta's word for a number that is not rated yet), here and in the singleton below.
+`sending` is false while the number is stopped, and then `pauseReason` is `owner` (the owner paused
+this number, or paused everything), `token` (the key was refused), `payment` (Meta needs a
+payment method: the account's health report says blocked with error 141006 or 131042, or a send
+was refused with 131042), `meta` (any other account level block or refusal) or `quality` (RED),
+with plain text in `pauseDetail`. `templatesApproved` is how many approved templates the number's
+WhatsApp account has; 0 means the number cannot send a template yet. `newChatsSentToday` counts the
+number's new chats since the start of the day in Africa/Johannesburg.
+
+The top level fields keep their meaning for desktops that know one number: `connectionId`,
+`displayPhoneNumber`, `verifiedName`, `quality`, `phoneStatus` and `webhookUrl` describe the first
+number that can send, else the oldest. `sendingPaused` is true only when the owner paused all
+sending or no number can send, and `pauseReason` then says why (the oldest number's reason when
+every number is stopped). `newChatsSentToday` is the company total and `dailyNewChatCap` the sum
+of the caps of the numbers that can send (the sum over every number while none can send, and the
+company's own setting while no number is connected). `numbers` is additive, so a desktop that predates it ignores it; a desktop that
+reads it must treat a relay without it as one number made of the singletons.
+
 `issues[].code` is one of `token_expired`, `number_disconnected`, `quality_yellow`,
-`quality_red`, `template_paused`, `webhook_failing`. Sending stops by itself on `quality_red`.
-`ownerPaused`, `ownerPausedBy` and `ownerPausedAt` describe the active manual owner/admin pause.
-They are additive so installed desktop clients safely ignore them.
+`quality_red`, `template_paused`, `webhook_failing`. The codes `token_expired`,
+`number_disconnected`, `quality_yellow` and `quality_red` belong to one number and carry its
+`connectionId`; one entry exists per code and number, so number B's reading never replaces or
+clears number A's. Sending stops by itself, for that number only, on `quality_red`.
+`ownerPaused`, `ownerPausedBy` and `ownerPausedAt` describe the active company wide manual
+owner/admin pause ("Pause all sending"). They are additive so installed desktop clients safely
+ignore them. `sendHealth` (additive, owner/admin only) describes the first number with a Meta
+refusal or a RED stop and carries that number's `connectionId`.
 
 Template: `{ title, name, proposedTitle, titleCustom, language, category, status, body, slots,
-buttons: [{type, text}] }`.
+buttons: [{type, text}], wabaIds: ["123"] }`. Templates belong to a WhatsApp account. A template
+listed by several accounts shows once (by `name` and `language`), and `wabaIds` names the accounts
+that have it.
 
 * `title` is the Colony display title. **Agents and the UI show and use the title.** `name` is
   the Meta template name (`hl_vb`): it stays the send key and belongs in a details view only.
@@ -181,7 +298,9 @@ buttons: [{type, text}] }`.
 
 Contact: `{ waId, e164, displayName, leadId, ownerPubkey, threadRootEventId, lastInboundAt,
 windowOpen, windowClosesAt, optedOut, paused, pauseReason, unanswered, businessOutreachStopped,
-businessStopReason }`. The two business-stop fields are additive booleans/text: installed desktops
+businessStopReason, numberId, fromNumber }`. `numberId` is the connection id of the number the
+contact talks to and `fromNumber` that number as people see it; both are `null` for a contact
+with no number yet (or whose number was removed). Both are additive. The two business-stop fields are additive booleans/text: installed desktops
 ignore them, while the safety UI can show an active business-wide stop. A business with only a
 legacy `inbound reply received` row and no linked active opt-out returns `false` and `null` for
 these fields. If a linked contact has an active opt-out, that legacy row stays an active stop until
@@ -232,7 +351,13 @@ submit. Discovery and list preparation use it before creating outreach work.
 * `POST`: body capped at 256 KiB. `X-Hub-Signature-256: sha256=<hex>` is the HMAC of the raw
   body with the app secret, compared in constant time; wrong or missing signature is `401`
   and nothing is stored. Messages are deduped by WhatsApp message id.
-* The company is bound from the request host, then the connection id must belong to it.
+* The company is bound from the request host, then the connection id must belong to it. Each
+  number has its own URL and its own sealed app secret, and a payload whose
+  `metadata.phone_number_id` names another number is ignored.
+* Inbound messages record the receiving number on the message and move the contact to it: the
+  latest inbound message wins, so a reply leaves from the number the business last wrote to.
+* A phone, quality, name or account update names the WhatsApp account, so the relay reads again
+  every number of that account in the company (and no number of another account).
 * **Inbound media.** Every inbound type is kept, never reduced to a placeholder: `image`, `video`,
   `audio` and `voice`, `document` (with file name), `sticker` (with `animated`), `location`
   (coordinates, name, address) and `contacts` (names and numbers, at most ten cards). Reactions
@@ -321,6 +446,25 @@ waiting. A repeat keeps the first release moment. The relay marks released rows 
 flag. The Outreach channel gets a `batch_send_now` notice. Older apps never send it and ignore
 `sendsAt`.
 
+`remove_queued` takes approved messages that still wait (`ready`) out of the queue. It is the
+one decision that is not owner/admin only: it can only shrink what will be sent, so every caller
+that may prepare a batch may send it (an agent only while its WhatsApp access is not revoked).
+
+```json
+{ "v": 1, "decision": "remove_queued", "keep": ["Furniture", "Locksmith Businesses"] }
+```
+
+Exactly one of `keep` (these stay, every other waiting message goes), `remove` (these go) or
+`"all": true` names the messages; `batchId` optionally narrows the command to one approved batch.
+A name is the industry or the vertical of the lead exactly as the `queue` read shows it, in any
+letter case; `No lead record` names the messages without a lead. A name that matches no waiting
+message refuses the whole command (`invalid: no waiting message is in: ...`) and nothing changes,
+so a mistyped name in a keep list cannot empty the queue. Removed rows become `skipped` with the
+reason `removed from the queue by ...`; the sender never reads them again and nothing puts them
+back (prepare a new batch instead). A row the sender claimed in the same moment is left alone, so
+the answer `removed N waiting message(s); M stay queued: ...` counts what really left. The
+Outreach channel gets a `queue_removed` notice when at least one row left.
+
 To decide one agent draft (see `47050`) send `draftId` instead of `batchId`:
 
 ```json
@@ -366,13 +510,26 @@ key: one request is at most one Graph send.
 
 ```json
 { "v": 1, "dailyNewChatCap": 30 }
+{ "v": 1, "numberCap": { "connectionId": "uuid", "dailyNewChatCap": 30 } }
 { "v": 1, "sendingPaused": true }
+{ "v": 1, "numberPause": { "connectionId": "uuid", "paused": true } }
 { "v": 1, "syncTemplates": true }
 { "v": 1, "templateTitle": { "template": "hl_vb", "language": "en", "title": "Voice note offer", "propose": false } }
 ```
 
-Cap range 0 to 1000. Takes effect immediately. Default 30.
+Cap range 0 to 1000. Takes effect immediately. Default 30 for a number added later.
+`numberCap` is sent on its own (owner/admin) and sets ONE number's cap; an unknown
+`connectionId` is refused. The older company field `dailyNewChatCap` (older desktops and
+`colony whatsapp cap N`) sets that cap on EVERY number.
 `sendingPaused` is sent on its own to pause or resume all WhatsApp sending.
+`numberPause` is sent on its own (owner/admin) to pause or resume ONE number; the other numbers
+keep sending, and the rows of a contact that talks to the paused number wait for it. A contact
+talks to a number once a message came in from it or a message to it may have arrived (a failed
+send does not count); a contact with no conversation has no number, so its first message goes
+from whichever sending number has the fewest new chats today. Migration 0078 repaired the
+contacts that migration 0074 had tied to the company's first number without a conversation.
+An unknown `connectionId` is refused. It is audited like the company wide pause, with the
+number as the object.
 `templateTitle` with `propose: false` renames (owner/admin only, max 80 characters, kept across
 syncs). With `propose: true` any owner, admin or Outreach member can suggest a title; nothing
 changes until an owner or admin renames. A `template_title_proposed` notice is posted in Outreach.
@@ -384,6 +541,16 @@ changes until an owner or admin renames. A `template_title_proposed` notice is p
 { "v": 1, "waId": "27821234567", "label": "Plane Tree Hotel" }
 { "v": 1, "waId": "27821234567", "label": null }
 { "v": 1, "waId": "27821234567", "retryMedia": "<message id>" }
+{ "v": 1, "waId": "27821234567", "stage": "ready_to_call",
+  "callBrief": { "link": "https://preview.example/acme", "note": "Wants the booking page first.", "assignee": "<hex pubkey>" } }
+{ "v": 1, "waId": "27821234567", "callBrief": { "link": null } }
+{ "v": 1, "waId": "27821234567", "stage": "approved_for_design",
+  "designBrief": { "note": "Open since 1998", "links": ["https://facebook.com/acme"], "designer": "<hex pubkey of an agent>" } }
+{ "v": 1, "waId": "27821234567", "designApprove": true }
+{ "v": 1, "waId": "27821234567", "designReady": { "canvasUrl": "https://claude.ai/artifact/<id>" } }
+{ "v": 1, "waId": "27821234567", "designFailed": { "reason": "Design is not available" } }
+{ "v": 1, "waId": "27821234567", "designHosted": { "siteUrl": "https://acme.signalstory.co.za" } }
+{ "v": 1, "waId": "27821234567", "designHostFailed": { "reason": "Domain not set up" } }
 ```
 
 `retryMedia` (sent on its own) restarts the download of an inbound file whose download gave up
@@ -393,15 +560,37 @@ changes until an owner or admin renames. A `template_title_proposed` notice is p
 Sets the contact's pipeline stage and/or its label (owner's name, shown instead of the WhatsApp
 profile name; `null` clears it; 1 to 120 characters). Same access as replying (`Access::can_send`);
 a plain member is refused. A stage a person may set: `contacted`, `replied`, `wants_call`,
-`call_booked`, `quote_sent`, `client`, `no_thanks`. `stopped` and `not_on_whatsapp` are facts and
-are never accepted; a contact that opted out or is not on WhatsApp refuses a stage change.
+`approved_for_design`, `design_ready`, `ready_to_show`, `shown`, `ready_to_call`, `call_booked`,
+`quote_sent`, `client`, `no_thanks`. `stopped` and `not_on_whatsapp` are facts and are never
+accepted; a contact that opted out or is not on WhatsApp refuses a stage change.
+
+`ready_to_call` sits between `wants_call` and `call_booked` and means the preparation for the call
+is done. It is only ever set by hand: no WhatsApp event or record moves a contact there. A newer
+tap or reply does not pull the contact back out of it, and a call booked afterwards moves it on.
+
+`callBrief` is what the person who phones the business needs. Each field is absent to leave it
+alone, `null` to clear it, or a value: `link` (a full `http` or `https` address, at most 2000
+characters), `note` (at most 2000 characters, line breaks kept) and `assignee` (hex pubkey of a
+person from `call_closers`; an agent, a plain member and a stranger are refused). It can be sent
+with a stage, with a label or on its own, at any stage. The stage, the label and the brief are
+stored in one write: when any part is refused, nothing changes. When the call is given to
+someone new, or the lead becomes `ready_to_call` while a person already has it, the relay posts a
+`call_assigned` notice in Outreach that mentions that person (`p` tag) and names the contact
+(`wa-call` tag). Nobody is told about their own change.
 Every change is appended to the audit log (`whatsapp_contact_updated`). Marking `call_booked`
 also adds a `CallBooked` milestone (kind `47069`) to the contact's customer record when
 co-founder mode is on, the record exists and the caller may write it; the milestone is named by
 the command, so a retry never adds a second one.
 
-**Stage** (computed by the relay, returned on every Contact): `none`, `contacted`, `replied`,
-`wants_call`, `call_booked`, `quote_sent`, `client`, `no_thanks`, `stopped`, `not_on_whatsapp`.
+**Stage** (computed by the relay, returned on every Contact): `none`, `queued`, `contacted`,
+`replied`, `wants_call`, `approved_for_design`, `design_ready`, `ready_to_show`, `shown`,
+`ready_to_call`, `call_booked`, `quote_sent`, `client`, `no_thanks`, `stopped`,
+`not_on_whatsapp`. Some of these were added after apps were installed that cannot read them, so the
+relay names them only to a caller that asks, with `capabilities` on the query:
+`whatsapp-outreach-stage-queued` (otherwise `queued` reads `none`),
+`whatsapp-outreach-stage-ready-to-call` (otherwise `ready_to_call` reads `wants_call`) and
+`whatsapp-outreach-stage-design` (otherwise the four design stages read `wants_call`). The list
+and the counts use the same projection.
 Order of precedence: opted out (`stopped`, or `no_thanks` when the reason is `no_thanks`); latest
 send failed with Meta `131026` (`not_on_whatsapp`); a manual stage unless a newer fact implies a
 strictly later stage; then derived, latest first: `client` (customer record is a client, or the
@@ -413,7 +602,65 @@ button), `replied`, `contacted`. Opt-out reasons are stored as `stop` or `no_tha
 Additive Contact fields: `stage`, `stageSetBy` (`auto` or the setter's hex pubkey),
 `stageChangedAt`, `lastContactedAt`, `lastReplyAt`, `label`, `profileName`, `lastOutboundState`
 (`sent`, `delivered`, `read`, `failed` or null), and, when the contact is linked to a lead,
-`businessName` and `website`. `displayName` is the label when one is set.
+`businessName` and `website`. `displayName` is the label when one is set. `callBrief` is `null`
+until a link, a note or a person is set, else `{ "link", "note", "assigneePubkey", "updatedBy",
+"updatedAt" }`. `designBrief` is `null` until the contact enters the design flow, else
+`{ "note", "links", "designer", "requestedAt", "startedAt", "attempts", "failedReason",
+"canvasUrl", "readyAt", "approvedAt", "approvedBy", "hostStartedAt", "hostAttempts",
+"hostFailedReason", "siteUrl", "hostedAt" }` (times are unix seconds, keys are hex).
+
+#### Design pipeline (website design for a lead)
+
+Ladder, in order: `none`, `queued`, `contacted`, `replied`, `wants_call`, `approved_for_design`,
+`design_ready`, `ready_to_show`, `shown`, `ready_to_call`, `call_booked`, `quote_sent`, `client`.
+The four design stages are only ever set by a person or by the design commands below: no fact
+implies them. A newer reply or tap never pulls a lead back out of them; a call booked after
+`shown` moves it to `call_booked`; an opt-out still wins.
+
+1. **Ask.** A person moves a lead to `approved_for_design` with `designBrief`:
+   `designer` (required: the hex pubkey of an AGENT that is a member of the Outreach channel,
+   from the `designers` query), `note` (optional, at most 4000 characters, line breaks kept) and
+   `links` (optional, up to 8 full `http` or `https` addresses of at most 500 characters).
+   Stage and brief are stored in one write; when any part is refused nothing changes. Sending it
+   again (a new brief, "Try again" or "Redo") replaces the brief and RESETS the run: claim,
+   tries, failure, canvas, approval and hosting are cleared. The relay posts a `design_requested`
+   notice in Outreach that mentions the designer and says to run `colony whatsapp design next`.
+2. **Design.** The designer claims the oldest lead given to it (`design_next` query, CLI
+   `design next`). Only the assigned designer may claim, finish or fail a run. `designReady`
+   (`canvasUrl` must be `https://claude.ai/artifact/<id>` or `https://claude.ai/code/artifact/<id>`)
+   needs a claimed lead and moves it to `design_ready` with the canvas, the ready time and the
+   claim cleared, and posts `design_ready` mentioning the owners and admins. `designFailed`
+   (`reason`, at most 500 characters) keeps `approved_for_design`, clears the claim, stores the
+   reason and posts `design_failed`; a failed lead is not claimable again until a person sends
+   `approved_for_design` again.
+3. **Approve.** `designApprove: true` (sent on its own; owners and admins only, never an agent)
+   on a lead that is `design_ready` and has a designer and a canvas. Stores who and when, starts
+   a fresh hosting run and posts `design_host_requested` mentioning the designer ("run colony
+   whatsapp design host-next"). It is refused when the design is already approved, unless the
+   last hosting failed (the owner's "try again").
+4. **Host.** The designer claims the oldest approved lead (`design_host_next` query, CLI
+   `design host-next`; the brief carries the `canvasUrl`). `designHosted` (`siteUrl`, `https`
+   only) moves the lead to `ready_to_show` with the site and posts `site_live` mentioning the
+   owners and admins. `designHostFailed` (`reason`) keeps `design_ready`, clears the claim and
+   posts `design_host_failed`; it is not claimable again until the owner approves again.
+5. **Show.** `shown` is set by hand.
+
+Notices are relay-signed top-level messages in Outreach with the tags `wa-notice` (the notice
+name), `wa-design` (the contact) and `p` for each person or agent mentioned. Every design step
+(`designApprove`, `designReady`, `designFailed`, `designHosted`, `designHostFailed`) is sent on
+its own and is audited (`whatsapp_contact_updated`).
+
+Nothing stalls and nothing is lost (a reconciler runs every 30 seconds; every timer is a stored
+timestamp, so a relay restart changes nothing):
+
+* A request nobody claimed for 10 minutes tells the designer again; a claim open for 30 minutes
+  is released and tells the designer again. The designer is told at most 3 times in all, and
+  claims are limited to 3.
+* When the third try runs out of time the relay stores `failedReason`
+  "Designer did not finish after 3 tries" and posts `design_failed`. Hosting has its own counters
+  and ends with "Designer did not finish hosting after 3 tries" and `design_host_failed`.
+* A notice that could not be posted stays queued on the contact and is tried again every minute
+  (at most 10 tries); the stored state is never rolled back for a notice.
 
 ### `47053` `KIND_WHATSAPP_SAFETY_ACTION` (owner/admin only)
 
@@ -444,20 +691,51 @@ provider result or send anything. `mark_delivered` changes only an unresolved `u
 explicit confirmation. A repeat resend is rejected rather than creating another replacement.
 Every recovery action is audited as `whatsapp_unknown_send_recovery`.
 
+## Account health
+
+On every phone refresh (every 30 minutes and on a webhook account update) and when a number is
+added or connected, the relay reads `GET /{waba}?fields=health_status` and applies it to that
+number only. The account entity and the number's own phone entity count; another number's entity
+never does. An entity `BLOCKED` with error 141006 or 131042 holds the number as `payment`; any
+other `BLOCKED` error holds it as `meta` with Meta's description in `pauseDetail`; `LIMITED` and
+`AVAILABLE` do not hold it. These holds belong to the health read alone: they clear by
+themselves when Meta reports the account available again, and a refused send's hold, a RED stop
+or the owner's pause is never cleared by it. A read that fails changes nothing. The relay never
+asks for `primary_funding_id` (it needs BSP status).
+
 ## Sending, pacing, cap
 
-* Approved batch rows send between 08:00 and 18:00 Africa/Johannesburg, one every 3 to 6
-  minutes (deterministic jitter per row), never past the daily cap of NEW chats
-  (a new chat is a template send to a contact with no open window). Unsent rows roll to
-  the next day automatically. The owner's `send_now` on an approved batch of at most 3 rows
-  skips the window and the gap (see `47049`); the cap still holds.
+* Approved batch rows send between 08:00 and 18:00 Africa/Johannesburg. Every number paces
+  itself: it spreads its OWN remaining cap over the rest of the window, one new chat every
+  `seconds left / (its cap - its sent today)` seconds (deterministic jitter per row, clamped to
+  20 to 360 seconds), using its own count for the day and the time of its own last new chat. The
+  numbers send in parallel. A number never starts more new chats than its own daily cap (a new
+  chat is a template send to a contact with no open window), and a number at its cap takes no
+  new chat today; a cap of 0 stops that number's new chats. Unsent rows roll to the next day
+  automatically. The owner's `send_now` on an approved batch of at most 3 rows skips the window
+  and the gap (see `47049`); the cap still holds.
 * Replies and follow-ups inside an open window are not capped and are not paced, but an agent's
   reply or follow-up waits for its own owner/admin approval (draft) before it is sent.
 * An owner or admin can set `sendingPaused` through the settings command. The relay stores that
   manual source as `owner paused`, records who paused and when, and appends an audit entry.
-  Quality RED and automatic account incidents have independent pause sources. Recovering one of
-  those sources cannot clear an active owner pause, and clearing the owner pause cannot resume
-  sending while another source remains active.
+  Quality RED, automatic account incidents and an expired key have independent pause sources,
+  and they belong to ONE number: a RED reading, a Meta refusal (131042 and the other account
+  level codes) or a refused key stops only the number it happened to, and the other numbers keep
+  sending. Recovering one of those sources cannot clear an active owner pause, a reading of one
+  number never clears another number's stop, and clearing the owner pause cannot resume sending
+  while another source remains active. The company counts as paused only when the owner paused
+  everything or no number can send.
+* **Which number sends a row.** A contact has at most one number (`numberId`): it is set when its
+  first message is claimed and moves to the receiving number on every inbound message. A row for
+  a contact with a number goes only from that number, and waits while that number is paused (it is
+  never moved to another number, because the 24 hour window belongs to the number the customer
+  wrote to). A row for a contact without a number goes from the sending number with the MOST new
+  chats left today (its cap minus its sent today) whose WhatsApp account has the row's template
+  approved, among the numbers whose own pacing allows a new chat now; a tie goes to the oldest
+  number. A template only leaves from a number whose account has it: a template that no connected
+  account has, or that the contact's own number lacks, is skipped with a reason. The claim records
+  the number on the message and on the contact in one transaction. The cap and the pacing gap are
+  per number.
 * One row = at most one Graph send. A row moves `ready -> sending -> sent`. A crash between
   the Graph call and the record leaves it `sending`; after the lease expires it becomes
   `unconfirmed` and is NEVER resent automatically. The owner is told in the Outreach channel and
@@ -509,7 +787,7 @@ One private channel named `Outreach`. Each contact has ONE thread:
 ## CLI
 
 `colony whatsapp drafts | draft approve | draft reject` (owner/admin decide), `status | templates | template-title | batch create | batch list | batch show |
-batch approve | batch reject | send | safety list | safety never-contact | safety undo-never-contact |
+batch approve | batch reject | queue | queue remove | send | safety list | safety never-contact | safety undo-never-contact |
 safety undo-opt-out | unknown-send list | unknown-send check | unknown-send mark-delivered |
 unknown-send resend | contacts | inbox | thread | cap`. `templates` prints the title first
 and the Meta name second; `template-title --template <title or Meta name> --title "..."` renames

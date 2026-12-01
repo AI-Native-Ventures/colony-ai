@@ -25,6 +25,7 @@ import type { OutreachListHead } from "@/features/discovery/businessRecordContra
 import type { DiscoveryCampaignHead } from "@/features/discovery/businessRecordContract";
 import { useUsersBatchQuery } from "@/features/profile/hooks";
 import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
+import { whatsappTemplateSendable } from "@/features/whatsapp-outreach/whatsappNumbers";
 import {
   buildDiscoveryCampaignLink,
   buildLeadLink,
@@ -318,7 +319,9 @@ function OutreachMentionPickerContent({
     statusQuery.data?.templates ??
     []
   )
-    .filter((item) => item.status.toLocaleUpperCase() === "APPROVED")
+    .filter((item) =>
+      whatsappTemplateSendable(item, statusQuery.data?.numbers ?? []),
+    )
     .map((item) => {
       const category = item.category.toLocaleLowerCase();
       const categoryLabel = `${category.slice(0, 1).toLocaleUpperCase()}${category.slice(1)}`;

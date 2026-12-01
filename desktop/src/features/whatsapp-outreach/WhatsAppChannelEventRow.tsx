@@ -29,7 +29,13 @@ import {
   type WhatsAppBatchRow,
   type WhatsAppContact,
 } from "./whatsappOutreachModels";
+import { whatsappSendsFromLabel } from "./whatsappNumbers";
 import { canSendNowWhatsAppBatch } from "./whatsappSendNowEligibility";
+import { isRelayHttpRateLimitError } from "@/shared/api/relayHttpRequestGate";
+
+function queryErrorText(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
 
 function tagValue(message: TimelineMessage, name: string): string | null {
   return message.tags?.find((tag) => tag[0] === name)?.[1]?.trim() || null;
@@ -93,6 +99,15 @@ function ChannelCard({
   );
 }
 
+const DESIGN_NOTICE_TITLES: Readonly<Record<string, string>> = {
+  design_requested: "A design was requested",
+  design_ready: "A design is ready",
+  design_failed: "A design failed",
+  design_host_requested: "A site was approved",
+  site_live: "A site is live",
+  design_host_failed: "A site could not go online",
+};
+
 function NoticeCard({
   code,
   message,
@@ -102,16 +117,26 @@ function NoticeCard({
 }) {
   const isConnected = code === "connected";
   const isCompleted = code === "batch_completed";
+  // The relay mentions the person a lead was given to for its call.
+  const isCallAssigned = code === "call_assigned";
+  // The design pipeline: the relay mentions the designer agent or the owners and admins.
+  const designTitle = DESIGN_NOTICE_TITLES[code];
   const title = isConnected
     ? "WhatsApp number connected"
     : isCompleted
       ? "Batch sent"
-      : "WhatsApp update";
+      : isCallAssigned
+        ? "A call was handed over"
+        : (designTitle ?? "WhatsApp update");
   const testId = isConnected
     ? "whatsapp-channel-connected"
     : isCompleted
       ? "whatsapp-channel-batch-sent"
-      : "whatsapp-channel-notice";
+      : isCallAssigned
+        ? "whatsapp-channel-call-assigned"
+        : designTitle
+          ? `whatsapp-channel-${code.replaceAll("_", "-")}`
+          : "whatsapp-channel-notice";
 
   return (
     <ChannelCard label={title} testId={testId}>
@@ -177,6 +202,12 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
   const contactsQuery = useWhatsAppContactsQuery(Boolean(batch));
   const templatesQuery = useWhatsAppTemplatesQuery(Boolean(batch));
   const statusQuery = useWhatsAppStatusQuery(Boolean(batch));
+  const sendsFrom = statusQuery.data
+    ? whatsappSendsFromLabel(
+        statusQuery.data.numbers,
+        statusQuery.data.displayPhoneNumber,
+      )
+    : null;
   const approvedDetailsQuery = useWhatsAppApprovedBatchDetailsQuery(
     initialDisplayStatus === "approved",
   );
@@ -329,7 +360,12 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
     const missingText = batchesQuery.isPending
       ? "Finding the WhatsApp batch…"
       : batchesQuery.isError
-        ? batchesQuery.error.message
+        ? isRelayHttpRateLimitError(batchesQuery.error)
+          ? "Busy, trying again shortly."
+          : queryErrorText(
+              batchesQuery.error,
+              "The WhatsApp batch could not be loaded.",
+            )
         : matches.length > 1
           ? "This notice matches more than one batch. Refresh the channel."
           : "This batch is no longer available.";
@@ -421,10 +457,8 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
                   <span className="rounded-full bg-colony-bg-secondary px-3 py-1 text-colony-fg-secondary">
                     WhatsApp batch
                   </span>
-                  {statusQuery.data?.displayPhoneNumber ? (
-                    <span className="text-colony-fg-muted">
-                      Sends from {statusQuery.data.displayPhoneNumber}
-                    </span>
+                  {sendsFrom ? (
+                    <span className="text-colony-fg-muted">{sendsFrom}</span>
                   ) : null}
                 </div>
                 <h3 className="m-0 text-base font-bold">
@@ -543,9 +577,21 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
         {isPending ? (
           <>
             {batchesQuery.isError ? (
-              <p className="m-0 text-sm text-colony-danger" role="alert">
-                {batchesQuery.error.message}
-              </p>
+              isRelayHttpRateLimitError(batchesQuery.error) ? (
+                <p
+                  className="m-0 text-sm text-colony-fg-secondary"
+                  role="status"
+                >
+                  Busy, trying again shortly.
+                </p>
+              ) : (
+                <p className="m-0 text-sm text-colony-danger" role="alert">
+                  {queryErrorText(
+                    batchesQuery.error,
+                    "The WhatsApp batch could not be loaded.",
+                  )}
+                </p>
+              )
             ) : ambiguousPendingMatches ? (
               <p className="m-0 text-sm text-colony-danger" role="alert">
                 This notice matches more than one pending batch. Refresh the

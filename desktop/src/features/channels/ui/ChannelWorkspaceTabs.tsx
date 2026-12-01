@@ -6,20 +6,14 @@ import {
   useWhatsAppPendingBatchDetailsQuery,
 } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
 import { getWhatsAppNeedsYouItems } from "@/features/whatsapp-outreach/whatsappOutreachStages";
+import { useMyPubkey } from "@/features/whatsapp-outreach/WhatsAppCallBriefDialog";
 import { cn } from "@/shared/lib/cn";
 
 const TAB_CLASS =
   "c3c-tab flex h-[calc(42*var(--colony-px))] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-[2.5px] border-transparent px-3.5 text-colony-fg-secondary transition-colors hover:text-colony-fg focus-visible:outline-2 focus-visible:outline-ring";
 
 /** The channel's views, as in the Colony 3.0 header: Discussion is this screen. */
-export type OutreachDeskTab =
-  | "needs-you"
-  | "pipeline"
-  | "chats"
-  | "discussion"
-  | "knowledge"
-  | "canvas"
-  | "files";
+export type OutreachDeskTab = "needs-you" | "pipeline" | "chats" | "discussion";
 
 type ChannelWorkspaceTabsProps = {
   isOutreach?: boolean;
@@ -32,12 +26,30 @@ export function ChannelWorkspaceTabs({
   outreachTab = "discussion",
   onOutreachTabChange,
 }: ChannelWorkspaceTabsProps) {
-  const contactsQuery = useWhatsAppContactsQuery(isOutreach);
-  const draftsQuery = useWhatsAppDraftsQuery(isOutreach);
-  const batchesQuery = useWhatsAppPendingBatchDetailsQuery(isOutreach);
+  const myPubkey = useMyPubkey();
+  const outreachSummaryVisible =
+    isOutreach &&
+    (outreachTab === "needs-you" ||
+      outreachTab === "pipeline" ||
+      outreachTab === "chats");
+  const contactsQuery = useWhatsAppContactsQuery(
+    outreachSummaryVisible,
+    outreachSummaryVisible,
+  );
+  const draftsQuery = useWhatsAppDraftsQuery(
+    outreachSummaryVisible,
+    outreachSummaryVisible,
+  );
+  const batchesQuery = useWhatsAppPendingBatchDetailsQuery(
+    outreachSummaryVisible,
+    outreachSummaryVisible,
+  );
   const needsYouCount =
-    getWhatsAppNeedsYouItems(contactsQuery.data ?? [], draftsQuery.data ?? [])
-      .length + (batchesQuery.data?.length ?? 0);
+    getWhatsAppNeedsYouItems(
+      contactsQuery.data ?? [],
+      draftsQuery.data ?? [],
+      myPubkey,
+    ).length + (batchesQuery.data?.length ?? 0);
   const chatsNeedingReplyCount = new Set([
     ...(contactsQuery.data ?? [])
       .filter((contact) => contact.unanswered)
@@ -94,39 +106,6 @@ export function ChannelWorkspaceTabs({
           selected={current("discussion")}
           testId="discussion"
         />
-        <button
-          className={TAB_CLASS}
-          data-testid="channel-view-tab-knowledge"
-          onClick={() => {
-            select("discussion");
-            requestWorkAreaTab("knowledge");
-          }}
-          type="button"
-        >
-          Knowledge
-        </button>
-        <button
-          className={TAB_CLASS}
-          data-testid="channel-view-tab-canvas"
-          onClick={() => {
-            select("discussion");
-            requestWorkAreaTab("canvas");
-          }}
-          type="button"
-        >
-          Canvas
-        </button>
-        <button
-          className={TAB_CLASS}
-          data-testid="channel-view-tab-files"
-          onClick={() => {
-            select("discussion");
-            showWorkspaceFiles();
-          }}
-          type="button"
-        >
-          Files
-        </button>
       </nav>
     );
   }

@@ -3,7 +3,8 @@
 //! These run after the ingest pipeline has verified the signature, timestamp, identity and
 //! `MessagesWrite` scope. This module owns the role checks: only the owner or an admin can
 //! decide a batch or change settings; owner, admins and members of the private Outreach
-//! channel can prepare batches and send inside an open window.
+//! channel can prepare batches, send inside an open window, and take approved messages that
+//! still wait out of the queue (that only ever shrinks what is sent).
 //!
 //! Commands are recorded in the relay's own tables (batch, message and contact rows), not as
 //! stored events: the event is the request, the tables are the durable state, and every
@@ -25,23 +26,26 @@ use buzz_core::kind::{
 use buzz_core::whatsapp_stage::{derive_stage, WhatsappStage};
 use buzz_core::TenantContext;
 use buzz_db::whatsapp::{
-    BatchDecisionOutcome, DraftDecisionOutcome, NewOutboundMessage, RowEdit, SendNowOutcome,
-    UnknownSendReplacement, WhatsappBatch, MAX_DAILY_NEW_CHAT_CAP, OWNER_PAUSE_REASON,
+    BatchDecisionOutcome, CallBriefChange, CallCloser, DraftDecisionOutcome, NewOutboundMessage,
+    RowEdit, SendNowOutcome, UnknownSendReplacement, WhatsappBatch, MAX_DAILY_NEW_CHAT_CAP,
+    OWNER_PAUSE_REASON,
 };
+use buzz_db::whatsapp_design::{DesignMentionKind, DesignRequest};
 
 use super::ingest::{IngestAuth, IngestError, IngestResult};
 use crate::state::AppState;
-use crate::whatsapp::connect::sync_templates;
+use crate::whatsapp::connect::{company_pause_reason, sync_templates};
+use crate::whatsapp::design::{self, DesignBriefCommand, DesignCommand, DesignError};
 use crate::whatsapp::inbound::{load_lead_phone_lookup, LeadPhoneLookup, LeadPhoneMatch};
 use crate::whatsapp::policy::{
-    account_retry_error_codes, clean_title, e164, is_contact_engagement_limit, normalize_wa_id,
-    render_template, retry_scope_for_error_code, template_slot_count, window_open,
+    account_retry_error_codes, clean_title, contact_label, e164, is_contact_engagement_limit,
+    normalize_wa_id, render_template, retry_scope_for_error_code, template_slot_count, window_open,
     FailureRetryScope, SEND_NOW_MAX_ROWS,
 };
 use crate::whatsapp::sender::{
     check_send, enqueue_send, safety_refusal, Enqueued, SendCommand, SendContext, TemplateRef,
 };
-use crate::whatsapp::{access_for, channel, parse_uuid, Access};
+use crate::whatsapp::{access_for, channel, parse_uuid, queue, Access};
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_MATERIAL_LINKS: usize = 10;
@@ -86,6 +90,29 @@ fn default_language() -> String {
 struct RowEditCommand {
     idx: i32,
     params: Vec<String>,
+}
+
+/// The `decision` of a 47049 command that takes waiting messages out of the queue.
+const QUEUE_REMOVAL_DECISION: &str = "remove_queued";
+
+/// Take approved messages that still wait out of the queue (kind 47049, decision
+/// `remove_queued`). Exactly one of `keep`, `remove` or `all` names the messages.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueRemovalCommand {
+    v: u8,
+    /// Narrow the command to one approved batch.
+    #[serde(default)]
+    batch_id: Option<String>,
+    /// Industries or verticals to keep: every other waiting message leaves the queue.
+    #[serde(default)]
+    keep: Vec<String>,
+    /// Industries or verticals to take out.
+    #[serde(default)]
+    remove: Vec<String>,
+    /// Take every waiting message in scope out.
+    #[serde(default)]
+    all: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,6 +180,12 @@ struct SettingsCommand {
     /// new message row, so the original idempotency keys continue to fence the resend.
     #[serde(default)]
     resume_and_retry: bool,
+    /// Owner or admin pause (or resume) of ONE number. The other numbers keep sending.
+    #[serde(default)]
+    number_pause: Option<NumberPauseCommand>,
+    /// Owner or admin change of ONE number's daily cap on new chats.
+    #[serde(default)]
+    number_cap: Option<NumberCapCommand>,
 }
 
 impl SettingsCommand {
@@ -162,7 +195,29 @@ impl SettingsCommand {
             && self.sync_templates != Some(true)
             && self.template_title.is_none()
             && !self.resume_and_retry
+            && self.number_pause.is_none()
+            && self.number_cap.is_none()
     }
+}
+
+/// Set one number's daily cap.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NumberCapCommand {
+    /// Connection id of the number.
+    connection_id: String,
+    /// New cap on NEW chats per day, 0 through 1000.
+    daily_new_chat_cap: i32,
+}
+
+/// Pause or resume one number.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NumberPauseCommand {
+    /// Connection id of the number.
+    connection_id: String,
+    /// `true` pauses the number, `false` resumes it.
+    paused: bool,
 }
 
 /// Rename a template (owner or admin) or propose a better title (any Outreach member).
@@ -178,7 +233,7 @@ struct TemplateTitleCommand {
     propose: bool,
 }
 
-/// Rename a contact and/or set its pipeline stage (kind 47052).
+/// Rename a contact, set its pipeline stage and/or change its call brief (kind 47052).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ContactUpdateCommand {
@@ -190,6 +245,30 @@ struct ContactUpdateCommand {
     /// `Some(Some(text))` sets the label, `Some(None)` (JSON `null`) clears it, absent leaves it.
     #[serde(default, deserialize_with = "present_or_null")]
     label: Option<Option<String>>,
+    /// What the person who phones the business needs: a link, a note and who makes the call.
+    /// Stored with the stage in one write, so a move to `ready_to_call` never lands without it.
+    #[serde(default)]
+    call_brief: Option<CallBriefCommand>,
+    /// The brief of a website design: what the owner found, where else the business is on the
+    /// web, and the agent that makes it. Goes with stage `approved_for_design` and is stored with
+    /// it in one write.
+    #[serde(default)]
+    design_brief: Option<DesignBriefCommand>,
+    /// `true`: an owner or admin approves the finished design for hosting. Sent on its own.
+    #[serde(default)]
+    design_approve: Option<bool>,
+    /// The designer finished: the canvas address. Sent on its own.
+    #[serde(default)]
+    design_ready: Option<DesignReadyCommand>,
+    /// The designer could not finish: why. Sent on its own.
+    #[serde(default)]
+    design_failed: Option<DesignReasonCommand>,
+    /// The designer put the approved design online: the site address. Sent on its own.
+    #[serde(default)]
+    design_hosted: Option<DesignHostedCommand>,
+    /// The designer could not put the design online: why. Sent on its own.
+    #[serde(default)]
+    design_host_failed: Option<DesignReasonCommand>,
     /// Message id whose inbound media download should be started again (the owner pressed
     /// Retry on a picture, sticker or voice note that could not be loaded). Sent on its own.
     #[serde(default)]
@@ -202,6 +281,81 @@ struct ContactUpdateCommand {
     /// This is deliberately separate from `retrySend`: it never releases the row immediately.
     #[serde(default)]
     retry_later: Option<RetryLaterCommand>,
+}
+
+/// The designer's finished design.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesignReadyCommand {
+    /// `https://claude.ai/artifact/<id>` or `https://claude.ai/code/artifact/<id>`.
+    canvas_url: String,
+}
+
+/// The designer's report of a design or hosting that failed.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesignReasonCommand {
+    /// Why, at most 500 characters.
+    reason: String,
+}
+
+/// The designer's report of a site that is online.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesignHostedCommand {
+    /// An `https` address.
+    site_url: String,
+}
+
+impl ContactUpdateCommand {
+    /// A step of the design pipeline that is sent on its own.
+    fn design_step(&self) -> Option<DesignCommand> {
+        if self.design_approve == Some(true) {
+            return Some(DesignCommand::Approve);
+        }
+        if let Some(ready) = &self.design_ready {
+            return Some(DesignCommand::Ready {
+                canvas_url: ready.canvas_url.clone(),
+            });
+        }
+        if let Some(failed) = &self.design_failed {
+            return Some(DesignCommand::Failed {
+                reason: failed.reason.clone(),
+            });
+        }
+        if let Some(hosted) = &self.design_hosted {
+            return Some(DesignCommand::Hosted {
+                site_url: hosted.site_url.clone(),
+            });
+        }
+        self.design_host_failed
+            .as_ref()
+            .map(|failed| DesignCommand::HostFailed {
+                reason: failed.reason.clone(),
+            })
+    }
+
+    /// How many design steps this command names (a command may name only one).
+    fn design_step_count(&self) -> usize {
+        usize::from(self.design_approve.is_some())
+            + usize::from(self.design_ready.is_some())
+            + usize::from(self.design_failed.is_some())
+            + usize::from(self.design_hosted.is_some())
+            + usize::from(self.design_host_failed.is_some())
+    }
+
+    /// The command carries any part of the design pipeline.
+    fn has_design(&self) -> bool {
+        self.design_brief.is_some() || self.design_step_count() > 0
+    }
+}
+
+fn design_error(error: DesignError) -> IngestError {
+    match error {
+        DesignError::Invalid(reason) => invalid(reason),
+        DesignError::Restricted(reason) => restricted(reason),
+        DesignError::Internal(reason) => internal(reason),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -234,6 +388,22 @@ struct UnknownSendRecoveryCommand {
     confirm: bool,
 }
 
+/// The call brief of a contact. Each field is absent to leave it alone, JSON `null` to clear
+/// it, or a value to set it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CallBriefCommand {
+    /// Where the prepared work is: a full `http` or `https` address.
+    #[serde(default, deserialize_with = "present_or_null")]
+    link: Option<Option<String>>,
+    /// What the person who calls needs to know.
+    #[serde(default, deserialize_with = "present_or_null")]
+    note: Option<Option<String>>,
+    /// Hex pubkey of the person who will make the call. Never an agent.
+    #[serde(default, deserialize_with = "present_or_null")]
+    assignee: Option<Option<String>>,
+}
+
 /// Tell an absent field (`None`) from an explicit `null` (`Some(None)`).
 fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -245,6 +415,14 @@ where
 
 /// Longest owner label, in characters.
 const MAX_LABEL_CHARS: usize = 120;
+/// Longest call-brief link and note, in characters. The table refuses anything longer.
+const MAX_CALL_LINK_CHARS: usize = 2000;
+const MAX_CALL_NOTE_CHARS: usize = 2000;
+/// Most people looked through when checking who a call may be given to.
+const MAX_CALL_CLOSERS: i64 = 200;
+/// The stages a person may set by hand, as the refusal names them.
+const MANUAL_STAGE_NAMES: &str =
+    "contacted, replied, wants_call, approved_for_design, design_ready, ready_to_show, shown, ready_to_call, call_booked, quote_sent, client or no_thanks";
 const MAX_SAFETY_REASON_CHARS: usize = 500;
 
 fn restricted(reason: impl std::fmt::Display) -> IngestError {
@@ -607,6 +785,9 @@ async fn handle_decision(
     event: &Event,
     access: Access,
 ) -> Result<IngestResult, IngestError> {
+    if is_queue_removal(event) {
+        return handle_queue_removal(tenant, state, event, access).await;
+    }
     if !access.is_owner_admin() {
         return Err(restricted(
             "only the owner or an admin can decide a batch or a draft",
@@ -683,7 +864,7 @@ async fn handle_decision(
                 tenant,
                 "batch_approved",
                 &format!(
-                    "Batch {short} approved: {ready} message(s) will go out between 08:00 and 18:00 (Johannesburg), a few minutes apart, within the daily cap."
+                    "Batch {short} approved: {ready} message(s) will be spread across 08:00 to 18:00 (Johannesburg) to fit today's daily cap."
                 ),
             )
             .await;
@@ -700,6 +881,110 @@ async fn handle_decision(
             Ok(ok(event, "rejected"))
         }
     }
+}
+
+/// Whether a 47049 command asks to take waiting messages out of the queue. That one decision
+/// only shrinks what will be sent, so it is open to every caller that may prepare a batch. Any
+/// other content, readable or not, keeps the owner-or-admin check in front of everything else.
+fn is_queue_removal(event: &Event) -> bool {
+    serde_json::from_str::<serde_json::Value>(&event.content)
+        .ok()
+        .and_then(|content| {
+            content
+                .get("decision")
+                .and_then(serde_json::Value::as_str)
+                .map(|decision| decision == QUEUE_REMOVAL_DECISION)
+        })
+        .unwrap_or(false)
+}
+
+/// Take approved messages that still wait out of the queue, chosen by the industry or vertical
+/// of their lead. Removed messages are never sent and nothing is ever put back, so the owner's
+/// agents may do this when the owner asks; approving and sending stay with the owner.
+async fn handle_queue_removal(
+    tenant: &TenantContext,
+    state: &Arc<AppState>,
+    event: &Event,
+    access: Access,
+) -> Result<IngestResult, IngestError> {
+    if !access.can_send() {
+        return Err(restricted(
+            "only the owner, admins, their agents and Outreach members can take messages out of the queue",
+        ));
+    }
+    let community = tenant.community();
+    // A revoked WhatsApp entry stops agents here exactly as it stops them preparing batches.
+    if !access.is_owner_admin()
+        && crate::handlers::company_access::access_revoked(
+            state,
+            community,
+            buzz_core::company_access::AccessCategory::Whatsapp,
+        )
+        .await
+        .map_err(internal)?
+    {
+        return Err(restricted(
+            "WhatsApp access was revoked by the owner; ask the owner to grant it again",
+        ));
+    }
+    let command: QueueRemovalCommand = parse(event)?;
+    check_version(command.v)?;
+    let batch_id = match command.batch_id.as_deref() {
+        Some(raw) => Some(parse_uuid(raw, "batchId").map_err(invalid)?),
+        None => None,
+    };
+    let selection =
+        queue::Selection::parse(&command.keep, &command.remove, command.all).map_err(invalid)?;
+    let rows = queue::load(state, community, batch_id)
+        .await
+        .map_err(|error| match error {
+            queue::LoadError::TooLarge => invalid(queue::TOO_LARGE),
+            queue::LoadError::Internal(reason) => internal(reason),
+        })?;
+    // GUARD: a name that matches no waiting message refuses the whole command, so a mistyped
+    // name in a keep list cannot empty the queue.
+    let leaving = queue::plan(&rows, &selection).map_err(|unmatched| {
+        invalid(format!(
+            "no waiting message is in: {}. Waiting now: {}",
+            unmatched.join(", "),
+            queue::describe(&rows)
+        ))
+    })?;
+    let reason = if access.is_owner_admin() {
+        "removed from the queue by the owner or an admin"
+    } else {
+        "removed from the queue by the Outreach team"
+    };
+    let removed = state
+        .db
+        .whatsapp_remove_queued_rows(community, &leaving, reason)
+        .await
+        .map_err(internal)?;
+    let gone: HashSet<Uuid> = leaving.iter().copied().collect();
+    let staying: Vec<queue::LabelledRow> = rows
+        .into_iter()
+        .filter(|row| !gone.contains(&row.row.message_id))
+        .collect();
+    if removed > 0 {
+        channel::post_notice(
+            state,
+            tenant,
+            "queue_removed",
+            &format!(
+                "{removed} approved message(s) were taken out of the WhatsApp queue and will not be sent ({reason}). {} stay queued.",
+                staying.len()
+            ),
+        )
+        .await;
+    }
+    Ok(ok(
+        event,
+        format!(
+            "removed {removed} waiting message(s); {} stay queued: {}",
+            staying.len(),
+            queue::describe(&staying)
+        ),
+    ))
 }
 
 /// Owner or admin releases the waiting rows of an already approved test batch (at most
@@ -850,10 +1135,17 @@ async fn handle_draft_decision(
             )
             .await
             .map_err(internal)?;
+        // The company counts as paused when the owner paused everything or no number can send.
+        let connections = state
+            .db
+            .whatsapp_list_connections(community)
+            .await
+            .map_err(internal)?;
+        let pause = company_pause_reason(&settings, &connections);
         let plan = check_send(&SendContext {
             contact: contact.as_ref(),
-            send_paused: settings.send_paused,
-            pause_reason: settings.pause_reason.as_deref(),
+            send_paused: pause.is_some(),
+            pause_reason: pause.as_deref(),
             pending_outbound: pending,
             now: Utc::now(),
             is_owner_admin: true,
@@ -1027,9 +1319,40 @@ async fn handle_contact_update(
     let community = tenant.community();
     let wa_id =
         normalize_wa_id(&command.wa_id).ok_or_else(|| invalid("waId must be a phone number"))?;
+    // A step of the design pipeline is sent on its own: approve, ready, failed, hosted or
+    // host failed. Who may do it, and in which state, is checked by the design module.
+    if command.design_step_count() > 0 {
+        if command.design_step_count() > 1
+            || command.design_approve == Some(false)
+            || command.stage.is_some()
+            || command.label.is_some()
+            || command.call_brief.is_some()
+            || command.design_brief.is_some()
+            || command.retry_media.is_some()
+            || command.retry_send.is_some()
+            || command.retry_later.is_some()
+        {
+            return Err(invalid(
+                "a design step (designApprove, designReady, designFailed, designHosted or designHostFailed) is sent on its own",
+            ));
+        }
+        let Some(step) = command.design_step() else {
+            return Err(invalid("designApprove must be true"));
+        };
+        let step_name = step.name();
+        let message = design::run_command(state, tenant, access, &event.pubkey, &wa_id, step)
+            .await
+            .map_err(design_error)?;
+        design::audit_step(state, tenant, event, &wa_id, step_name)
+            .await
+            .map_err(design_error)?;
+        return Ok(ok(event, message));
+    }
     if let Some(retry_later) = command.retry_later.as_ref() {
         if command.stage.is_some()
             || command.label.is_some()
+            || command.call_brief.is_some()
+            || command.has_design()
             || command.retry_media.is_some()
             || command.retry_send.is_some()
         {
@@ -1087,6 +1410,8 @@ async fn handle_contact_update(
     if let Some(message_id) = command.retry_send.as_deref() {
         if command.stage.is_some()
             || command.label.is_some()
+            || command.call_brief.is_some()
+            || command.has_design()
             || command.retry_media.is_some()
             || command.retry_later.is_some()
         {
@@ -1152,6 +1477,8 @@ async fn handle_contact_update(
     if let Some(message_id) = command.retry_media.as_deref() {
         if command.stage.is_some()
             || command.label.is_some()
+            || command.call_brief.is_some()
+            || command.has_design()
             || command.retry_send.is_some()
             || command.retry_later.is_some()
         {
@@ -1184,11 +1511,8 @@ async fn handle_contact_update(
         .stage
         .as_deref()
         .map(|value| {
-            WhatsappStage::parse_manual(value).ok_or_else(|| {
-                invalid(
-                    "stage must be contacted, replied, wants_call, call_booked, quote_sent, client or no_thanks",
-                )
-            })
+            WhatsappStage::parse_manual(value)
+                .ok_or_else(|| invalid(format!("stage must be {MANUAL_STAGE_NAMES}")))
         })
         .transpose()?;
     let label = match &command.label {
@@ -1196,8 +1520,29 @@ async fn handle_contact_update(
         Some(None) => Some(None),
         Some(Some(text)) => Some(Some(clean_label(text)?)),
     };
-    if stage.is_none() && label.is_none() {
-        return Err(invalid("nothing to change: set stage or label"));
+    let brief = command
+        .call_brief
+        .as_ref()
+        .map(clean_call_brief)
+        .transpose()?;
+    // A move to `approved_for_design` carries the brief of the design and the agent that makes
+    // it, stored with the stage in one write. The brief goes with no other stage.
+    let design_request = match (&command.design_brief, stage) {
+        (Some(raw), Some(WhatsappStage::ApprovedForDesign)) => {
+            Some(design::clean_brief(raw).map_err(design_error)?)
+        }
+        (None, Some(WhatsappStage::ApprovedForDesign)) => {
+            return Err(invalid(
+                "designBrief is required with stage approved_for_design: say which agent makes the design",
+            ));
+        }
+        (Some(_), _) => {
+            return Err(invalid("designBrief goes with stage approved_for_design"));
+        }
+        (None, _) => None,
+    };
+    if stage.is_none() && label.is_none() && brief.is_none() {
+        return Err(invalid("nothing to change: set stage, label or callBrief"));
     }
     let contact = state
         .db
@@ -1214,11 +1559,11 @@ async fn handle_contact_update(
         .as_deref()
         .and_then(|id| desk.records.get(id));
     let facts = desk.facts.get(&wa_id).cloned().unwrap_or_default();
+    let current = derive_stage(&crate::whatsapp::desk::stage_inputs(
+        &contact, &facts, lead, record,
+    ));
     if stage.is_some() {
         // A fact would hide the new stage, so say so instead of accepting a change that shows nothing.
-        let current = derive_stage(&crate::whatsapp::desk::stage_inputs(
-            &contact, &facts, lead, record,
-        ));
         if contact.opted_out_at.is_some()
             || matches!(
                 current.stage,
@@ -1230,6 +1575,32 @@ async fn handle_contact_update(
             ));
         }
     }
+    // GUARD: a call is only ever given to a person who can open Outreach. An agent, a plain
+    // member and a stranger are refused before anything is stored.
+    let new_assignee = brief.as_ref().and_then(|brief| brief.assignee).flatten();
+    let assignee_closer = match new_assignee {
+        Some(assignee) => Some(
+            find_call_closer(state, community, &assignee)
+                .await?
+                .ok_or_else(|| {
+                    invalid(
+                        "callBrief.assignee must be a person who can open Outreach: the owner, an admin or an Outreach member. An agent cannot be given a call",
+                    )
+                })?,
+        ),
+        None => None,
+    };
+    // GUARD: a design is only ever given to an agent that is a member of the Outreach channel.
+    // A person, an agent outside the channel and a stranger are refused before anything is
+    // stored.
+    let designer_profile = match &design_request {
+        Some(request) => Some(
+            design::require_designer(state, community, &request.designer)
+                .await
+                .map_err(design_error)?,
+        ),
+        None => None,
+    };
     let now = Utc::now();
     let by = event.pubkey.to_bytes();
     let changed = state
@@ -1239,13 +1610,38 @@ async fn handle_contact_update(
             &wa_id,
             stage.map(|stage| (stage.as_str(), by.as_slice(), now)),
             label.as_ref().map(|label| label.as_deref()),
+            brief.as_ref().map(|brief| CallBriefChange {
+                link: brief.link.as_ref().map(|link| link.as_deref()),
+                note: brief.note.as_ref().map(|note| note.as_deref()),
+                assignee: brief
+                    .assignee
+                    .as_ref()
+                    .map(|assignee| assignee.as_ref().map(|key| key.as_slice())),
+                by: by.as_slice(),
+                at: now,
+            }),
+            design_request.as_ref().map(|request| DesignRequest {
+                note: request.note.as_deref(),
+                links: request.links.as_slice(),
+                designer: request.designer.as_slice(),
+            }),
         )
         .await
         .map_err(internal)?;
     if !changed {
         return Err(invalid("no such contact"));
     }
-    audit_contact_update(state, tenant, event, &wa_id, stage, label.as_ref()).await?;
+    audit_contact_update(
+        state,
+        tenant,
+        event,
+        &wa_id,
+        stage,
+        label.as_ref(),
+        brief.as_ref(),
+        design_request.as_ref(),
+    )
+    .await?;
 
     let mut notes = Vec::new();
     if let Some(stage) = stage {
@@ -1282,7 +1678,273 @@ async fn handle_contact_update(
         Some(None) => notes.push("name cleared".to_owned()),
         None => {}
     }
+    if let Some(brief) = &brief {
+        match &brief.link {
+            Some(Some(_)) => notes.push("call link set".to_owned()),
+            Some(None) => notes.push("call link cleared".to_owned()),
+            None => {}
+        }
+        match &brief.note {
+            Some(Some(_)) => notes.push("call note set".to_owned()),
+            Some(None) => notes.push("call note cleared".to_owned()),
+            None => {}
+        }
+        match (&brief.assignee, &assignee_closer) {
+            (Some(Some(_)), Some(closer)) => {
+                notes.push(format!("call given to {}", closer_name(closer)));
+            }
+            (Some(None), _) => notes.push("call assignment cleared".to_owned()),
+            _ => {}
+        }
+    }
+
+    // Tell the designer about the new request: a notice that mentions them. The request is
+    // already stored, so a failed post is not fatal: it stays unclaimed and the reconciler
+    // posts it again when its timer is due.
+    if let Some(designer) = &designer_profile {
+        notes.push(format!(
+            "design given to {}",
+            designer
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("an agent")
+        ));
+        notes.extend(
+            design::announce(state, tenant, &wa_id, DesignMentionKind::Design, now)
+                .await
+                .note("the designer"),
+        );
+    }
+
+    // Tell the person who now has the call. Two moments count: the call was given to someone
+    // new, or the lead became ready to call while a person already had it. Nobody is told
+    // about their own change.
+    let final_stage = stage.unwrap_or(current.stage);
+    let became_ready =
+        stage == Some(WhatsappStage::ReadyToCall) && current.stage != WhatsappStage::ReadyToCall;
+    let final_assignee: Option<Vec<u8>> =
+        brief.as_ref().and_then(|brief| brief.assignee).map_or_else(
+            || facts.call_assignee.clone(),
+            |change| change.map(|key| key.to_vec()),
+        );
+    if let Some(assignee) = final_assignee.as_deref() {
+        let newly_given = facts.call_assignee.as_deref() != Some(assignee);
+        if assignee != by.as_slice() && (newly_given || became_ready) {
+            let final_link = brief
+                .as_ref()
+                .and_then(|brief| brief.link.clone())
+                .unwrap_or_else(|| facts.call_brief_link.clone());
+            let final_note = brief
+                .as_ref()
+                .and_then(|brief| brief.note.clone())
+                .unwrap_or_else(|| facts.call_brief_note.clone());
+            let business = match &label {
+                Some(Some(label)) => label.clone(),
+                _ => facts
+                    .label
+                    .clone()
+                    .filter(|label| !label.trim().is_empty())
+                    .or_else(|| lead.map(|lead| lead.business_name.clone()))
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| contact_label(&contact.display_name, &contact.wa_id)),
+            };
+            let giver = state
+                .db
+                .get_user(community, by.as_slice())
+                .await
+                .ok()
+                .flatten()
+                .and_then(|profile| profile.display_name)
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty());
+            let text = call_assignment_text(&CallAssignment {
+                ready: final_stage == WhatsappStage::ReadyToCall,
+                business: &business,
+                phone: &e164(&contact.wa_id),
+                giver: giver.as_deref(),
+                link: final_link.as_deref(),
+                note: final_note.as_deref(),
+            });
+            let told =
+                channel::post_call_assignment(state, tenant, &hex::encode(assignee), &wa_id, &text)
+                    .await;
+            notes.push(
+                if told {
+                    "they were told in Outreach"
+                } else {
+                    "the notice to them could not be posted, so tell them yourself"
+                }
+                .to_owned(),
+            );
+        }
+    }
     Ok(ok(event, notes.join(", ")))
+}
+
+/// A validated change to a contact's call brief.
+#[derive(Debug, PartialEq, Eq)]
+struct CallBriefUpdate {
+    link: Option<Option<String>>,
+    note: Option<Option<String>>,
+    assignee: Option<Option<[u8; 32]>>,
+}
+
+/// Check every field of a call-brief change. Nothing is stored when one of them is refused.
+fn clean_call_brief(command: &CallBriefCommand) -> Result<CallBriefUpdate, IngestError> {
+    let link = match &command.link {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => Some(Some(clean_call_link(raw)?)),
+    };
+    let note = match &command.note {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => Some(Some(clean_call_note(raw)?)),
+    };
+    let assignee = match &command.assignee {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => Some(Some(parse_call_assignee(raw)?)),
+    };
+    if link.is_none() && note.is_none() && assignee.is_none() {
+        return Err(invalid("callBrief is empty: set link, note or assignee"));
+    }
+    Ok(CallBriefUpdate {
+        link,
+        note,
+        assignee,
+    })
+}
+
+/// Clean a call-brief link: a full `http` or `https` address with a host and no spaces.
+fn clean_call_link(raw: &str) -> Result<String, IngestError> {
+    let link = raw.trim();
+    if link.is_empty() {
+        return Err(invalid("callBrief.link is empty; send null to clear it"));
+    }
+    if link.chars().count() > MAX_CALL_LINK_CHARS {
+        return Err(invalid(format!(
+            "callBrief.link is longer than {MAX_CALL_LINK_CHARS} characters"
+        )));
+    }
+    let web_address =
+        "callBrief.link must be a full web address that starts with http:// or https://";
+    if link
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(invalid(web_address));
+    }
+    let parsed = url::Url::parse(link).map_err(|_| invalid(web_address))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(invalid(web_address));
+    }
+    Ok(link.to_owned())
+}
+
+/// Clean a call-brief note. Line breaks stay; any other control character is refused.
+fn clean_call_note(raw: &str) -> Result<String, IngestError> {
+    let unified = raw.replace("\r\n", "\n");
+    let note = unified.trim();
+    if note.is_empty() {
+        return Err(invalid("callBrief.note is empty; send null to clear it"));
+    }
+    if note.chars().count() > MAX_CALL_NOTE_CHARS {
+        return Err(invalid(format!(
+            "callBrief.note is longer than {MAX_CALL_NOTE_CHARS} characters"
+        )));
+    }
+    if note
+        .chars()
+        .any(|character| character.is_control() && character != '\n' && character != '\t')
+    {
+        return Err(invalid(
+            "callBrief.note has characters that cannot be shown",
+        ));
+    }
+    Ok(note.to_owned())
+}
+
+/// Read a call assignee: a 64 character hex pubkey.
+fn parse_call_assignee(raw: &str) -> Result<[u8; 32], IngestError> {
+    let refusal = "callBrief.assignee must be a 64 character hex pubkey";
+    let bytes = hex::decode(raw.trim()).map_err(|_| invalid(refusal))?;
+    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| invalid(refusal))
+}
+
+/// The person `assignee` is when a call may be given to them, else `None`.
+async fn find_call_closer(
+    state: &Arc<AppState>,
+    community: buzz_core::tenant::CommunityId,
+    assignee: &[u8; 32],
+) -> Result<Option<CallCloser>, IngestError> {
+    let settings = state
+        .db
+        .whatsapp_ensure_settings(community)
+        .await
+        .map_err(internal)?;
+    let wanted = hex::encode(assignee);
+    Ok(state
+        .db
+        .whatsapp_list_call_closers(community, settings.outreach_channel_id, MAX_CALL_CLOSERS)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .find(|closer| closer.pubkey == wanted))
+}
+
+/// What to call a person in a note: their profile name, or a plain word when they have none.
+fn closer_name(closer: &CallCloser) -> String {
+    closer
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("a teammate")
+        .to_owned()
+}
+
+/// What the Outreach notice to the person who got a call says.
+struct CallAssignment<'a> {
+    /// The lead is in `ready_to_call`.
+    ready: bool,
+    business: &'a str,
+    phone: &'a str,
+    /// Profile name of who gave the call, when they have one.
+    giver: Option<&'a str>,
+    link: Option<&'a str>,
+    note: Option<&'a str>,
+}
+
+/// The text of the notice: what, who gave it, then the link and the note when there are any.
+fn call_assignment_text(assignment: &CallAssignment<'_>) -> String {
+    let headline = if assignment.ready {
+        "Ready to call"
+    } else {
+        "Lead given to you"
+    };
+    // A lead with no name yet is known by its number alone: do not print it twice.
+    let mut text = if assignment.business == assignment.phone {
+        format!("{headline}: {}.", assignment.phone)
+    } else {
+        format!(
+            "{headline}: {} ({}).",
+            assignment.business, assignment.phone
+        )
+    };
+    text.push_str(&match assignment.giver {
+        Some(giver) => format!(" {giver} gave you this call."),
+        None => " This call was given to you.".to_owned(),
+    });
+    if let Some(link) = assignment.link {
+        text.push_str(&format!("\nLink: {link}"));
+    }
+    if let Some(note) = assignment.note {
+        text.push_str(&format!("\nBrief: {note}"));
+    }
+    text
 }
 
 fn clean_safety_reason(raw: &str) -> Result<String, IngestError> {
@@ -1517,6 +2179,7 @@ async fn handle_unknown_send_recovery(
 
 /// Append the change to the tamper-evident audit log. A failure is returned, not logged away:
 /// the command is safe to retry because setting the same stage or label twice changes nothing.
+#[allow(clippy::too_many_arguments)]
 async fn audit_contact_update(
     state: &Arc<AppState>,
     tenant: &TenantContext,
@@ -1524,6 +2187,8 @@ async fn audit_contact_update(
     wa_id: &str,
     stage: Option<WhatsappStage>,
     label: Option<&Option<String>>,
+    brief: Option<&CallBriefUpdate>,
+    design_request: Option<&design::CleanBrief>,
 ) -> Result<(), IngestError> {
     let Some(audit) = state.audit.as_ref() else {
         return Ok(());
@@ -1538,6 +2203,19 @@ async fn audit_contact_update(
                 "command_event_id": event.id.to_hex(),
                 "stage": stage.map(WhatsappStage::as_str),
                 "label_set": label.map(|label| label.is_some()),
+                "call_brief": brief.map(|brief| serde_json::json!({
+                    "link_set": brief.link.as_ref().map(Option::is_some),
+                    "note_set": brief.note.as_ref().map(Option::is_some),
+                    "assignee": brief
+                        .assignee
+                        .as_ref()
+                        .map(|assignee| assignee.as_ref().map(hex::encode)),
+                })),
+                "design_request": design_request.map(|request| serde_json::json!({
+                    "designer": hex::encode(request.designer),
+                    "note_set": request.note.is_some(),
+                    "links": request.links.len(),
+                })),
             }),
         })
         .await
@@ -1605,6 +2283,7 @@ async fn audit_sending_pause(
     tenant: &TenantContext,
     event: &Event,
     paused: bool,
+    number: Option<Uuid>,
 ) -> Result<(), IngestError> {
     let Some(audit) = state.audit.as_ref() else {
         return Ok(());
@@ -1614,7 +2293,10 @@ async fn audit_sending_pause(
             community_id: tenant.community(),
             action: buzz_audit::AuditAction::WhatsappSendingPauseChanged,
             actor_pubkey: Some(event.pubkey.to_bytes().to_vec()),
-            object_id: Some("whatsapp-sending".to_string()),
+            object_id: Some(match number {
+                Some(connection_id) => format!("whatsapp-number:{connection_id}"),
+                None => "whatsapp-sending".to_string(),
+            }),
             detail: serde_json::json!({
                 "command_event_id": event.id.to_hex(),
                 "paused": paused,
@@ -1638,22 +2320,43 @@ async fn handle_settings(
         && (command.daily_new_chat_cap.is_some()
             || command.sync_templates.is_some()
             || command.template_title.is_some()
-            || command.sending_paused.is_some())
+            || command.sending_paused.is_some()
+            || command.number_pause.is_some()
+            || command.number_cap.is_some())
     {
         return Err(invalid("resumeAndRetry is sent on its own"));
     }
     if command.sending_paused.is_some()
         && (command.daily_new_chat_cap.is_some()
             || command.sync_templates.is_some()
-            || command.template_title.is_some())
+            || command.template_title.is_some()
+            || command.number_pause.is_some()
+            || command.number_cap.is_some())
     {
         return Err(invalid("sendingPaused is sent on its own"));
+    }
+    if command.number_pause.is_some()
+        && (command.daily_new_chat_cap.is_some()
+            || command.sync_templates.is_some()
+            || command.template_title.is_some()
+            || command.number_cap.is_some())
+    {
+        return Err(invalid("numberPause is sent on its own"));
+    }
+    if command.number_cap.is_some()
+        && (command.daily_new_chat_cap.is_some()
+            || command.sync_templates.is_some()
+            || command.template_title.is_some())
+    {
+        return Err(invalid("numberCap is sent on its own"));
     }
     let community = tenant.community();
     let proposing_only = command.daily_new_chat_cap.is_none()
         && command.sync_templates != Some(true)
         && command.template_title.as_ref().is_some_and(|t| t.propose)
         && !command.resume_and_retry
+        && command.number_pause.is_none()
+        && command.number_cap.is_none()
         && command.sending_paused.is_none();
     // GUARD: only the owner or an admin changes settings or renames; any member who can send
     // may only PROPOSE a template title.
@@ -1670,7 +2373,7 @@ async fn handle_settings(
     }
     if command.is_empty() {
         return Err(invalid(
-            "nothing to change: set sendingPaused, dailyNewChatCap, syncTemplates, templateTitle or resumeAndRetry",
+            "nothing to change: set sendingPaused, numberPause, numberCap, dailyNewChatCap, syncTemplates, templateTitle or resumeAndRetry",
         ));
     }
     let mut changes = Vec::new();
@@ -1680,12 +2383,71 @@ async fn handle_settings(
             .whatsapp_set_owner_send_paused(community, paused, &event.pubkey.to_bytes(), Utc::now())
             .await
             .map_err(internal)?;
-        audit_sending_pause(state, tenant, event, paused).await?;
+        audit_sending_pause(state, tenant, event, paused, None).await?;
         changes.push(if paused {
             "sending paused by owner".to_string()
         } else {
             "owner sending pause cleared".to_string()
         });
+    }
+    if let Some(pause) = command.number_pause.as_ref() {
+        let connection_id =
+            parse_uuid(&pause.connection_id, "numberPause.connectionId").map_err(invalid)?;
+        let changed = state
+            .db
+            .whatsapp_set_number_owner_paused(
+                community,
+                connection_id,
+                pause.paused,
+                &event.pubkey.to_bytes(),
+                Utc::now(),
+            )
+            .await
+            .map_err(internal)?;
+        if !changed {
+            return Err(invalid("no such number"));
+        }
+        audit_sending_pause(state, tenant, event, pause.paused, Some(connection_id)).await?;
+        changes.push(if pause.paused {
+            "number paused by owner".to_string()
+        } else {
+            "number resumed by owner".to_string()
+        });
+    }
+    if let Some(change) = command.number_cap.as_ref() {
+        let connection_id =
+            parse_uuid(&change.connection_id, "numberCap.connectionId").map_err(invalid)?;
+        let cap = change.daily_new_chat_cap;
+        if !(0..=MAX_DAILY_NEW_CHAT_CAP).contains(&cap) {
+            return Err(invalid(format!(
+                "numberCap.dailyNewChatCap must be 0 through {MAX_DAILY_NEW_CHAT_CAP}"
+            )));
+        }
+        let number = state
+            .db
+            .whatsapp_get_connection_by_id(community, connection_id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| invalid("no such number"))?;
+        state
+            .db
+            .whatsapp_set_number_daily_cap(community, connection_id, cap)
+            .await
+            .map_err(internal)?;
+        channel::post_notice(
+            state,
+            tenant,
+            "cap_changed",
+            &format!(
+                "Daily cap on new chats for {} is now {cap}.",
+                number
+                    .display_phone_number
+                    .as_deref()
+                    .unwrap_or("a WhatsApp number")
+            ),
+        )
+        .await;
+        changes.push(format!("number cap {cap}"));
     }
     if let Some(cap) = command.daily_new_chat_cap {
         if !(0..=MAX_DAILY_NEW_CHAT_CAP).contains(&cap) {
@@ -1702,7 +2464,7 @@ async fn handle_settings(
             state,
             tenant,
             "cap_changed",
-            &format!("Daily cap on new chats is now {cap}."),
+            &format!("Daily cap on new chats is now {cap} for every number."),
         )
         .await;
         changes.push(format!("cap {cap}"));
@@ -1775,6 +2537,128 @@ mod tests {
     use buzz_db::whatsapp::WhatsappContact;
     use chrono::TimeZone;
 
+    fn refusal<T: std::fmt::Debug>(result: Result<T, IngestError>) -> String {
+        match result {
+            Err(IngestError::Rejected(reason)) => reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_call_link_is_a_full_web_address_and_nothing_else() {
+        // GUARD: the link is shown as a clickable address on the desk and in a notice, so
+        // only `http` and `https` with a host pass. `javascript:` and bare words do not.
+        assert_eq!(
+            clean_call_link("  https://preview.example/acme?v=2 ").expect("link"),
+            "https://preview.example/acme?v=2"
+        );
+        assert!(clean_call_link("http://localhost:3000/demo").is_ok());
+        for bad in [
+            "preview.example/acme",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "mailto:someone@example.com",
+            "https://",
+            "https://preview.example/a b",
+            "https://preview.example/a\nb",
+        ] {
+            let reason = refusal(clean_call_link(bad));
+            assert!(reason.contains("full web address"), "{bad}: {reason}");
+        }
+        assert!(refusal(clean_call_link("   ")).contains("link is empty"));
+        let long = format!(
+            "https://preview.example/{}",
+            "a".repeat(MAX_CALL_LINK_CHARS)
+        );
+        assert!(refusal(clean_call_link(&long)).contains("longer than 2000"));
+    }
+
+    #[test]
+    fn a_call_note_keeps_its_lines_and_has_a_length() {
+        assert_eq!(
+            clean_call_note("  Preview ready.\r\nWants the booking page.  ").expect("note"),
+            "Preview ready.\nWants the booking page."
+        );
+        assert!(refusal(clean_call_note(" \n ")).contains("note is empty"));
+        assert!(clean_call_note(&"x".repeat(MAX_CALL_NOTE_CHARS)).is_ok());
+        assert!(
+            refusal(clean_call_note(&"x".repeat(MAX_CALL_NOTE_CHARS + 1)))
+                .contains("longer than 2000")
+        );
+        assert!(refusal(clean_call_note("bad\u{0}byte")).contains("cannot be shown"));
+    }
+
+    #[test]
+    fn a_call_brief_change_reads_absent_null_and_value_apart() {
+        let parse = |content: serde_json::Value| {
+            serde_json::from_value::<ContactUpdateCommand>(content).expect("command parses")
+        };
+        // Absent: the brief is not touched at all.
+        let plain = parse(serde_json::json!({"v": 1, "waId": "27821234567", "stage": "client"}));
+        assert!(plain.call_brief.is_none());
+
+        let key = "ab".repeat(32);
+        let command = parse(serde_json::json!({
+            "v": 1,
+            "waId": "27821234567",
+            "callBrief": {"link": null, "assignee": key}
+        }));
+        let update = clean_call_brief(command.call_brief.as_ref().expect("brief")).expect("clean");
+        assert_eq!(
+            update,
+            CallBriefUpdate {
+                link: Some(None),
+                note: None,
+                assignee: Some(Some([0xab; 32])),
+            }
+        );
+
+        let empty = parse(serde_json::json!({"v": 1, "waId": "27821234567", "callBrief": {}}));
+        assert!(
+            refusal(clean_call_brief(empty.call_brief.as_ref().expect("brief")))
+                .contains("callBrief is empty")
+        );
+        let short = "ab".repeat(31);
+        let long = "ab".repeat(33);
+        for bad in ["abc", "zz", short.as_str(), long.as_str()] {
+            assert!(
+                refusal(parse_call_assignee(bad)).contains("64 character hex pubkey"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_call_notice_says_what_who_and_carries_the_brief() {
+        let full = call_assignment_text(&CallAssignment {
+            ready: true,
+            business: "Acme Furniture",
+            phone: "+27821234567",
+            giver: Some("Basheer"),
+            link: Some("https://preview.example/acme"),
+            note: Some("Wants the booking page first."),
+        });
+        assert_eq!(
+            full,
+            "Ready to call: Acme Furniture (+27821234567). Basheer gave you this call.\n\
+             Link: https://preview.example/acme\n\
+             Brief: Wants the booking page first."
+        );
+        // No name for the lead or the giver, nothing attached, and not ready yet.
+        let bare = call_assignment_text(&CallAssignment {
+            ready: false,
+            business: "+27821234567",
+            phone: "+27821234567",
+            giver: None,
+            link: None,
+            note: None,
+        });
+        assert_eq!(
+            bare,
+            "Lead given to you: +27821234567. This call was given to you."
+        );
+    }
+
     fn contact() -> WhatsappContact {
         WhatsappContact {
             wa_id: "27821234567".into(),
@@ -1794,6 +2678,7 @@ mod tests {
                 .with_ymd_and_hms(2026, 10, 1, 8, 0, 0)
                 .single()
                 .expect("time"),
+            connection_id: None,
         }
     }
 

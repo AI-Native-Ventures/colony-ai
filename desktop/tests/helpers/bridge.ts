@@ -7,6 +7,7 @@ import type {
 } from "../../src/shared/api/aiPlanUsage";
 import type {
   Colony3Extras,
+  MockAgentPlacement,
   MockCofounderLeadStatus,
   MockCofounderSettings,
   MockAgentConfigSurfaceOverride,
@@ -29,6 +30,7 @@ import type {
 import type { MockCompanyAccessRecord } from "../../src/testing/mockCompanyAccess";
 import type { MockCustomerRecord } from "../../src/testing/mockCustomerRecords";
 import { MOCK_TENANT_COMMUNITY_ID } from "../../src/testing/e2eTenant";
+import { activeShell, openMapMenu, requestedShell } from "./shell";
 import {
   FEATURE_OVERRIDES_STORAGE_KEY,
   PREVIEW_FEATURE_DEFAULT_OFF_IDS,
@@ -220,6 +222,8 @@ type MockBridgeOptions = {
   referenceWorkspaceOutreachBoard?: boolean;
   /** Seed durable outreach-status examples for list-status interaction tests. */
   referenceWorkspaceOutreachStatusBoard?: boolean;
+  /** Seed isolated Lists examples for the messaged-count proof. */
+  referenceWorkspaceListMessaged?: boolean;
   /** Use the approved Sales and Outreach sidebar for outreach UI boards. */
   referenceWorkspaceOutreachSidebar?: boolean;
   /** Limit global people search to explicitly seeded board identities. */
@@ -458,7 +462,6 @@ type MockBridgeOptions = {
   updateManagedAgentDelayMs?: number;
   /** Channel records used only to reproduce frozen visual reference data. */
   visualChannels?: Array<{ id: string; name: string }>;
-  agentUsageSeries?: import("../../src/shared/api/tauriArchive").AgentUsageSeries;
   agentSubscriptionUsage?:
     | import("../../src/shared/api/tauriArchive").AgentSubscriptionUsage
     | null;
@@ -561,6 +564,8 @@ type MockBridgeOptions = {
   /** Reject `clear_pending_navigation_deep_links` with this message. */
   clearPendingNavigationDeepLinksError?: string;
   openDmDelayMs?: number;
+  /** Reject `open_dm` with this message. */
+  openDmError?: string;
   sendMessageDelayMs?: number;
   /** Delay (ms) for `start_managed_agent` so e2e tests can switch the
    * community mid-startup and observe the fail-closed scope check. */
@@ -689,7 +694,21 @@ type MockBridgeOptions = {
   }>;
   /** Relay-signed co-founder heads used by the co-founder UI E2E fixture. */
   cofounderSettings?: MockCofounderSettings;
+  /** Reject successive co-founder settings reads in order, then answer. */
+  cofounderSettingsReadErrors?: string[];
+  /** Hold successive co-founder settings reads for this long (ms), then answer. */
+  cofounderSettingsReadDelaysMs?: number[];
   companyLeadStatus?: MockCofounderLeadStatus | null;
+  /** Relay-signed agent placement heads (kind 30682); flips mutate them. */
+  agentPlacements?: MockAgentPlacement[];
+  /** What the relay says about cloud agents; absent means switched off. */
+  cloudCapabilities?: {
+    enabled: boolean;
+    allowed: boolean;
+    maxPerAccount: number;
+    models: string[];
+    defaultModel: string | null;
+  };
   companyFunctionHeads?: MockCompanyFunctionHead[];
   companyWorkerRuns?: MockWorkerRun[];
   /** Access list, capability gap and slot hire records, signed as the relay. */
@@ -1064,6 +1083,28 @@ async function seedDefaultCommunity(
   );
 }
 
+/**
+ * COLONY_E2E_SHELL=map (see helpers/shell.ts): the map shell shows when
+ * `map_home` is on AND the co-founder setting is on. The setting normally
+ * comes from signed relay records that a generic mock does not carry, so this
+ * answers the launch gate's remembered "enabled" flag (the same flag a real
+ * second launch reads) with "true" whenever nothing has stored a value for the
+ * community. It patches the read, not a stored value, so it works whatever
+ * order a spec seeds its community in. A spec whose mock publishes co-founder
+ * settings still decides for itself (published settings win over the
+ * remembered flag).
+ */
+async function seedMapShellRemembered(page: Page) {
+  await page.addInitScript(() => {
+    const prefix = "buzz-map-shell-cofounder-enabled.v1:";
+    const original = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key: string) {
+      const stored = original.call(this, key);
+      return stored === null && key.startsWith(prefix) ? "true" : stored;
+    };
+  });
+}
+
 async function seedPreviewFeaturesEnabled(
   page: Page,
   featureOverrides: Record<string, boolean> = {},
@@ -1146,6 +1187,7 @@ export async function installBridge(page: Page, options: BridgeOptions) {
     options,
     identity?.pubkey ?? DEFAULT_MOCK_PUBKEY,
   );
+  if (requestedShell() === "map") await seedMapShellRemembered(page);
   if (!options.skipOnboardingSeed) {
     await seedOnboardingCompletionForKnownIdentities(
       page,
@@ -1153,11 +1195,14 @@ export async function installBridge(page: Page, options: BridgeOptions) {
       identity?.pubkey,
     );
   }
-  // Seed preview-feature overrides for E2E by default. Manifest-default-off
-  // features remain off unless a spec explicitly enables them. Specs that
-  // exercise the Experiments toggle UI itself pass `seedPreviewFeatures: false`.
+  // Most existing E2E specs exercise the legacy shell. Keep that intent
+  // explicit even though map_home now follows the production default. Specs
+  // that exercise manifest defaults pass `seedPreviewFeatures: false`.
   if (options.seedPreviewFeatures !== false) {
-    await seedPreviewFeaturesEnabled(page, options.previewFeatureOverrides);
+    await seedPreviewFeaturesEnabled(page, {
+      map_home: requestedShell() === "map",
+      ...options.previewFeatureOverrides,
+    });
   }
 
   await page.addInitScript(
@@ -1426,8 +1471,14 @@ export async function installRelayBridge(
 
 // The sidebar no longer renders a "browse channels" icon button; the channel
 // browser is opened via the primary-modifier + Shift + O keyboard shortcut.
+// In the map shell it is the "+" on the Channels menu heading.
 export async function openChannelBrowser(page: Page) {
-  await page.getByTestId("app-sidebar").waitFor({ state: "visible" });
+  if ((await activeShell(page)) === "map") {
+    const channels = await openMapMenu(page, "channels");
+    await channels.getByTestId("map-shell-channels-plus").click();
+    await page.getByTestId("channel-browser-dialog").waitFor();
+    return;
+  }
   const isMacBrowser = await page.evaluate(() =>
     /mac|iphone|ipad|ipod/i.test(navigator.platform),
   );
@@ -1458,7 +1509,8 @@ async function openSectionMenu(page: Page, actionsTestId: string) {
 // standalone create dialog is reached via the primary-modifier + Shift + N
 // keyboard shortcut (the "New channel" menu item was removed as redundant).
 export async function openCreateChannelDialog(page: Page) {
-  await page.getByTestId("app-sidebar").waitFor({ state: "visible" });
+  // The shortcut is the same in both shells; this waits for whichever is up.
+  await activeShell(page);
   const isMacBrowser = await page.evaluate(() =>
     /mac|iphone|ipad|ipod/i.test(navigator.platform),
   );
@@ -1478,6 +1530,12 @@ export async function openCreateChannelDialog(page: Page) {
 }
 
 export async function openNewMessagePage(page: Page) {
+  if ((await activeShell(page)) === "map") {
+    const chats = await openMapMenu(page, "chats");
+    await chats.getByTestId("map-shell-chats-plus").click();
+    await page.getByTestId("new-message-page").waitFor({ state: "visible" });
+    return;
+  }
   await openSectionMenu(page, "section-actions-dms");
   await page.getByRole("menuitem", { name: "New message" }).click();
   await page.getByTestId("new-message-page").waitFor({ state: "visible" });

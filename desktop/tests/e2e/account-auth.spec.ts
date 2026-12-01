@@ -4,6 +4,7 @@ import { installMockBridge } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
 import { openSettings, openAvatarProfileContext } from "../helpers/settings";
 import { r17Runtime } from "../helpers/onboarding";
+import { appReady, openChannel } from "../helpers/shell";
 
 type AccountAuthMethod =
   | "signUp"
@@ -397,7 +398,7 @@ test("returning account on a device with no AI connects before opening its busin
   await page
     .getByRole("button", { name: "Open my Colony", exact: true })
     .click();
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   expect(businessCreates).toBe(0);
 });
 
@@ -436,7 +437,7 @@ test("returning account on a connected device opens its business directly", asyn
   await page
     .getByTestId(`onboarding-business-${RETURNING_COMMUNITY.id}`)
     .click();
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await expect(page.getByTestId("onboarding-scene-connect")).toHaveCount(0);
   // The direct path was decided by reading the runtimes, not by skipping it.
   expect(await e2eCommands(page)).toContain("discover_acp_providers");
@@ -723,7 +724,7 @@ test("the persistent claim prompt stays non-blocking when the relay is unavailab
 }) => {
   await installMockBridge(page, { accountLinked: false });
   await page.goto("/");
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await expect(page.getByTestId("account-claim-prompt")).toBeVisible();
   await expectNoKeyCopy(page);
 
@@ -738,7 +739,7 @@ test("the persistent claim prompt stays non-blocking when the relay is unavailab
   await expect(page.getByRole("alert")).toContainText(
     "Your workspace is still ready to use. Try again later.",
   );
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
 
   await queueAuthError(page, "claimAccount", { error: "identity_taken" });
   await page.getByTestId("account-auth-submit-claim").click();
@@ -781,7 +782,7 @@ test("claim verification can be deferred without blocking the workspace", async 
 }) => {
   await installMockBridge(page, { accountLinked: false });
   await page.goto("/");
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await page.getByTestId("account-claim-start").click();
   await expectNoKeyCopy(page);
   await page.getByLabel("Email").fill("later@example.com");
@@ -797,7 +798,7 @@ test("claim verification can be deferred without blocking the workspace", async 
     .getByRole("button", { name: "Later" })
     .click();
   await expect(page.getByTestId("account-claim-start")).toBeVisible();
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
 });
 
 test("passive account outage never opens an intrusive prompt over the composer", async ({
@@ -822,11 +823,11 @@ test("passive account outage never opens an intrusive prompt over the composer",
     });
   });
   await page.goto("/");
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await expect
     .poll(() => page.evaluate(() => window.__ACCOUNT_OUTAGE_CALLS__))
     .toBeGreaterThanOrEqual(1);
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("message-input")).toBeVisible();
   await page.getByTestId("message-input").fill("Composer is available");
   await expect(page.getByTestId("message-input")).toContainText(
@@ -872,7 +873,7 @@ for (const surface of ["account", "avatar"] as const) {
   }) => {
     await installMockBridge(page, { accountLinked: true });
     await page.goto("/");
-    await expect(page.getByTestId("app-sidebar")).toBeVisible();
+    await appReady(page);
     await page.evaluate(() => {
       const client = window.__BUZZ_E2E_ACCOUNT_AUTH_CLIENT__;
       const original = client.getAccount.bind(client);

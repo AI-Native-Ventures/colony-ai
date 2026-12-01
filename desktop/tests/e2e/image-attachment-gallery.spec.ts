@@ -3,6 +3,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
 import { expectCornerRadiusPx, expectSmoothCorners } from "../helpers/css";
+import { openChannel } from "../helpers/shell";
 
 const IMAGE_SHAS = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
 const SPOILER_VISIBLE_SHA = "d".repeat(64);
@@ -154,7 +155,7 @@ test.beforeEach(async ({ page }) => {
 
 test("image bundle lightbox navigates as a gallery", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   await page.getByTestId("message-input").fill("gallery bundle");
@@ -360,7 +361,7 @@ test("image bundle lightbox navigates as a gallery", async ({ page }) => {
 test("thread lightbox navigates images across messages", async ({ page }) => {
   await installNoDimImageRoutes(page);
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 
@@ -468,7 +469,7 @@ test("thread gallery includes only currently rendered media", async ({
 }) => {
   await installNoDimImageRoutes(page);
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 
@@ -553,7 +554,7 @@ test("preview-first galleries retain Markdown image actions", async ({
     localStorage.setItem("buzz.appearance.linkPreviewStyle", "rich");
   });
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await waitForMockLiveSubscription(page, "general");
 
   const timestamp = Math.floor(Date.now() / 1000) - 10;
@@ -634,7 +635,7 @@ test("adjacent channel messages remain separate image galleries", async ({
 }) => {
   await installNoDimImageRoutes(page);
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 
@@ -665,7 +666,7 @@ test("hidden spoiler images are excluded from gallery navigation until revealed"
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 
@@ -736,7 +737,7 @@ test("a spoiler image joins the gallery as soon as it is revealed", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 
@@ -847,7 +848,7 @@ test("message images load a thumbnail before requesting the original", async ({
   });
 
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await waitForMockLiveSubscription(page, "general");
   await page.evaluate(
     ({ content, extraTags }) => {
@@ -909,7 +910,7 @@ test("gallery items without imeta dimensions keep their thumbnail aspect ratio",
 }) => {
   await installNoDimImageRoutes(page);
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 
@@ -966,7 +967,7 @@ test("multi-image mosaics keep a fixed width and grow by rows", async ({
 }) => {
   await installNoDimImageRoutes(page);
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 
@@ -1026,7 +1027,7 @@ test("multi-image mosaics keep a fixed width and grow by rows", async ({
 test("image mosaic screenshot", async ({ page }) => {
   await installNoDimImageRoutes(page);
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 
@@ -1071,7 +1072,7 @@ test("mosaic image context menu is portaled outside the clipped gallery", async 
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   await page.getByTestId("message-input").fill("mosaic context menu");
@@ -1113,7 +1114,7 @@ test("lightbox image context menu stays inside the dialog focus scope", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   await page.getByTestId("message-input").fill("lightbox context menu");
@@ -1155,7 +1156,7 @@ test("right-click image shows Copy image and invokes copy command", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   await page.getByTestId("message-input").fill("copy me");

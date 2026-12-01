@@ -2,10 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel } from "../helpers/agentWorkspace";
 
 const BESTIE_PUBKEY = TEST_IDENTITIES.alice.pubkey;
 const RELAY_URL = "ws://localhost:3000";
@@ -14,7 +11,7 @@ async function enableBestie(page: import("@playwright/test").Page) {
   await page.addInitScript(() => {
     window.localStorage.setItem(
       "buzz-feature-overrides-v1",
-      JSON.stringify({ bestie: true }),
+      JSON.stringify({ bestie: true, map_home: false }),
     );
   });
 }
@@ -83,7 +80,6 @@ test("assigns from an agent profile, reopens, drags, and offers the message acti
   });
   await page.keyboard.press("Escape");
 
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, BESTIE_PUBKEY);
   const bestieAction = page.getByTestId("user-profile-bestie-action");
   await expect(bestieAction).toContainText("Make Bestie");

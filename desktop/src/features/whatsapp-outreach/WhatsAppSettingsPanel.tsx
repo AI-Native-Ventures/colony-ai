@@ -14,11 +14,15 @@ import {
 } from "./whatsappOutreachApi";
 import {
   getWhatsAppDailyCapProgress,
-  whatsappQualityLabel,
-  whatsappTemplateDisplayTitle,
-  whatsappTemplateMetaName,
   type WhatsAppTemplate,
 } from "./whatsappOutreachModels";
+import { WhatsAppNumbersSection } from "./WhatsAppNumbersSection";
+import {
+  whatsappCapTotal,
+  whatsappCompanyNoticesApply,
+  whatsappHasPerNumberCaps,
+} from "./whatsappNumbers";
+import { WhatsAppTemplatesSection } from "./WhatsAppTemplatesSection";
 import { WhatsAppPendingBatches } from "./WhatsAppPendingBatches";
 import { WhatsAppSafetySettings } from "./WhatsAppSafetySettings";
 import {
@@ -30,6 +34,8 @@ import {
   useWhatsAppTemplatesQuery,
   whatsappOutreachQueryKeys,
 } from "./whatsappOutreachQueries";
+import { WhatsAppSettingsRateLimitState } from "./WhatsAppSettingsRateLimitState";
+import { isRelayHttpRateLimitError } from "@/shared/api/relayHttpRequestGate";
 import {
   aiPlanReserveChipLabel,
   useAiPlanReserveOverride,
@@ -37,80 +43,6 @@ import {
   useAiPlanReserveUpdate,
 } from "./aiPlanUsage";
 import "./whatsappOutreach.css";
-
-const TEMPLATE_GROUPS = ["Openers", "Follow-ups", "Payments", "Other"] as const;
-const TEMPLATE_ORDER = [
-  "hl_vb",
-  "hl_hs_v1",
-  "hl_hs_v2",
-  "hl_hs_v3",
-  "hl_ns_v1",
-  "hl_ns_v2",
-  "hl_ns_v3",
-  "hl_ns_v4",
-  "hl_ns_v5",
-  "hl_fu_v1",
-  "hl_fu_v2",
-  "hl_pay",
-] as const;
-
-function orderTemplates(templates: readonly WhatsAppTemplate[]) {
-  const rank = new Map<string, number>(
-    TEMPLATE_ORDER.map((name, index) => [name, index]),
-  );
-  return [...templates].sort((left, right) => {
-    const leftRank = rank.get(left.name) ?? Number.MAX_SAFE_INTEGER;
-    const rightRank = rank.get(right.name) ?? Number.MAX_SAFE_INTEGER;
-    return leftRank - rightRank || left.name.localeCompare(right.name);
-  });
-}
-
-function templateGroup(
-  template: WhatsAppTemplate,
-): (typeof TEMPLATE_GROUPS)[number] {
-  if (template.name.startsWith("hl_fu_")) return "Follow-ups";
-  if (template.name === "hl_pay") return "Payments";
-  if (template.name.startsWith("hl_") || template.name === "hello_world") {
-    return "Openers";
-  }
-  return "Other";
-}
-
-function templatePreview(template: WhatsAppTemplate) {
-  const firstLine = template.body.split("\n", 1)[0] ?? template.body;
-  const segments = firstLine.split(/(\{\{\d+\}\})/gu);
-  const slotLabels = ["business type", "area", "preview link"];
-  let position = 0;
-  const keyedSegments = segments.map((segment) => {
-    const keyedSegment = { key: `${position}:${segment}`, segment };
-    position += segment.length;
-    return keyedSegment;
-  });
-
-  return keyedSegments.map(({ key, segment }) => {
-    const slot = /^\{\{(\d+)\}\}$/u.exec(segment);
-    if (!slot) return <React.Fragment key={key}>{segment}</React.Fragment>;
-    const label = slotLabels[Number(slot[1]) - 1] ?? "detail";
-    return <em key={key}>{label}</em>;
-  });
-}
-
-function templateBodyPreview(template: WhatsAppTemplate) {
-  const segments = template.body.split(/(\{\{\d+\}\})/gu);
-  const slotLabels = ["business type", "area", "preview link"];
-  let position = 0;
-  const keyedSegments = segments.map((segment) => {
-    const keyedSegment = { key: `${position}:${segment}`, segment };
-    position += segment.length;
-    return keyedSegment;
-  });
-  return keyedSegments.map(({ key, segment }) => {
-    const slot = /^\{\{(\d+)\}\}$/u.exec(segment);
-    if (!slot) return <React.Fragment key={key}>{segment}</React.Fragment>;
-    const label = slotLabels[Number(slot[1]) - 1] ?? "detail";
-    return <em key={key}>{label}</em>;
-  });
-}
 
 function ownerPauseDetail({
   pausedAt,
@@ -135,149 +67,6 @@ function ownerPauseDetail({
     timeZone: "Africa/Johannesburg",
   }).format(new Date(timestamp));
   return `Paused by ${owner} at ${when}.`;
-}
-
-function TemplateRow({
-  canManage,
-  onRename,
-  template,
-}: {
-  canManage: boolean;
-  onRename: (template: WhatsAppTemplate, title: string) => Promise<void>;
-  template: WhatsAppTemplate;
-}) {
-  const [expanded, setExpanded] = React.useState(template.name === "hl_vb");
-  const [editing, setEditing] = React.useState(false);
-  const [title, setTitle] = React.useState(template.title);
-  const [saving, setSaving] = React.useState(false);
-  const metaName = whatsappTemplateMetaName(template, expanded);
-  const detailsRef = React.useRef<HTMLDetailsElement>(null);
-
-  React.useEffect(() => setTitle(template.title), [template.title]);
-
-  async function submitTitle(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmed = title.trim();
-    if (!trimmed || trimmed.length > 80) return;
-    setSaving(true);
-    try {
-      await onRename(template, trimmed);
-      setEditing(false);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <details
-      className="c3wa-template"
-      data-testid={`whatsapp-template-${template.name}`}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
-      open={expanded}
-      ref={detailsRef}
-    >
-      <summary className="c3wa-template-summary">
-        <span aria-hidden="true" className="c3wa-template-chevron">
-          ›
-        </span>
-        <span className="c3wa-template-copy">
-          <strong>{whatsappTemplateDisplayTitle(template)}</strong>
-          <span className="c3wa-template-preview">
-            {templatePreview(template)}
-          </span>
-        </span>
-        <span
-          className={cn(
-            "c3wa-template-category",
-            template.category.toLocaleUpperCase() === "UTILITY"
-              ? "is-utility"
-              : "is-marketing",
-          )}
-        >
-          {template.category.toLocaleLowerCase()}
-        </span>
-        <span
-          className={cn(
-            "c3wa-template-status",
-            template.status.toLocaleUpperCase() === "APPROVED"
-              ? "is-approved"
-              : "is-pending",
-          )}
-        >
-          {template.status.toLocaleUpperCase() === "APPROVED"
-            ? "✓ Approved"
-            : template.status.toLocaleLowerCase()}
-        </span>
-        {canManage ? (
-          <Button
-            className="c3wa-template-rename"
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              if (detailsRef.current) detailsRef.current.open = true;
-              setExpanded(true);
-              setEditing(true);
-            }}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Rename
-          </Button>
-        ) : null}
-      </summary>
-      <div className="c3wa-template-details">
-        <p className="c3wa-template-body">{templateBodyPreview(template)}</p>
-        {template.buttons.length ? (
-          <div className="c3wa-template-buttons">
-            {template.buttons.map((button) => (
-              <span key={`${button.type}:${button.text}`}>{button.text}</span>
-            ))}
-          </div>
-        ) : null}
-        <p className="c3wa-template-meta">
-          <span>Meta name:</span> <strong>{metaName}</strong>
-        </p>
-        {template.proposedTitle ? (
-          <p className="c3wa-proposed-title">
-            Suggested by an agent: <strong>{template.proposedTitle}</strong>
-          </p>
-        ) : null}
-        {editing ? (
-          <form
-            className="c3wa-title-edit"
-            onSubmit={(event) => void submitTitle(event)}
-          >
-            <label
-              className="c3wa-sr-only"
-              htmlFor={`wa-template-title-${template.name}`}
-            >
-              Colony display title
-            </label>
-            <input
-              id={`wa-template-title-${template.name}`}
-              maxLength={80}
-              onChange={(event) => setTitle(event.currentTarget.value)}
-              value={title}
-            />
-            <Button
-              disabled={!canManage || saving || !title.trim()}
-              type="submit"
-            >
-              {saving ? "Saving" : "Save title"}
-            </Button>
-            <Button
-              onClick={() => setEditing(false)}
-              type="button"
-              variant="outline"
-            >
-              Cancel
-            </Button>
-          </form>
-        ) : null}
-      </div>
-    </details>
-  );
 }
 
 export function WhatsAppSettingsPanel() {
@@ -309,6 +98,8 @@ export function WhatsAppSettingsPanel() {
   const invalidate = useInvalidateWhatsAppQueries();
   const command = useWhatsAppCommand();
   const [busy, setBusy] = React.useState(false);
+  // "Syncing" is only the owner's own sync, never a background refresh of the list.
+  const [syncingTemplates, setSyncingTemplates] = React.useState(false);
   const [error, setError] = React.useState("");
   const [success, setSuccess] = React.useState("");
   const [capDraft, setCapDraft] = React.useState<string | null>(null);
@@ -320,15 +111,31 @@ export function WhatsAppSettingsPanel() {
 
   const status = statusQuery.data;
   const templates = templatesQuery.data ?? status?.templates ?? [];
-  const orderedTemplates = React.useMemo(
-    () => orderTemplates(templates),
-    [templates],
-  );
+  // With a cap per number the company line is the total of every number's cap and the single
+  // company cap field goes away. An older relay keeps the one company cap.
+  const perNumberCaps = status
+    ? whatsappHasPerNumberCaps(status.numbers, status.numbersReported)
+    : false;
+  const capTotal = status
+    ? perNumberCaps
+      ? whatsappCapTotal(status.numbers)
+      : status.dailyNewChatCap
+    : 0;
+  // The 1,000 limit is one number's cap; the total of several may be higher.
   const progress = status
-    ? getWhatsAppDailyCapProgress(
-        status.newChatsSentToday,
-        status.dailyNewChatCap,
-      )
+    ? perNumberCaps
+      ? {
+          sent: status.newChatsSentToday,
+          cap: capTotal,
+          percentage:
+            capTotal === 0
+              ? 0
+              : Math.min(
+                  100,
+                  Math.round((status.newChatsSentToday / capTotal) * 100),
+                ),
+        }
+      : getWhatsAppDailyCapProgress(status.newChatsSentToday, capTotal)
     : null;
 
   React.useEffect(() => {
@@ -508,6 +315,7 @@ export function WhatsAppSettingsPanel() {
     setError("");
     setSuccess("");
     setBusy(true);
+    setSyncingTemplates(true);
     try {
       const synced = await loadWhatsAppTemplates(relayUrl, true);
       queryClient.setQueryData(
@@ -524,6 +332,7 @@ export function WhatsAppSettingsPanel() {
       );
     } finally {
       setBusy(false);
+      setSyncingTemplates(false);
     }
   }
 
@@ -583,13 +392,18 @@ export function WhatsAppSettingsPanel() {
   }
 
   if (statusQuery.isError) {
+    if (isRelayHttpRateLimitError(statusQuery.error)) {
+      return <WhatsAppSettingsRateLimitState />;
+    }
     return (
       <section
         className="c3wa-root c3wa-settings"
         data-testid="whatsapp-settings"
       >
         <div className="c3wa-alert" role="alert">
-          {statusQuery.error.message}
+          {statusQuery.error instanceof Error
+            ? statusQuery.error.message
+            : "WhatsApp settings could not be loaded."}
         </div>
         <Button
           onClick={() => void statusQuery.refetch()}
@@ -770,10 +584,14 @@ export function WhatsAppSettingsPanel() {
         <>
           <nav aria-label="WhatsApp sections" className="c3wa-subnav">
             {[
-              { id: "wa-number", label: "Number" },
-              { id: "wa-sending", label: "Sending" },
-              { id: "wa-safety", label: "Safety" },
-              { id: "wa-templates", label: "Templates" },
+              {
+                id: "wa-number",
+                label: status.numbers.length > 1 ? "Numbers" : "Number",
+                count: status.numbers.length > 1 ? status.numbers.length : null,
+              },
+              { id: "wa-sending", label: "Sending", count: null },
+              { id: "wa-safety", label: "Safety", count: null },
+              { id: "wa-templates", label: "Templates", count: null },
             ].map((item) => (
               <button
                 aria-current={activeSection === item.id ? "page" : undefined}
@@ -792,68 +610,25 @@ export function WhatsAppSettingsPanel() {
                 type="button"
               >
                 {item.label}
+                {item.count !== null ? (
+                  <span className="c3wa-subnav-count">{item.count}</span>
+                ) : null}
               </button>
             ))}
           </nav>
 
-          <SettingsOptionGroup className="c3wa-group">
-            <div className="c3wa-number-card" id="wa-number">
-              <span className="c3wa-number-mark" aria-hidden="true">
-                HL
-              </span>
-              <div className="c3wa-number-copy">
-                <strong>{status.verifiedName ?? "WhatsApp Business"}</strong>
-                <span>{status.displayPhoneNumber ?? "Number unavailable"}</span>
-              </div>
-              <span className="c3wa-connected-chip">✓ Connected</span>
-            </div>
-            <dl className="c3wa-number-details">
-              <dt>Quality</dt>
-              <dd>
-                <span
-                  className={cn(
-                    "c3wa-quality-dot",
-                    `is-${status.quality ?? "unknown"}`,
-                  )}
-                />
-                {whatsappQualityLabel(status.quality)}
-                <span className="c3wa-detail-hint">·</span>
-                <span className="c3wa-detail-hint">
-                  {status.quality === "green"
-                    ? "people are responding well"
-                    : status.quality === "yellow"
-                      ? "quality needs attention"
-                      : status.quality === "red"
-                        ? "sending is stopped"
-                        : "quality unavailable"}
-                </span>
-              </dd>
-              <dt>Replies go to</dt>
-              <dd>
-                <a
-                  href={
-                    status.outreachChannelId
-                      ? `/channels/${status.outreachChannelId}`
-                      : undefined
-                  }
-                >
-                  #Outreach
-                </a>
-                <span className="c3wa-detail-hint">
-                  · private, only in Colony
-                </span>
-              </dd>
-              <dt>Connection</dt>
-              <dd>WhatsApp Cloud API · verified business</dd>
-            </dl>
-            {status.issues.length ? (
-              <div className="c3wa-issue-list" role="status">
-                {status.issues.map((issue) => (
-                  <p key={`${issue.code}:${issue.at}`}>{issue.message}</p>
-                ))}
-              </div>
-            ) : null}
-          </SettingsOptionGroup>
+          <WhatsAppNumbersSection
+            canManage={canManage}
+            onError={(message) => {
+              setError(message);
+              if (message) setSuccess("");
+            }}
+            onSuccess={(message) => {
+              setSuccess(message);
+              if (message) setError("");
+            }}
+            status={status}
+          />
 
           <SettingsOptionGroup className="c3wa-group">
             <div className="c3wa-sending" id="wa-sending">
@@ -909,7 +684,7 @@ export function WhatsAppSettingsPanel() {
                     currentPubkey,
                   })}
                 </p>
-              ) : status.pauseReason ? (
+              ) : status.pauseReason && whatsappCompanyNoticesApply(status) ? (
                 <p className="c3wa-pause-reason">{status.pauseReason}</p>
               ) : null}
               <div className="c3wa-send-approval">
@@ -947,40 +722,45 @@ export function WhatsAppSettingsPanel() {
                   <span style={{ width: `${progress?.percentage ?? 0}%` }} />
                 </div>
                 <p id="wa-cap-progress">
-                  Replies are never capped. New chats over the cap wait for
-                  tomorrow.
+                  {perNumberCaps
+                    ? "The total of every number's cap. Set each cap from its number's menu. Replies are never capped."
+                    : "Replies are never capped. New chats over the cap wait for tomorrow."}
                 </p>
               </div>
-              <form
-                className="c3wa-cap-form"
-                onSubmit={(event) => void saveCap(event)}
-              >
-                <div className="c3wa-cap-copy">
-                  <label htmlFor="wa-daily-cap">Daily cap on new chats</label>
-                  <span>Starts at 30. Change it any time.</span>
-                </div>
-                <div className="c3wa-cap-control">
-                  <input
-                    aria-describedby="wa-cap-progress"
-                    data-testid="whatsapp-daily-cap"
-                    id="wa-daily-cap"
-                    inputMode="numeric"
-                    max={1000}
-                    min={0}
-                    onChange={(event) => setCapDraft(event.currentTarget.value)}
-                    type="number"
-                    value={capDraft ?? status.dailyNewChatCap}
-                  />
-                  <Button
-                    disabled={!canManage || busy}
-                    size="sm"
-                    type="submit"
-                    variant="outline"
-                  >
-                    Save cap
-                  </Button>
-                </div>
-              </form>
+              {perNumberCaps ? null : (
+                <form
+                  className="c3wa-cap-form"
+                  onSubmit={(event) => void saveCap(event)}
+                >
+                  <div className="c3wa-cap-copy">
+                    <label htmlFor="wa-daily-cap">Daily cap on new chats</label>
+                    <span>Starts at 30. Change it any time.</span>
+                  </div>
+                  <div className="c3wa-cap-control">
+                    <input
+                      aria-describedby="wa-cap-progress"
+                      data-testid="whatsapp-daily-cap"
+                      id="wa-daily-cap"
+                      inputMode="numeric"
+                      max={1000}
+                      min={0}
+                      onChange={(event) =>
+                        setCapDraft(event.currentTarget.value)
+                      }
+                      type="number"
+                      value={capDraft ?? status.dailyNewChatCap}
+                    />
+                    <Button
+                      disabled={!canManage || busy}
+                      size="sm"
+                      type="submit"
+                      variant="outline"
+                    >
+                      Save cap
+                    </Button>
+                  </div>
+                </form>
+              )}
               <div
                 className="c3wa-plan-reserve"
                 data-testid="ai-plan-reserve-setting"
@@ -1089,66 +869,16 @@ export function WhatsAppSettingsPanel() {
             />
           </SettingsOptionGroup>
 
-          <section className="c3wa-templates-section" id="wa-templates">
-            <header className="c3wa-templates-head">
-              <div>
-                <h2>Templates</h2>
-                <p>
-                  Approved by Meta. A first message always uses one of these.
-                  Rename any of them so they’re easy to tell apart.
-                </p>
-              </div>
-              {canManage ? (
-                <Button
-                  disabled={busy || templatesQuery.isFetching}
-                  onClick={() => void syncTemplates()}
-                  type="button"
-                  variant="outline"
-                >
-                  {templatesQuery.isFetching ? "Syncing…" : "Sync from Meta"}
-                </Button>
-              ) : null}
-            </header>
-            <div className="c3wa-templates">
-              {TEMPLATE_GROUPS.map((group) => {
-                const grouped = orderedTemplates.filter(
-                  (template) => templateGroup(template) === group,
-                );
-                if (!grouped.length) return null;
-                return (
-                  <section
-                    aria-label={`${group} templates`}
-                    className="c3wa-template-group"
-                    key={group}
-                  >
-                    <h3>
-                      {group}
-                      <span> · {grouped.length}</span>
-                    </h3>
-                    <SettingsOptionGroup className="c3wa-group c3wa-template-group-card">
-                      {grouped.map((template) => (
-                        <TemplateRow
-                          canManage={canManage}
-                          key={`${template.name}:${template.language}`}
-                          onRename={renameTemplate}
-                          template={template}
-                        />
-                      ))}
-                    </SettingsOptionGroup>
-                  </section>
-                );
-              })}
-              {templates.length === 0 ? (
-                <p className="c3wa-empty">
-                  No templates were returned by Meta.
-                </p>
-              ) : null}
-            </div>
-            <p className="c3wa-free-text-note">
-              Free text goes out only within 24 hours of a contact’s last
-              message.
-            </p>
-          </section>
+          <WhatsAppTemplatesSection
+            busy={busy}
+            canManage={canManage}
+            mergedTemplates={templates}
+            numbers={status.numbers}
+            numbersReported={status.numbersReported}
+            onRename={renameTemplate}
+            onSync={() => void syncTemplates()}
+            syncing={syncingTemplates}
+          />
 
           <div className="c3wa-disconnect-row">
             <div>

@@ -56,6 +56,9 @@ hmac = { workspace = true }
 base64 = "0.22"
 hex = { workspace = true }
 
+# Zeroize cloud boot secrets
+zeroize = { workspace = true }
+
 # Logging
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -79,6 +82,7 @@ evalexpr = { workspace = true }
 nix = { version = "0.31", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 httparse = "1"
 sqlx = { workspace = true }

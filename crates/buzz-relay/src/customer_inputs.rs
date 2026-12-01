@@ -406,6 +406,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: at(500),
+            connection_id: None,
         }
     }
 

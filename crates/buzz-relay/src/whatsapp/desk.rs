@@ -4,6 +4,9 @@
 //! Cost: a fixed number of queries whatever the number of contacts (desk facts, prospect heads,
 //! customer heads, co-founder settings), never one per contact and never a full customer
 //! gather.
+//!
+//! Where the records live: a lead record (prospect head) is stored inside a channel of the
+//! company, a customer record outside every channel. Each is read where it is written.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -41,6 +44,51 @@ pub struct LeadFacts {
     pub at: DateTime<Utc>,
     /// Party id the customer record is keyed by.
     pub party_id: Uuid,
+    /// What else the lead record holds about the business (handed to the designer).
+    pub details: LeadDetails,
+}
+
+/// The parts of a lead record a designer works from. `None` when the record does not hold it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeadDetails {
+    /// Street address or area.
+    pub address: Option<String>,
+    /// What kind of business it is.
+    pub category: Option<String>,
+    /// City.
+    pub city: Option<String>,
+    /// Google Maps page of the business, when the record has it as evidence.
+    pub google_maps_url: Option<String>,
+}
+
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// The designer-facing details of a lead record.
+fn lead_details(head: &ProspectHead) -> LeadDetails {
+    let prospect = &head.prospect;
+    let maps = prospect.maps.as_ref();
+    LeadDetails {
+        address: non_empty(prospect.location.as_deref()),
+        category: non_empty(maps.and_then(|maps| maps.category.as_deref()))
+            .or_else(|| non_empty(Some(prospect.industry.as_str()))),
+        city: non_empty(maps.and_then(|maps| maps.city.as_deref())),
+        google_maps_url: prospect
+            .evidence
+            .iter()
+            .map(|evidence| evidence.url.trim())
+            .find(|url| {
+                url.starts_with("https://")
+                    && (url.contains("google.com/maps")
+                        || url.contains("maps.google.")
+                        || url.contains("maps.app.goo.gl"))
+            })
+            .map(str::to_owned),
+    }
 }
 
 /// What a stored customer record says, as stage facts.
@@ -110,11 +158,38 @@ pub fn facts_from_timeline(
     }
 }
 
+/// Relay-signed lead records for the given `d` tags.
+///
+/// A lead record is stored inside a channel of the company (`HeadWrite::channel_id`), so it is
+/// found by kind, relay author and `d` tag alone, the way the business-record handlers read
+/// it. A lookup limited to records outside channels finds no lead at all: the desk then shows
+/// no business name and no website, and a waiting message looks as if it had no lead record.
+pub(super) async fn lead_heads(
+    state: &Arc<AppState>,
+    community: CommunityId,
+    d_tags: Vec<String>,
+) -> Result<Vec<buzz_core::StoredEvent>, String> {
+    relay_heads(state, community, KIND_PROSPECT_HEAD, d_tags, false).await
+}
+
+/// Relay-signed customer records for the given `d` tags. A customer record is stored outside
+/// every channel, which is where the customer handlers read it.
+async fn customer_heads(
+    state: &Arc<AppState>,
+    community: CommunityId,
+    d_tags: Vec<String>,
+) -> Result<Vec<buzz_core::StoredEvent>, String> {
+    relay_heads(state, community, KIND_CUSTOMER_HEAD, d_tags, true).await
+}
+
+/// Relay-signed heads of one kind for the given `d` tags. `outside_channels` limits the read
+/// to records stored outside every channel; it must match where the kind is written.
 async fn relay_heads(
     state: &Arc<AppState>,
     community: CommunityId,
     kind: u32,
     d_tags: Vec<String>,
+    outside_channels: bool,
 ) -> Result<Vec<buzz_core::StoredEvent>, String> {
     if d_tags.is_empty() {
         return Ok(Vec::new());
@@ -124,7 +199,7 @@ async fn relay_heads(
     query.kinds = Some(vec![kind as i32]);
     query.pubkey = Some(state.relay_keypair.public_key().to_bytes().to_vec());
     query.d_tags = Some(d_tags);
-    query.global_only = true;
+    query.global_only = outside_channels;
     query.limit = Some(max);
     query.max_limit = Some(max);
     state
@@ -134,7 +209,8 @@ async fn relay_heads(
         .map_err(|error| format!("could not read the business records: {error}"))
 }
 
-fn d_tag_of(stored: &buzz_core::StoredEvent) -> Option<String> {
+/// The `d` tag of a stored event.
+pub(super) fn d_tag_of(stored: &buzz_core::StoredEvent) -> Option<String> {
     stored
         .event
         .tags
@@ -170,14 +246,7 @@ pub async fn load(
         .map(|(raw, uuid)| (prospect_d_tag(*community.as_uuid(), *uuid), raw.clone()))
         .collect();
     let mut leads = HashMap::new();
-    for stored in relay_heads(
-        state,
-        community,
-        KIND_PROSPECT_HEAD,
-        by_d_tag.keys().cloned().collect(),
-    )
-    .await?
-    {
+    for stored in lead_heads(state, community, by_d_tag.keys().cloned().collect()).await? {
         let (Some(d_tag), Ok(head)) = (
             d_tag_of(&stored),
             serde_json::from_str::<ProspectHead>(&stored.event.content),
@@ -203,6 +272,7 @@ pub async fn load(
                 stage: head.prospect.stage,
                 at,
                 party_id: head.prospect.party.party_id,
+                details: lead_details(&head),
             },
         );
     }
@@ -223,13 +293,8 @@ pub async fn load(
                         .map(|d_tag| (d_tag, raw.clone()))
                 })
                 .collect();
-            for stored in relay_heads(
-                state,
-                community,
-                KIND_CUSTOMER_HEAD,
-                by_record.keys().cloned().collect(),
-            )
-            .await?
+            for stored in
+                customer_heads(state, community, by_record.keys().cloned().collect()).await?
             {
                 let (Some(d_tag), Ok(head)) = (
                     d_tag_of(&stored),
@@ -321,22 +386,78 @@ pub fn desk_fields(
     lead: Option<&LeadFacts>,
     record: Option<&RecordFacts>,
 ) -> Map<String, Value> {
-    desk_fields_for_capability(contact, facts, lead, record, false)
+    desk_fields_for_capability(contact, facts, lead, record, StageSupport::LEGACY)
 }
 
-/// The same desk projection for a desktop that explicitly understands the `queued` stage.
-/// The legacy default deliberately writes `none` for queued work: desktop-v3.0.37 validates
-/// this enum strictly and would reject the entire contact response if it saw `queued`.
+/// The stage names added after the first desk release that a caller said it can read. A caller
+/// that names none of them gets the legacy-safe projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StageSupport {
+    /// Reads `queued`. desktop-v3.0.37 validates the enum strictly and would reject the entire
+    /// contact response if it saw the name.
+    pub queued: bool,
+    /// Reads `ready_to_call`. Desktops up to v3.0.78 show an unfamiliar stage as "Not contacted",
+    /// which would hide a lead that is one step from a call.
+    pub ready_to_call: bool,
+    /// Reads the four design stages (`approved_for_design`, `design_ready`, `ready_to_show`,
+    /// `shown`). An older app would show them as "Not contacted", which hides a lead that is
+    /// being worked on; it reads `wants_call` instead.
+    pub design: bool,
+}
+
+impl StageSupport {
+    /// A caller that advertised nothing: every later stage is projected onto an older one.
+    pub const LEGACY: Self = Self {
+        queued: false,
+        ready_to_call: false,
+        design: false,
+    };
+    /// A caller that reads every stage.
+    pub const CURRENT: Self = Self {
+        queued: true,
+        ready_to_call: true,
+        design: true,
+    };
+}
+
+/// The `stage` string a caller sees: the real stage where the caller advertised support for it,
+/// the closest older stage otherwise (`queued` reads `none`, `ready_to_call` and the four
+/// design stages read `wants_call`: to an older app the lead still wants a call). The list and the counts both go through here,
+/// so a count always equals what a full list would show.
 ///
 /// This match is intentionally exhaustive. Adding a stage in `buzz-core` makes the compiler
-/// require a deliberate legacy projection instead of accidentally leaking a new enum value to
-/// an installed desktop that cannot parse it.
-const fn legacy_stage_wire_value(stage: WhatsappStage) -> &'static str {
+/// require a deliberate projection instead of accidentally leaking a new enum value to an
+/// installed desktop that cannot parse it.
+fn project_stage(stage: WhatsappStage, support: StageSupport) -> &'static str {
     match stage {
-        WhatsappStage::None | WhatsappStage::Queued => "none",
+        WhatsappStage::None => "none",
+        WhatsappStage::Queued => {
+            if support.queued {
+                "queued"
+            } else {
+                "none"
+            }
+        }
         WhatsappStage::Contacted => "contacted",
         WhatsappStage::Replied => "replied",
         WhatsappStage::WantsCall => "wants_call",
+        WhatsappStage::ApprovedForDesign
+        | WhatsappStage::DesignReady
+        | WhatsappStage::ReadyToShow
+        | WhatsappStage::Shown => {
+            if support.design {
+                stage.as_str()
+            } else {
+                "wants_call"
+            }
+        }
+        WhatsappStage::ReadyToCall => {
+            if support.ready_to_call {
+                "ready_to_call"
+            } else {
+                "wants_call"
+            }
+        }
         WhatsappStage::CallBooked => "call_booked",
         WhatsappStage::QuoteSent => "quote_sent",
         WhatsappStage::Client => "client",
@@ -346,15 +467,55 @@ const fn legacy_stage_wire_value(stage: WhatsappStage) -> &'static str {
     }
 }
 
-/// The `stage` string a caller sees: the real stage for a caller that advertised `queued`
-/// support, the legacy-safe projection otherwise. The list and the counts both go through
-/// here, so a count always equals what a full list would show.
-fn project_stage(stage: WhatsappStage, supports_queued_stage: bool) -> &'static str {
-    if supports_queued_stage {
-        stage.as_str()
-    } else {
-        legacy_stage_wire_value(stage)
+/// The call brief of a contact as the views carry it (`callBrief`), or `null` when nobody
+/// attached a link, wrote a note or assigned a person. Additive: older apps ignore it.
+pub fn call_brief_view(facts: &DeskFacts) -> Value {
+    if facts.call_brief_link.is_none()
+        && facts.call_brief_note.is_none()
+        && facts.call_assignee.is_none()
+    {
+        return Value::Null;
     }
+    json!({
+        "link": facts.call_brief_link,
+        "note": facts.call_brief_note,
+        "assigneePubkey": facts.call_assignee.as_ref().map(hex::encode),
+        "updatedBy": facts.call_brief_by.as_ref().map(hex::encode),
+        "updatedAt": rfc3339(facts.call_brief_at),
+    })
+}
+
+/// Seconds since 1970, or `null`.
+fn unix(at: Option<DateTime<Utc>>) -> Value {
+    at.map_or(Value::Null, |at| json!(at.timestamp()))
+}
+
+/// The design run of a contact as the views carry it (`designBrief`), or `null` when the
+/// contact never entered the design flow. Times are unix seconds, keys are hex. Additive: older
+/// apps ignore it.
+pub fn design_brief_view(facts: &DeskFacts) -> Value {
+    let run = &facts.design;
+    if run.requested_at.is_none() {
+        return Value::Null;
+    }
+    json!({
+        "note": run.note,
+        "links": run.links,
+        "designer": run.designer.as_ref().map(hex::encode),
+        "requestedAt": unix(run.requested_at),
+        "startedAt": unix(run.started_at),
+        "attempts": run.attempts,
+        "failedReason": run.failed_reason,
+        "canvasUrl": run.canvas_url,
+        "readyAt": unix(run.ready_at),
+        "approvedAt": unix(run.approved_at),
+        "approvedBy": run.approved_by.as_ref().map(hex::encode),
+        "hostStartedAt": unix(run.host_started_at),
+        "hostAttempts": run.host_attempts,
+        "hostFailedReason": run.host_failed_reason,
+        "siteUrl": run.site_url,
+        "hostedAt": unix(run.hosted_at),
+    })
 }
 
 impl DeskData {
@@ -377,18 +538,18 @@ impl DeskData {
     }
 }
 
-/// Build the desk projection for a caller that has explicitly advertised whether it can parse
-/// the `queued` stage. New wire fields remain additive; only the existing `stage` enum is
+/// Build the desk projection for a caller that has explicitly advertised which later stage
+/// names it can parse. New wire fields remain additive; only the existing `stage` enum is
 /// projected for compatibility.
 pub fn desk_fields_for_capability(
     contact: &WhatsappContact,
     facts: &DeskFacts,
     lead: Option<&LeadFacts>,
     record: Option<&RecordFacts>,
-    supports_queued_stage: bool,
+    support: StageSupport,
 ) -> Map<String, Value> {
     let result = derive_stage(&stage_inputs(contact, facts, lead, record));
-    let wire_stage = project_stage(result.stage, supports_queued_stage);
+    let wire_stage = project_stage(result.stage, support);
     let profile = contact.display_name.trim();
     let has_profile = profile.chars().any(char::is_alphanumeric);
     let mut fields = Map::new();
@@ -406,6 +567,8 @@ pub fn desk_fields_for_capability(
         },
     );
     fields.insert("label".into(), json!(facts.label));
+    fields.insert("callBrief".into(), call_brief_view(facts));
+    fields.insert("designBrief".into(), design_brief_view(facts));
     fields.insert(
         "profileName".into(),
         if has_profile {
@@ -501,16 +664,9 @@ impl StageCounts {
 pub async fn stage_counts(
     state: &Arc<AppState>,
     community: CommunityId,
-    supports_queued_stage: bool,
+    support: StageSupport,
 ) -> Result<StageCounts, String> {
-    stage_counts_bounded(
-        state,
-        community,
-        supports_queued_stage,
-        COUNT_CONTACT_CAP,
-        COUNT_CHUNK,
-    )
-    .await
+    stage_counts_bounded(state, community, support, COUNT_CONTACT_CAP, COUNT_CHUNK).await
 }
 
 /// [`stage_counts`] with its bounds as arguments, so a test can cross a chunk edge and the cap
@@ -518,7 +674,7 @@ pub async fn stage_counts(
 pub(crate) async fn stage_counts_bounded(
     state: &Arc<AppState>,
     community: CommunityId,
-    supports_queued_stage: bool,
+    support: StageSupport,
     cap: u64,
     chunk: u64,
 ) -> Result<StageCounts, String> {
@@ -544,7 +700,7 @@ pub(crate) async fn stage_counts_bounded(
             let (facts, lead, record) = data.parts_of(contact, &default_facts);
             let stage = project_stage(
                 derive_stage(&stage_inputs(contact, facts, lead, record)).stage,
-                supports_queued_stage,
+                support,
             );
             counts.add(stage, facts.last_outcome_state.as_deref());
         }
@@ -586,6 +742,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: t(1),
+            connection_id: None,
         }
     }
 
@@ -598,7 +755,8 @@ mod tests {
             last_outcome_at: Some(t(3)),
             ..Default::default()
         };
-        let fields = desk_fields_for_capability(&contact(), &facts, None, None, true);
+        let fields =
+            desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
         assert_eq!(fields["stage"], "not_on_whatsapp");
         // Another failure code, or a later success, is not.
         facts.last_outcome_code = Some("131049".into());
@@ -620,11 +778,13 @@ mod tests {
             label: Some("Plane Tree Hotel".into()),
             ..Default::default()
         };
-        let fields = desk_fields_for_capability(&contact(), &facts, None, None, true);
+        let fields =
+            desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
         assert_eq!(fields["displayName"], "Plane Tree Hotel");
         assert_eq!(fields["profileName"], "Thabo");
         facts.label = None;
-        let fields = desk_fields_for_capability(&contact(), &facts, None, None, true);
+        let fields =
+            desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
         assert_eq!(fields["displayName"], "Thabo");
         let mut dot = contact();
         dot.display_name = ".".into();
@@ -641,6 +801,7 @@ mod tests {
             stage: ProspectStage::Won,
             at: t(5),
             party_id: Uuid::new_v4(),
+            details: LeadDetails::default(),
         };
         let fields = desk_fields(&contact(), &DeskFacts::default(), Some(&lead), None);
         assert_eq!(fields["businessName"], "Plane Tree Hotel");
@@ -668,7 +829,8 @@ mod tests {
         let result = derive_stage(&inputs);
         assert_eq!(result.stage, WhatsappStage::CallBooked);
         assert_eq!(result.set_by, StageSetBy::Manual("ab".repeat(32)));
-        let fields = desk_fields_for_capability(&contact(), &facts, None, None, true);
+        let fields =
+            desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
         assert_eq!(fields["stageSetBy"], "ab".repeat(32));
         assert_eq!(fields["stageChangedAt"], t(4).to_rfc3339());
     }
@@ -680,12 +842,14 @@ mod tests {
             queued_from: Some("Batch: Melville guesthouses".into()),
             ..Default::default()
         };
-        let fields = desk_fields_for_capability(&contact(), &facts, None, None, true);
+        let fields =
+            desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
         assert_eq!(fields["stage"], "queued");
         assert_eq!(fields["queuedFrom"], "Batch: Melville guesthouses");
 
         facts.last_contacted_at = Some(t(3));
-        let fields = desk_fields_for_capability(&contact(), &facts, None, None, true);
+        let fields =
+            desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
         assert_eq!(fields["stage"], "contacted");
         assert_eq!(fields["queuedFrom"], Value::Null);
     }
@@ -734,20 +898,199 @@ mod tests {
     fn the_count_projection_is_the_list_projection() {
         // A queued contact reads `none` to a legacy caller and `queued` to a current one, in
         // the list and in the counts alike.
-        assert_eq!(project_stage(WhatsappStage::Queued, false), "none");
-        assert_eq!(project_stage(WhatsappStage::Queued, true), "queued");
+        assert_eq!(
+            project_stage(WhatsappStage::Queued, StageSupport::LEGACY),
+            "none"
+        );
+        assert_eq!(
+            project_stage(WhatsappStage::Queued, StageSupport::CURRENT),
+            "queued"
+        );
         let facts = DeskFacts {
             queued_at: Some(t(2)),
             ..Default::default()
         };
-        for supports in [false, true] {
-            let listed = desk_fields_for_capability(&contact(), &facts, None, None, supports);
+        for support in [StageSupport::LEGACY, StageSupport::CURRENT] {
+            let listed = desk_fields_for_capability(&contact(), &facts, None, None, support);
             let counted = project_stage(
                 derive_stage(&stage_inputs(&contact(), &facts, None, None)).stage,
-                supports,
+                support,
             );
             assert_eq!(listed["stage"], counted);
         }
+    }
+
+    #[test]
+    fn ready_to_call_reads_wants_call_to_an_app_that_did_not_ask_for_it() {
+        // GUARD: desktops up to v3.0.78 show an unfamiliar stage as "Not contacted". A lead
+        // that is ready for its call must stay visible there as "Wants a call", in the list
+        // and in the counts, whether or not the app already reads `queued`.
+        let facts = DeskFacts {
+            manual_stage: Some("ready_to_call".into()),
+            manual_stage_by: Some(vec![0xab; 32]),
+            manual_stage_at: Some(t(4)),
+            wants_call_at: Some(t(3)),
+            ..Default::default()
+        };
+        let queued_only = StageSupport {
+            queued: true,
+            ready_to_call: false,
+            design: false,
+        };
+        for older in [StageSupport::LEGACY, queued_only] {
+            let fields = desk_fields_for_capability(&contact(), &facts, None, None, older);
+            assert_eq!(fields["stage"], "wants_call");
+            assert_eq!(
+                project_stage(WhatsappStage::ReadyToCall, older),
+                "wants_call"
+            );
+        }
+        assert_eq!(
+            desk_fields(&contact(), &facts, None, None)["stage"],
+            "wants_call"
+        );
+        let current =
+            desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
+        assert_eq!(current["stage"], "ready_to_call");
+        assert_eq!(current["stageSetBy"], "ab".repeat(32));
+    }
+
+    #[test]
+    fn the_call_brief_is_absent_until_something_is_set() {
+        let mut facts = DeskFacts::default();
+        let fields = desk_fields(&contact(), &facts, None, None);
+        assert_eq!(fields["callBrief"], Value::Null);
+
+        facts.call_brief_note = Some("Wants the booking page first.".into());
+        facts.call_brief_by = Some(vec![0xcd; 32]);
+        facts.call_brief_at = Some(t(6));
+        let fields = desk_fields(&contact(), &facts, None, None);
+        assert_eq!(fields["callBrief"]["note"], "Wants the booking page first.");
+        assert_eq!(fields["callBrief"]["link"], Value::Null);
+        assert_eq!(fields["callBrief"]["assigneePubkey"], Value::Null);
+        assert_eq!(fields["callBrief"]["updatedBy"], "cd".repeat(32));
+        assert_eq!(fields["callBrief"]["updatedAt"], t(6).to_rfc3339());
+
+        facts.call_brief_link = Some("https://preview.example/acme".into());
+        facts.call_assignee = Some(vec![0xef; 32]);
+        let fields = desk_fields(&contact(), &facts, None, None);
+        assert_eq!(fields["callBrief"]["link"], "https://preview.example/acme");
+        assert_eq!(fields["callBrief"]["assigneePubkey"], "ef".repeat(32));
+    }
+
+    #[test]
+    fn the_design_stages_read_wants_call_to_an_app_that_did_not_ask_for_them() {
+        // GUARD (R11): an app without the `whatsapp-outreach-stage-design` marker reads each of
+        // the four design stages as `wants_call`, in the list and in the counts, whatever else
+        // it can read. Without the projection the stage string would reach a strict parser.
+        for design in [
+            WhatsappStage::ApprovedForDesign,
+            WhatsappStage::DesignReady,
+            WhatsappStage::ReadyToShow,
+            WhatsappStage::Shown,
+        ] {
+            let facts = DeskFacts {
+                manual_stage: Some(design.as_str().to_owned()),
+                manual_stage_by: Some(vec![0xab; 32]),
+                manual_stage_at: Some(t(4)),
+                ..Default::default()
+            };
+            let no_design = StageSupport {
+                queued: true,
+                ready_to_call: true,
+                design: false,
+            };
+            for older in [StageSupport::LEGACY, no_design] {
+                let fields = desk_fields_for_capability(&contact(), &facts, None, None, older);
+                assert_eq!(fields["stage"], "wants_call", "{}", design.as_str());
+                assert_eq!(project_stage(design, older), "wants_call");
+            }
+            assert_eq!(
+                desk_fields(&contact(), &facts, None, None)["stage"],
+                "wants_call"
+            );
+            let current =
+                desk_fields_for_capability(&contact(), &facts, None, None, StageSupport::CURRENT);
+            assert_eq!(current["stage"], design.as_str());
+        }
+    }
+
+    #[test]
+    fn the_design_brief_is_absent_until_a_design_is_requested_and_has_the_contract_fields() {
+        let mut facts = DeskFacts::default();
+        assert_eq!(
+            desk_fields(&contact(), &facts, None, None)["designBrief"],
+            Value::Null
+        );
+
+        facts.design.note = Some("Open since 1998. Has a Facebook page.".into());
+        facts.design.links = vec!["https://facebook.com/acme".into()];
+        facts.design.designer = Some(vec![0xd1; 32]);
+        facts.design.requested_at = Some(t(5));
+        facts.design.started_at = Some(t(6));
+        facts.design.attempts = 1;
+        let fields = desk_fields(&contact(), &facts, None, None);
+        let brief = &fields["designBrief"];
+        assert_eq!(brief["note"], "Open since 1998. Has a Facebook page.");
+        assert_eq!(brief["links"], json!(["https://facebook.com/acme"]));
+        assert_eq!(brief["designer"], "d1".repeat(32));
+        assert_eq!(brief["requestedAt"], t(5).timestamp());
+        assert_eq!(brief["startedAt"], t(6).timestamp());
+        assert_eq!(brief["attempts"], 1);
+        for null_field in [
+            "failedReason",
+            "canvasUrl",
+            "readyAt",
+            "approvedAt",
+            "approvedBy",
+            "hostStartedAt",
+            "hostFailedReason",
+            "siteUrl",
+            "hostedAt",
+        ] {
+            assert_eq!(brief[null_field], Value::Null, "{null_field}");
+        }
+        assert_eq!(brief["hostAttempts"], 0);
+
+        facts.design.canvas_url = Some("https://claude.ai/artifact/abc".into());
+        facts.design.ready_at = Some(t(7));
+        facts.design.approved_at = Some(t(8));
+        facts.design.approved_by = Some(vec![0xab; 32]);
+        facts.design.site_url = Some("https://acme.signalstory.co.za".into());
+        facts.design.hosted_at = Some(t(9));
+        let fields = desk_fields(&contact(), &facts, None, None);
+        let brief = &fields["designBrief"];
+        assert_eq!(brief["canvasUrl"], "https://claude.ai/artifact/abc");
+        assert_eq!(brief["approvedBy"], "ab".repeat(32));
+        assert_eq!(brief["siteUrl"], "https://acme.signalstory.co.za");
+        assert_eq!(brief["hostedAt"], t(9).timestamp());
+        let keys: std::collections::BTreeSet<&str> = brief
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "note",
+            "links",
+            "designer",
+            "requestedAt",
+            "startedAt",
+            "attempts",
+            "failedReason",
+            "canvasUrl",
+            "readyAt",
+            "approvedAt",
+            "approvedBy",
+            "hostStartedAt",
+            "hostAttempts",
+            "hostFailedReason",
+            "siteUrl",
+            "hostedAt",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys, expected, "the contract names, no more and no fewer");
     }
 
     #[test]

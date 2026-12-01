@@ -4,8 +4,10 @@ import type {
   FunctionSlotView,
 } from "@/features/cofounder/cofounderRecords";
 import type { CompanyMapWindowJob } from "@/features/cofounder/companyMapJobRoutes";
-import type { CompanyMapOperationsWorkflow } from "@/features/cofounder/companyMapOperations";
-import type { PrebuiltHireCompletion } from "@/features/cofounder/prebuiltHireStorage";
+import type {
+  PrebuiltHireCompletion,
+  PrebuiltHireStartup,
+} from "@/features/cofounder/prebuiltHireStorage";
 
 export type ProfileLookup = Record<
   string,
@@ -33,16 +35,22 @@ export type CompanyMapBoardProps = {
   /** Prebuilt heads are an owner-only map action. */
   canHirePrebuiltHeads?: boolean;
   onHireHead?: (functionId: FunctionId) => void;
+  /**
+   * Open the direct chat with a part's head. It reports its own failure to the
+   * person, so the map never fails silently.
+   */
+  onOpenHeadChat?: (
+    functionId: FunctionId,
+    headPubkey: string,
+  ) => void | Promise<void>;
+  /** Retry a failed local agent start after the hire itself has completed. */
+  onRetryPrebuiltHireStart?: (functionId: FunctionId) => void;
   /** The newest successful map hire, used to reopen its direct chat. */
   recentPrebuiltHires?: Partial<Record<FunctionId, PrebuiltHireCompletion>>;
+  /** Local host startup state for a recently hired head. */
+  prebuiltHireStartups?: Partial<Record<FunctionId, PrebuiltHireStartup>>;
   summary: CompanyMapSummary | undefined;
   whatsAppChannelId?: string | null;
-  /** Data-backed Operations workflows. Phone keeps the established static map. */
-  operationsWorkflows?: readonly CompanyMapOperationsWorkflow[];
-  /** A real Scout conversation for the data-backed workflow affordances. */
-  scoutChannelId?: string | null;
-  /** A scoped client channel when the active company explicitly provides one. */
-  clientChannelId?: string | null;
   mapWindowDepth?: number;
   mapWindowJob?: CompanyMapWindowJob | null;
   onMapWindowClose?: () => void;

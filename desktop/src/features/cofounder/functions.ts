@@ -80,6 +80,25 @@ export const FUNCTION_DETAILS: Record<
   },
 };
 
+/**
+ * The jobs the company map draws around a part. Only Sales has an arm: the
+ * other four parts are people, not job lists, and clicking one opens the chat
+ * with its head. `FUNCTION_DETAILS.subFunctions` stays the wider vocabulary
+ * that Needs you uses to file an item under a job; the map reads this list.
+ */
+export const COMPANY_MAP_JOBS: Record<FunctionId, readonly string[]> = {
+  sales: ["Lead finding", "Outreach"],
+  operations: [],
+  customer_success: [],
+  finance: [],
+  brand: [],
+};
+
+/** True only for a part that opens a list of jobs on the map. */
+export function companyMapPartHasJobs(functionId: FunctionId): boolean {
+  return COMPANY_MAP_JOBS[functionId].length > 0;
+}
+
 export const FUNCTION_DESCRIPTIONS: Record<FunctionId, string> = {
   sales:
     "Find small businesses that need a better website, start the conversation and close.",
@@ -131,12 +150,4 @@ export function buildFunctionSlotViews(
 /** Free-tier model ids end in `:free`; providers report no cost for them. */
 export function isFreeWorkerModel(model: string): boolean {
   return model.trim().toLowerCase().endsWith(":free");
-}
-
-/** Free AI reads as "Free", never as an unknown cost. */
-export function formatWorkerCost(costUsd: number | null, model = ""): string {
-  if (costUsd === 0 || (costUsd === null && isFreeWorkerModel(model))) {
-    return "Free";
-  }
-  return costUsd === null ? "Cost unavailable" : `US$${costUsd.toFixed(2)}`;
 }

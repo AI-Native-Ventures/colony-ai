@@ -11,6 +11,8 @@ import {
   XCircle,
 } from "lucide-react";
 
+import { stepInTheCloud } from "@/features/agents/placement/placementCopy";
+
 import type { BuzzToolInfo, ToolStatus } from "./agentSessionTypes";
 
 export function normalizeToolStatus(status: string): ToolStatus {
@@ -331,4 +333,13 @@ export function formatToolTitle(
  */
 export function plainifyToolIds(text: string): string {
   return text.replace(RAW_TOOL_ID_PATTERN, (id) => formatToolTitle(id));
+}
+
+/**
+ * Where one tool step of an agent ran, in the exact words of the plan: "in the
+ * cloud" for any tool step of a cloud agent, nothing for an agent that works on
+ * the Mac.
+ */
+export function toolStepWhere(context: { cloud: boolean }): string | null {
+  return context.cloud ? stepInTheCloud() : null;
 }

@@ -1854,6 +1854,15 @@ pub enum WhatsappCmd {
     /// Prepare, review and decide batches of template messages
     #[command(subcommand)]
     Batch(WhatsappBatchCmd),
+    /// Show the approved messages still waiting to be sent, per industry, or take some out
+    #[command(args_conflicts_with_subcommands = true)]
+    Queue {
+        /// Only this approved batch
+        #[arg(long)]
+        batch: Option<String>,
+        #[command(subcommand)]
+        cmd: Option<WhatsappQueueCmd>,
+    },
     /// Send one message: free text inside the 24 hour window, otherwise a template.
     /// An agent's message is a draft until an owner or admin approves it; their own send at once
     Send {
@@ -1922,14 +1931,41 @@ pub enum WhatsappCmd {
         /// New cap, 0 through 1000; leave out to show the current cap
         value: Option<i32>,
     },
-    /// Move a contact to a pipeline stage: contacted, replied, wants_call, call_booked,
-    /// quote_sent, client or no_thanks. A business that stopped or is not on WhatsApp stays so
+    /// Move a contact to a pipeline stage: contacted, replied, wants_call, approved_for_design,
+    /// design_ready, ready_to_show, shown, ready_to_call, call_booked, quote_sent, client or
+    /// no_thanks. A business that stopped or is not on WhatsApp stays so. `ready_to_call` means
+    /// the preparation is done and a person can phone them: add what they need with --link,
+    /// --note and --assign. `approved_for_design` asks an agent for a website design: give the
+    /// agent with --designer and what you found with --note and --link (up to 8, repeat it)
     Stage {
         /// Phone number, for example +27821234567
         wa_id: String,
         /// The stage
         stage: String,
+        /// Where the prepared work is, for example https://preview.example/acme. With
+        /// approved_for_design: an address of the business on the web; repeat for up to 8
+        #[arg(long)]
+        link: Vec<String>,
+        /// What the person who calls needs to know. With approved_for_design: what you found
+        /// about the business
+        #[arg(long)]
+        note: Option<String>,
+        /// Hex pubkey of the person who will make the call, from `whatsapp closers`
+        #[arg(long)]
+        assign: Option<String>,
+        /// With approved_for_design: the agent that makes the design, a hex pubkey or a name
+        /// from `whatsapp designers`
+        #[arg(long)]
+        designer: Option<String>,
     },
+    /// List the people a lead can be given to for its call: the owner, admins and Outreach
+    /// members. Never an agent
+    Closers,
+    /// List the agents a website design can be given to: agents in the Outreach channel
+    Designers,
+    /// The website design pipeline: take a lead to design, report the design, put it online
+    #[command(subcommand)]
+    Design(WhatsappDesignCmd),
     /// Give a contact a name (shown instead of its WhatsApp profile name), or clear it
     Rename {
         /// Phone number, for example +27821234567
@@ -1943,11 +1979,80 @@ pub enum WhatsappCmd {
 }
 
 #[derive(Subcommand)]
+pub enum WhatsappDesignCmd {
+    /// Take the oldest lead waiting for you to design (designer agents). Prints its brief as
+    /// JSON, or {"contact": null} when nothing waits. Run it until it prints null
+    Next,
+    /// Report the finished design of a lead (designer agents)
+    Ready {
+        /// Phone number of the lead, for example +27821234567
+        contact: String,
+        /// The Claude Design canvas: https://claude.ai/artifact/<id> or
+        /// https://claude.ai/code/artifact/<id>
+        #[arg(long)]
+        canvas: String,
+    },
+    /// Report that a lead's design could not be made (designer agents)
+    Failed {
+        /// Phone number of the lead
+        contact: String,
+        /// Why, at most 500 characters
+        #[arg(long)]
+        reason: String,
+    },
+    /// Take the oldest approved design waiting for you to put online (designer agents).
+    /// Prints its brief with the canvas as JSON, or {"contact": null}
+    HostNext,
+    /// Report the site that is online (designer agents). The lead moves to Ready to Show
+    Hosted {
+        /// Phone number of the lead
+        contact: String,
+        /// The address of the site, https only
+        #[arg(long)]
+        site: String,
+    },
+    /// Report that a lead's design could not be put online (designer agents)
+    HostFailed {
+        /// Phone number of the lead
+        contact: String,
+        /// Why, at most 500 characters
+        #[arg(long)]
+        reason: String,
+    },
+    /// Approve a finished design so the designer puts it online (owner or admin)
+    Approve {
+        /// Phone number of the lead
+        contact: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum WhatsappTemplatesCmd {
     /// Get one template: body with its slots, buttons, category, language and approval state
     Get {
         /// Template name, Colony title, or a colony://template/<name>?lang=<code> link
         template: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum WhatsappQueueCmd {
+    /// Take approved messages that still wait out of the queue, by the industry of their lead.
+    /// They are never sent and cannot be put back. Only when the owner asks for it
+    Remove {
+        /// Keep this industry or vertical and take everything else out; repeat for each one.
+        /// Use the names exactly as `whatsapp queue` shows them
+        #[arg(long, conflicts_with_all = ["remove", "all"])]
+        keep: Vec<String>,
+        /// Take this industry or vertical out; repeat for each one
+        #[arg(long, conflicts_with = "all")]
+        remove: Vec<String>,
+        /// Take every waiting message out
+        #[arg(long)]
+        all: bool,
+        /// Only this approved batch
+        #[arg(long)]
+        batch: Option<String>,
     },
 }
 
@@ -4966,6 +5071,107 @@ mod tests {
         .is_ok());
     }
 
+    #[test]
+    fn whatsapp_design_commands_parse_with_the_global_compact_flag() {
+        // `--format` is a global flag: it goes before the subcommand and every design command
+        // accepts it.
+        let key = "ab".repeat(32);
+        for args in [
+            vec!["buzz", "--format", "compact", "whatsapp", "design", "next"],
+            vec![
+                "buzz",
+                "--format",
+                "compact",
+                "whatsapp",
+                "design",
+                "host-next",
+            ],
+            vec!["buzz", "--format", "compact", "whatsapp", "designers"],
+            vec![
+                "buzz",
+                "--format",
+                "compact",
+                "whatsapp",
+                "design",
+                "ready",
+                "+27821234567",
+                "--canvas",
+                "https://claude.ai/artifact/abc",
+            ],
+            vec![
+                "buzz",
+                "whatsapp",
+                "design",
+                "failed",
+                "+27821234567",
+                "--reason",
+                "No design",
+            ],
+            vec![
+                "buzz",
+                "whatsapp",
+                "design",
+                "hosted",
+                "+27821234567",
+                "--site",
+                "https://acme.signalstory.co.za",
+            ],
+            vec![
+                "buzz",
+                "whatsapp",
+                "design",
+                "host-failed",
+                "+27821234567",
+                "--reason",
+                "No DNS",
+            ],
+            vec!["buzz", "whatsapp", "design", "approve", "+27821234567"],
+            vec![
+                "buzz",
+                "whatsapp",
+                "stage",
+                "+27821234567",
+                "approved_for_design",
+                "--designer",
+                key.as_str(),
+                "--note",
+                "Open since 1998",
+                "--link",
+                "https://facebook.com/acme",
+                "--link",
+                "https://instagram.com/acme",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args.clone()).is_ok(), "{args:?}");
+        }
+        // The reason and the canvas are required.
+        assert!(
+            Cli::try_parse_from(["buzz", "whatsapp", "design", "failed", "+27821234567"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["buzz", "whatsapp", "design", "ready", "+27821234567"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["buzz", "whatsapp", "design", "hosted", "+27821234567"]).is_err()
+        );
+        let cli = Cli::try_parse_from([
+            "buzz",
+            "whatsapp",
+            "stage",
+            "+27821234567",
+            "approved_for_design",
+            "--link",
+            "a",
+            "--link",
+            "b",
+        ])
+        .expect("repeated --link parses");
+        assert!(matches!(
+            cli.command,
+            Cmd::Whatsapp(WhatsappCmd::Stage { ref link, .. }) if link.len() == 2
+        ));
+    }
+
     /// Raw shorthand `[auth,hex,,hex]` normalizes to strict JSON; the empty
     /// conditions field becomes `""`.
     #[test]
@@ -5503,7 +5709,7 @@ mod tests {
             ("upload", 1),
             ("users", 5),
             // Safety and unknown-send recovery are intentional owner-facing WhatsApp groups.
-            ("whatsapp", 15),
+            ("whatsapp", 19),
             ("work", 16),
             ("workflows", 8),
         ];

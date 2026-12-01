@@ -3,7 +3,6 @@ import { expect, test } from "@playwright/test";
 import { waitForAnimations } from "../helpers/animations";
 import { openSidebarGroup } from "../helpers/sidebarGroups";
 import { TEST_IDENTITIES, installMockBridge } from "../helpers/bridge";
-import { openAgentsDirectoryView } from "../helpers/agentWorkspace";
 import { expectUnreadBadgeCount } from "../helpers/unreadBadge";
 
 const DEFAULT_MOCK_PUBKEY = "deadbeef".repeat(8);
@@ -110,24 +109,6 @@ test.beforeEach(async ({ page }) => {
   await installMockBridge(page);
 });
 
-test("Activity keeps its selected highlight and agent route remains reachable", async ({
-  page,
-}) => {
-  await page.goto("/");
-
-  const activity = page.getByTestId("sidebar-activity-button");
-  await expect(activity).toHaveAttribute("data-active", "true");
-  await expect(activity).toHaveCSS("font-weight", "800");
-  await expect(
-    page
-      .getByTestId("app-sidebar")
-      .getByRole("button", { name: "Agent work", exact: true }),
-  ).toHaveCount(0);
-
-  await openAgentsDirectoryView(page);
-  await expect(page.getByTestId("agents-page-content")).toBeVisible();
-});
-
 test("primary navigation rows share the same inactive emphasis", async ({
   page,
 }) => {
@@ -136,11 +117,11 @@ test("primary navigation rows share the same inactive emphasis", async ({
   await openSidebarGroup(page, "company");
 
   const primaryMenu = page.getByTestId("sidebar-primary-menu");
-  // Today and Activity carry an icon.
-  const inactiveRows = [
+  // Activity carries an icon. The Today row is gone.
+  await expect(
     primaryMenu.getByRole("button", { name: "Today", exact: true }),
-    page.getByTestId("sidebar-activity-button"),
-  ];
+  ).toHaveCount(0);
+  const inactiveRows = [page.getByTestId("sidebar-activity-button")];
 
   for (const row of inactiveRows) {
     await expect(row).toHaveAttribute("data-active", "false");

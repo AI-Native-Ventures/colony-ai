@@ -8,7 +8,7 @@ import {
 } from "@/features/sidebar/ui/sidebarDestinations";
 import type { SidebarDmParticipant } from "@/features/sidebar/ui/SidebarSection";
 import type { Channel } from "@/shared/api/types";
-import { ActivityIcon, HashIcon, TodayIcon } from "@/shared/ui/colonyIcons";
+import { ActivityIcon, HashIcon } from "@/shared/ui/colonyIcons";
 
 type CollapsedDirectMessage = {
   channel: Channel;
@@ -24,12 +24,10 @@ type SidebarCollapsedNavProps = {
   directMessages: CollapsedDirectMessage[];
   homeBadgeCount: number;
   isActivityActive: boolean;
-  isTodayActive: boolean;
   hasUnreadChannels: boolean;
   onExpand: () => void;
   onSelectChannel: (channelId: string) => void;
   onSelectHome: () => void;
-  onSelectToday: () => void;
 };
 
 function CollapsedItem({
@@ -72,23 +70,13 @@ export function SidebarCollapsedNav({
   directMessages,
   homeBadgeCount,
   isActivityActive,
-  isTodayActive,
   hasUnreadChannels,
   onExpand,
   onSelectChannel,
   onSelectHome,
-  onSelectToday,
 }: SidebarCollapsedNavProps) {
   return (
     <div className="colony-collapsed-nav" data-testid="sidebar-collapsed-nav">
-      <CollapsedItem
-        active={isTodayActive}
-        ariaLabel="Today"
-        onClick={onSelectToday}
-        testId="sidebar-collapsed-today"
-      >
-        <TodayIcon size={20} />
-      </CollapsedItem>
       <CollapsedItem
         active={isActivityActive}
         ariaLabel={

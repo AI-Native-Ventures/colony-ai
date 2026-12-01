@@ -1,15 +1,18 @@
-//! WhatsApp outreach on the official Cloud API, one number per company.
+//! WhatsApp outreach on the official Cloud API, one or more numbers per company.
 //!
 //! Contract: `docs/whatsapp-outreach.md`. The relay is the only caller of the Graph send
 //! API; everything else reaches Meta through [`graph::GraphApi`].
 
 pub mod channel;
 pub mod connect;
+pub mod design;
 pub mod desk;
 pub mod graph;
 pub mod inbound;
 pub mod media;
+pub mod numbers;
 pub mod policy;
+pub mod queue;
 pub mod secrets;
 pub mod sender;
 

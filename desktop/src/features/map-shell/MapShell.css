@@ -23,7 +23,8 @@
 .map-shell-nav-button,
 .map-shell-map-button,
 .map-shell-icon-button,
-.map-shell-needs-button {
+.map-shell-needs-button,
+.map-shell-update-button {
   display: flex;
   align-items: center;
 }
@@ -57,6 +58,7 @@
 .map-shell-nav-button:focus-visible,
 .map-shell-icon-button:focus-visible,
 .map-shell-needs-button:focus-visible,
+.map-shell-update-button:focus-visible,
 .map-shell-chat-row:focus-visible {
   outline: 2px solid hsl(var(--colony-accent));
   outline-offset: 2px;
@@ -80,6 +82,42 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.map-shell-company-trigger {
+  position: relative;
+}
+
+/* The unread dot for other workspaces: it floats on a corner and never takes
+   room, so the button keeps its width and nothing beside it moves. */
+.map-shell-unread-dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: hsl(var(--colony-accent));
+  box-shadow: 0 0 0 2px hsl(var(--colony-surface));
+  pointer-events: none;
+}
+
+.map-shell-unread-dot-trigger {
+  top: -1px;
+  left: 31px;
+}
+
+.map-shell-map-button {
+  position: relative;
+}
+
+/* On the button's own corner, clear of the map mark's dots. */
+.map-shell-unread-dot-map {
+  top: 2px;
+  right: 2px;
+}
+
+.map-shell-unread-dot-choice {
+  top: -3px;
+  right: -3px;
 }
 
 .map-shell-company-name {
@@ -218,8 +256,7 @@
 }
 
 .map-shell-chat-dot,
-.map-shell-channel-dot,
-.map-shell-bell-dot {
+.map-shell-channel-dot {
   position: absolute;
   width: 8px;
   height: 8px;
@@ -258,13 +295,6 @@
   stroke-width: 2.1;
 }
 
-.map-shell-bell-dot {
-  top: 9px;
-  right: 9px;
-  background: hsl(var(--colony-need));
-  box-shadow: 0 0 0 2px hsl(var(--colony-surface));
-}
-
 .map-shell-needs-button {
   box-sizing: border-box;
   height: 44px;
@@ -285,6 +315,34 @@
 .map-shell-needs-button[data-empty="true"] {
   background: hsl(var(--colony-track));
   color: hsl(var(--colony-muted));
+}
+
+/* The update prompt: the sidebar card's place in a layout with no sidebar. */
+.map-shell-update-button {
+  box-sizing: border-box;
+  height: 44px;
+  flex: none;
+  justify-content: center;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 12px;
+  background: hsl(var(--colony-accent-soft));
+  color: hsl(var(--colony-accent));
+  cursor: pointer;
+  font: inherit;
+  font-size: calc(15 * var(--colony-px));
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.map-shell-update-button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.map-shell-update-button[data-state="error"] {
+  background: hsl(var(--colony-track));
+  color: hsl(var(--colony-fg));
 }
 
 .map-shell-avatar-trigger {
@@ -379,6 +437,14 @@
   overscroll-behavior: contain;
 }
 
+/* The team sits above the customers, with a rule between the two. */
+.map-shell-chats-divider {
+  height: 1px;
+  margin: 8px 8px 10px;
+  border: 0;
+  background: hsl(var(--colony-border));
+}
+
 .map-shell-group-heading {
   margin: 8px 0 6px 8px;
   color: hsl(var(--colony-muted));
@@ -387,6 +453,47 @@
   letter-spacing: 0.09em;
   line-height: 1.2;
   text-transform: uppercase;
+}
+
+/* A control on a group heading's own line: it floats at the right edge, centred on the
+   same line as the rows' "more" buttons below, and adds no row. */
+.map-shell-group-heading-row {
+  position: relative;
+}
+
+.map-shell-heading-plus {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: hsl(var(--colony-muted-fg));
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.map-shell-heading-plus > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.map-shell-heading-plus:hover,
+.map-shell-heading-plus:focus-visible {
+  background: hsl(var(--colony-hover));
+  color: hsl(var(--colony-fg));
+}
+
+/* In the phone sheet the control is a full finger wide. */
+.map-shell-mobile-sheet .map-shell-heading-plus {
+  right: 0;
+  width: 44px;
+  height: 44px;
 }
 
 .map-shell-chat-row {
@@ -471,6 +578,150 @@
   text-align: center;
 }
 
+/* A chat that can be removed: the row, and beside it (never inside it) the control that
+   removes it. The control waits out of sight until the row is pointed at or reached by
+   keyboard; where there is no pointer to hover with, it is always there. */
+.map-shell-chat-item {
+  position: relative;
+}
+
+.map-shell-chat-row + .map-shell-chat-item,
+.map-shell-chat-item + .map-shell-chat-item,
+.map-shell-chat-item + .map-shell-chat-row {
+  margin-top: 2px;
+}
+
+.map-shell-chat-remove {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: hsl(var(--colony-surface));
+  color: hsl(var(--colony-muted-fg));
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease;
+}
+
+.map-shell-chat-item:hover .map-shell-chat-remove,
+.map-shell-chat-item:focus-within .map-shell-chat-remove {
+  opacity: 1;
+}
+
+.map-shell-chat-remove:hover,
+.map-shell-chat-remove:focus-visible {
+  background: hsl(var(--colony-hover));
+  color: hsl(var(--colony-fg));
+}
+
+/* The unread count gives way to the control instead of sitting under it. */
+.map-shell-chat-item:hover .map-shell-count,
+.map-shell-chat-item:focus-within .map-shell-count {
+  visibility: hidden;
+}
+
+@media (hover: none) {
+  .map-shell-chat-item .map-shell-chat-row {
+    padding-right: 52px;
+  }
+
+  .map-shell-chat-remove {
+    opacity: 1;
+  }
+
+  .map-shell-chat-item:hover .map-shell-count,
+  .map-shell-chat-item:focus-within .map-shell-count {
+    visibility: visible;
+  }
+}
+
+/* A row with a menu: the "more" control sits beside the row (never in it), left of the
+   remove control on a chat. Its room is always reserved, so nothing shifts when the
+   controls appear and the unread count stays readable beside them. */
+.map-shell-chat-item[data-has-menu] .map-shell-chat-row {
+  padding-right: 44px;
+}
+
+.map-shell-chat-item[data-has-menu][data-removable] .map-shell-chat-row {
+  padding-right: 80px;
+}
+
+.map-shell-chat-more {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: hsl(var(--colony-surface));
+  color: hsl(var(--colony-muted-fg));
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease;
+}
+
+.map-shell-chat-item[data-removable] .map-shell-chat-more {
+  right: 42px;
+}
+
+.map-shell-chat-more > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.map-shell-chat-item:hover .map-shell-chat-more,
+.map-shell-chat-item:focus-within .map-shell-chat-more,
+.map-shell-chat-item[data-state="open"] .map-shell-chat-more {
+  opacity: 1;
+}
+
+.map-shell-chat-more:hover,
+.map-shell-chat-more:focus-visible {
+  background: hsl(var(--colony-hover));
+  color: hsl(var(--colony-fg));
+}
+
+/* The count stays put beside the controls on a row that has a menu. */
+.map-shell-chat-item[data-has-menu]:hover .map-shell-count,
+.map-shell-chat-item[data-has-menu]:focus-within .map-shell-count {
+  visibility: visible;
+}
+
+/* Muted, as the sidebar shows it: a bell-off mark, and a quieter row unless unread. */
+.map-shell-muted-mark {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: hsl(var(--colony-muted-fg));
+  opacity: 0.7;
+}
+
+.map-shell-chat-row[data-muted="true"]:not([data-unread="true"]) {
+  opacity: 0.5;
+}
+
+.dark .map-shell-chat-row[data-muted="true"]:not([data-unread="true"]) {
+  opacity: 0.45;
+}
+
+@media (hover: none) {
+  .map-shell-chat-more {
+    opacity: 1;
+  }
+}
+
 .map-shell-empty {
   padding: 4px 8px 8px;
   color: hsl(var(--colony-muted));
@@ -491,6 +742,12 @@
 
 .map-shell-mobile-sheet button {
   min-height: 44px;
+}
+
+/* A full sheet scrolls. Nothing in it is squeezed to make room: the Close button used to
+   shrink below a finger's width once the team list grew. */
+.map-shell-mobile-sheet > * {
+  flex-shrink: 0;
 }
 
 .map-shell-mobile-sheet > button {
@@ -556,6 +813,52 @@
   padding-bottom: 4px;
 }
 
+/* In the phone sheet every control is a full finger wide and tall, and always shown. */
+.map-shell-mobile-chats .map-shell-chat-item .map-shell-chat-row {
+  padding-right: 56px;
+}
+
+.map-shell-mobile-chats .map-shell-chat-remove {
+  right: 0;
+  width: 44px;
+  height: 44px;
+  opacity: 1;
+}
+
+.map-shell-mobile-chats .map-shell-chat-item:hover .map-shell-count,
+.map-shell-mobile-chats .map-shell-chat-item:focus-within .map-shell-count {
+  visibility: visible;
+}
+
+/* The row menu's control in the phone sheet: a full finger wide, always shown, and the
+   room for it reserved beside the remove control. */
+.map-shell-mobile-chats .map-shell-chat-item[data-has-menu] .map-shell-chat-row,
+.map-shell-mobile-channels
+  .map-shell-chat-item[data-has-menu]
+  .map-shell-chat-row {
+  padding-right: 56px;
+}
+
+.map-shell-mobile-chats
+  .map-shell-chat-item[data-has-menu][data-removable]
+  .map-shell-chat-row {
+  padding-right: 100px;
+}
+
+.map-shell-mobile-chats .map-shell-chat-more,
+.map-shell-mobile-channels .map-shell-chat-more {
+  right: 0;
+  width: 44px;
+  height: 44px;
+  opacity: 1;
+}
+
+.map-shell-mobile-chats
+  .map-shell-chat-item[data-removable]
+  .map-shell-chat-more {
+  right: 44px;
+}
+
 .map-shell-mobile-account {
   display: flex;
   min-height: 44px;
@@ -608,13 +911,19 @@
     overflow: hidden;
   }
 
-  .map-shell-map-button > span,
-  .map-shell-map-button > svg:last-child {
+  .map-shell-map-button > span:not(.map-shell-unread-dot),
+  .map-shell-map-button > svg:last-of-type {
     display: none;
   }
 
   .map-shell-needs-button {
     max-width: 160px;
+    height: 44px;
+    padding: 0 12px;
+    font-size: calc(13 * var(--colony-px));
+  }
+
+  .map-shell-update-button {
     height: 44px;
     padding: 0 12px;
     font-size: calc(13 * var(--colony-px));

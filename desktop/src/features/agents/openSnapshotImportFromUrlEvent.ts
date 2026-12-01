@@ -1,12 +1,13 @@
 /**
  * App-level event that routes a verified snapshot attachment (fetched
- * in-memory from a timeline card) to the existing AgentsView importer.
+ * in-memory from a timeline card) to the app-level importer
+ * (RequestedSnapshotImportDialog).
  *
  * Pattern mirrors openCreateAgentEvent.ts: a module-level pending payload
  * is set by the requester (the AgentSnapshotCard), consumed exactly once by
- * AgentsView when it mounts or is navigated to, and cleared on consumption
- * or cancel.  No localStorage, no React context — just a module-scoped
- * pending value + a window event for live navigation.
+ * the app-level importer, and cleared on consumption or cancel. No
+ * localStorage, no React context, just a module-scoped pending value + a
+ * window event.
  */
 
 export type PendingSnapshotImport = {
@@ -36,7 +37,7 @@ export function requestOpenSnapshotImport(payload: PendingSnapshotImport) {
 }
 
 /**
- * Consume and clear the pending import — call this in AgentsView's useEffect.
+ * Consume and clear the pending import. Call this in the importer's useEffect.
  * Returns the payload if one was waiting, null otherwise.
  */
 export function consumePendingSnapshotImport(): PendingSnapshotImport | null {
@@ -46,8 +47,8 @@ export function consumePendingSnapshotImport(): PendingSnapshotImport | null {
 }
 
 /**
- * Subscribe to the snapshot-import event — call this in AgentsView's useEffect
- * to handle navigations that happen while the view is already mounted.
+ * Subscribe to the snapshot-import event, for imports requested while the
+ * importer is already mounted.
  */
 export function subscribeSnapshotImport(
   handler: (payload: PendingSnapshotImport) => void,

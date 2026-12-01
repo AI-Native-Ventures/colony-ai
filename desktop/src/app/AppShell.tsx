@@ -31,7 +31,8 @@ import { useChannelActivityProjection } from "@/app/useChannelActivityProjection
 import { useTauriWindowDrag } from "@/app/useTauriWindowDrag";
 import { MapShell } from "@/features/map-shell/MapShell";
 import { MapShellDialogs } from "@/features/map-shell/MapShellDialogs";
-import { useMapShellEnabled } from "@/features/map-shell/useMapShellEnabled";
+import { MapShellLaunchFrame } from "@/features/map-shell/MapShellLaunchFrame";
+import { useMapShellLaunchState } from "@/features/map-shell/useMapShellEnabled";
 import { useWebviewZoomShortcuts } from "@/app/useWebviewZoomShortcuts";
 import {
   channelsQueryKey,
@@ -55,11 +56,14 @@ import { useAgentsDataRefresh } from "@/features/agents/lib/useAgentsDataRefresh
 import { useManagedAgentRuntimeReconciliation } from "@/features/agents/useManagedAgentRuntimeReconciliation";
 import { useAutoRestartPolicy } from "@/features/agents/lib/useAutoRestartPolicy";
 import { useCofounderScoutKeepAlive } from "@/features/cofounder/useCofounderScoutKeepAlive";
+import { useCloudBundleSync } from "@/features/agents/placement/useCloudBundleSync";
+import { usePlacementSync } from "@/features/agents/placement/usePlacementSync";
 import { useMentionReconciler } from "@/features/messages/ui/useMentionReconciler";
 import { usePersonaSync } from "@/features/agents/lib/usePersonaSync";
 import { useAgentObserverIngestion } from "@/features/agents/useAgentObserverIngestion";
 import { AgentManagementDialogs } from "@/features/agents/ui/AgentManagementDialogs";
 import { RequestedAgentCreateDialogs } from "@/features/agents/ui/RequestedAgentCreateDialogs";
+import { RequestedSnapshotImportDialog } from "@/features/agents/ui/RequestedSnapshotImportDialog";
 import {
   usePresenceSession,
   usePresenceSubscription,
@@ -127,7 +131,9 @@ export function AppShell() {
   const location = useLocation();
   const isNarrowWindow = useIsMobile();
   const isMapCanvasNarrow = useMediaBreakpoint(701);
-  const mapShellEnabled = useMapShellEnabled();
+  const mapShellLaunchState = useMapShellLaunchState();
+  const mapShellEnabled = mapShellLaunchState === "map";
+  const mapShellLaunchPending = mapShellLaunchState === "loading";
   const { selectedChannelId, selectedView } = React.useMemo(
     () => deriveShellRoute(location.pathname),
     [location.pathname],
@@ -171,14 +177,9 @@ export function AppShell() {
   const {
     goChannel,
     goHome,
-    goActivity,
-    goPower,
     goNewMessage,
-    goAgents,
     goTeam,
     goClients,
-    goWork,
-    goToday,
     goNeedsYou,
     goSettings,
     closeSettings,
@@ -243,6 +244,12 @@ export function AppShell() {
   // The relay-side check that no mention to a local agent goes unanswered,
   // whatever the send path did (GATE-303), and the catch-up at launch.
   useMentionReconciler();
+  // Where each agent works (This Mac or the cloud): keeps this Mac from running
+  // a second copy of an agent that works in the cloud.
+  usePlacementSync();
+  // Makes this Mac's agents cloud-ready in the background, when the relay says
+  // this account may use cloud agents.
+  useCloudBundleSync();
   // Co-founder mode starts Scout by itself: the owner never messages it first.
   useCofounderScoutKeepAlive();
   // Owner-global observer ingestion: receives + decrypts agent observer
@@ -489,9 +496,8 @@ export function AppShell() {
       notificationSettings.settings,
       notificationSettings.setDesktopEnabled,
       true,
-      mapShellEnabled
-        ? location.pathname === "/activity"
-        : selectedView === "home" && !settingsOpen,
+      // The map shell has no activity feed to be looking at.
+      mapShellEnabled ? false : selectedView === "home" && !settingsOpen,
       getChannelReadAt,
       readStateVersion,
       highPriorityUnreadChannelIds,
@@ -610,19 +616,21 @@ export function AppShell() {
     [handleCreateChannel, getCreateSuccess],
   );
 
+  /** Resolves whether the chat was taken out, so a caller can say when it was not. */
   const handleHideDm = React.useCallback(
-    async (channelId: string) => {
+    async (channelId: string): Promise<boolean> => {
       try {
         await hideDmMutation.mutateAsync(channelId);
       } catch {
-        return;
+        return false;
       }
 
       if (selectedChannelId === channelId) {
         void goHome();
       }
+      return true;
     },
-    [goHome, hideDmMutation, selectedChannelId],
+    [goHome, hideDmMutation.mutateAsync, selectedChannelId],
   );
   const handleOpenSettings = React.useCallback(
     (section: SettingsSection = DEFAULT_SETTINGS_SECTION) => {
@@ -675,8 +683,6 @@ export function AppShell() {
       currentChannelId={selectedChannelId}
       currentPubkey={identityQuery.data?.pubkey}
       fallbackDisplayName={identityQuery.data?.displayName}
-      homeBadgeCount={homeBadgeCount}
-      onActivity={() => void goActivity()}
       onBrowseChannels={handleOpenBrowseChannels}
       onClients={() => void goClients()}
       onCopyWorkspaceLink={() => {
@@ -692,6 +698,7 @@ export function AppShell() {
       onInvitePeople={() => handleOpenSettings("community-members")}
       onJoinWorkspace={() => openWorkspaceDialog("join")}
       onNeedsYou={() => void goNeedsYou()}
+      onNewMessage={() => void goNewMessage()}
       onOpenChannel={handleSidebarChannelSelect}
       onOpenResult={handleOpenSearchResult}
       onOpenSearch={handleOpenSearch}
@@ -699,7 +706,17 @@ export function AppShell() {
       onOpenUser={handleOpenUser}
       onOpenWhatsAppContact={handleOpenWhatsAppContact}
       onOpenWorkspaceSettings={openWorkspaceSettings}
-      onPower={() => void goPower()}
+      onRemoveChat={handleHideDm}
+      rowActions={{
+        mutedChannelIds,
+        starredChannelIds,
+        onMuteChannel: muteChannel,
+        onUnmuteChannel: unmuteChannel,
+        onStarChannel: starChannel,
+        onUnstarChannel: unstarChannel,
+        onMarkChannelRead: markChannelRead,
+        onMarkChannelUnread: markChannelUnread,
+      }}
       onSendFeedback={() => setIsSendFeedbackOpen(true)}
       onSetPresenceStatus={(status) => presenceSession.setStatus(status)}
       onSetUserStatus={setUserStatusMutation.mutate}
@@ -835,7 +852,11 @@ export function AppShell() {
             onOpenSettings: handleOpenSettings,
           }}
         >
-          <AppShellFrame>
+          <AppShellFrame
+            pendingContent={
+              mapShellLaunchPending ? <MapShellLaunchFrame /> : undefined
+            }
+          >
             {hasCommunityRail ? (
               <CommunityRail
                 activeCommunityId={communitiesHook.activeCommunity?.id ?? null}
@@ -850,15 +871,10 @@ export function AppShell() {
               className="relative z-10 min-h-0 min-w-0 flex-1 flex-col overflow-visible"
               data-colony-workspace-route={
                 !settingsOpen &&
-                (location.pathname === "/today" ||
-                  location.pathname.startsWith("/today/") ||
+                (location.pathname.startsWith("/today/") ||
                   location.pathname.startsWith("/navigation/") ||
                   selectedView === "channel" ||
-                  selectedView === "pins" ||
-                  // Commitment and tracking screens under /work still draw
-                  // their own header; the work list and a work item do not.
-                  (selectedView === "work" &&
-                    location.pathname.split("/").filter(Boolean).length > 2))
+                  selectedView === "pins")
                   ? "true"
                   : undefined
               }
@@ -894,7 +910,6 @@ export function AppShell() {
                         errorMessage={channelsErrorDisplay}
                         fallbackDisplayName={identityQuery.data?.displayName}
                         homeBadgeCount={homeBadgeCount}
-                        isPowerActive={location.pathname === "/power"}
                         addCommunityPrefill={addCommunityDialog.prefill}
                         isAddCommunityOpen={addCommunityDialog.open}
                         workspaceDialogMode={workspaceDialogMode}
@@ -935,8 +950,6 @@ export function AppShell() {
                           const directMessage = await openDm({ pubkeys });
                           await goChannel(directMessage.id);
                         }}
-                        onSelectToday={() => void goToday()}
-                        onSelectPower={() => void goPower()}
                         onSelectChannel={handleSidebarChannelSelect}
                         onOpenSearchResult={handleOpenSearchResult}
                         searchChannels={channels}
@@ -945,10 +958,8 @@ export function AppShell() {
                           scopeSearchFocusRequest,
                         ]}
                         onSelectHome={() => void goHome()}
-                        onSelectAgents={() => void goAgents()}
                         onSelectTeam={() => void goTeam()}
                         onSelectClients={() => void goClients()}
-                        onSelectWork={() => void goWork()}
                         onSelectSettings={handleOpenSettings}
                         onSetPresenceStatus={(status) =>
                           presenceSession.setStatus(status)
@@ -962,9 +973,6 @@ export function AppShell() {
                         }
                         profile={profileQuery.data}
                         showSidebarCollapseButton
-                        suppressTodaySelection={location.pathname.startsWith(
-                          "/navigation/",
-                        )}
                         selfUserStatus={
                           deferredPubkey
                             ? (visibleUserStatus(
@@ -1079,6 +1087,7 @@ export function AppShell() {
                   />
                 ) : null}
                 <RequestedAgentCreateDialogs />
+                <RequestedSnapshotImportDialog />
                 <AgentManagementDialogs />
                 <AppShellOverlays
                   activeChannel={managedChannel}

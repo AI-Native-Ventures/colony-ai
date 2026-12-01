@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
+import { openChannel } from "../helpers/shell";
 
 const THEMES = ["buzz", "catppuccin-mocha"] as const;
 
@@ -71,7 +72,7 @@ for (const theme of THEMES) {
     });
     await page.goto("/");
 
-    await page.getByTestId("channel-random").click();
+    await openChannel(page, "random");
     await page.getByTestId("channel-members-trigger").hover();
     const simpleTooltip = page.getByRole("tooltip");
     await expect(simpleTooltip).toHaveText("Channel members");
@@ -115,7 +116,7 @@ for (const theme of THEMES) {
     await seedTheme(page, theme);
     await installMockBridge(page);
     await page.goto("/");
-    await page.getByTestId("channel-general").click();
+    await openChannel(page, "general");
     const channelId = "9a1657ac-f7aa-5db0-b632-d8bbeb6dfb50";
     const links = [
       `buzz://channel/${channelId}`,

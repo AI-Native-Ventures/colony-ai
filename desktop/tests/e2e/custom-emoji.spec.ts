@@ -4,6 +4,7 @@ import * as path from "node:path";
 
 import { installMockBridge } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
+import { openChannel } from "../helpers/shell";
 
 // Custom-emoji end-to-end guard.
 //
@@ -45,7 +46,7 @@ async function waitForMockLiveSubscription(
 
 async function openGeneral(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 }
@@ -343,7 +344,7 @@ test("emoji picker keeps Frequently used live within the app session", async ({
     window.localStorage.removeItem("emoji-mart.last");
   });
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 

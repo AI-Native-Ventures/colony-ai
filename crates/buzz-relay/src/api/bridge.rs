@@ -1112,16 +1112,81 @@ pub async fn query_events(
         Ok(_) => {
             tracing::info!(pubkey = %pubkey_hex, route = "/query", status = 200u16, "HTTP bridge request");
         }
-        Err((status, _)) => {
-            tracing::warn!(
-                pubkey = %pubkey_hex,
-                route = "/query",
-                status = status.as_u16(),
-                "HTTP bridge request"
-            );
+        Err((status, Json(body))) => {
+            log_query_error(&pubkey_hex, *status, body);
         }
     }
     result
+}
+
+fn log_query_error(pubkey_hex: &str, status: StatusCode, body: &Value) {
+    let error_text = body
+        .get("error")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("unspecified bridge error");
+    tracing::warn!(
+        pubkey = %pubkey_hex,
+        route = "/query",
+        status = status.as_u16(),
+        error = error_text,
+        "HTTP bridge request"
+    );
+}
+
+#[cfg(test)]
+mod query_error_log_tests {
+    use super::log_query_error;
+    use axum::http::StatusCode;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    struct BufferWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for BufferWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuffer {
+        type Writer = BufferWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            BufferWriter(Arc::clone(&self.0))
+        }
+    }
+
+    #[test]
+    fn query_warning_includes_bridge_error_text() {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(SharedBuffer(Arc::clone(&buffer)))
+            .with_ansi(false)
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_query_error(
+                "0123456789abcdef",
+                StatusCode::BAD_REQUEST,
+                &json!({"error": "too many filters: maximum is 10"}),
+            );
+        });
+
+        let log = String::from_utf8(buffer.lock().unwrap().clone()).unwrap_or_default();
+        assert!(
+            log.contains("too many filters: maximum is 10"),
+            "query warning omitted the bridge error text: {log}"
+        );
+    }
 }
 
 /// Filter execution for [`query_events`], run once NIP-98 auth succeeds.

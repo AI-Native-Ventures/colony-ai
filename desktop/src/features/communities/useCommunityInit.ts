@@ -4,6 +4,7 @@ import { isMacPlatform } from "@/shared/lib/platform";
 
 import { relayClient } from "@/shared/api/relayClient";
 import { resetRateLimitGate } from "@/shared/api/relayRateLimitGate";
+import { resetRelayHttpRequestGate } from "@/shared/api/relayHttpRequestGate";
 import { resetRelayWebSocketOperationPacer } from "@/shared/api/relayWebSocketOperationPacer";
 import {
   autoConnectDefaultRelayEnabled,
@@ -41,8 +42,10 @@ import {
 import { resetAgentRuntimeSwitchState } from "@/features/agents/agentRuntimeSwitchStore";
 import { resetAgentStartWatches } from "@/features/agents/agentStartWatch";
 import { resetMentionReconciler } from "@/features/agents/mentionReconcilerHandle";
+import { resetPlacementStore } from "@/features/agents/placement/placementStore";
 import { resetScoutStartState } from "@/features/cofounder/scoutKeepAlive";
 import { resetCompanyMapOpenPart } from "@/features/cofounder/companyMapOpenPart";
+import { resetPrebuiltHireRunFence } from "@/features/cofounder/prebuiltHireRunFence";
 import { setStartFloorLookup } from "@/features/agents/startFloorLookup";
 import { resetAgentWorkingSignal } from "@/features/agents/agentWorkingSignal";
 import { resetAgentObserverStore } from "@/features/agents/observerRelayStore";
@@ -62,6 +65,7 @@ import { initWorkAreaStore } from "@/features/workarea/dock/workAreaStore";
 import { resetWorkAreaState } from "@/features/workarea/dock/resetWorkAreaState";
 import { resetMembershipDenialGate } from "./membershipDenialGate";
 import { resetWhatsAppUnknownMessageStateWarning } from "@/features/whatsapp-outreach/whatsappOutreachModels";
+import { resetWhatsAppContactLoads } from "@/features/whatsapp-outreach/whatsappOutreachApi";
 
 import {
   initFirstCommunity,
@@ -86,6 +90,8 @@ async function resetCommunityState({
   resetRelayWebSocketOperationPacer();
   await resetNavigationDeepLinkDrain();
   resetRateLimitGate();
+  resetRelayHttpRequestGate();
+  resetWhatsAppContactLoads();
   clearAllDrafts();
   resetAgentObserverStore();
   resetActiveAgentTurnsStore();
@@ -96,10 +102,13 @@ async function resetCommunityState({
   // from reaching the next one.
   resetAgentStartWatches();
   resetMentionReconciler();
+  // Where each agent works is the relay's word for this community only.
+  resetPlacementStore();
   // The Scout start state (failures, back-off) belongs to the community it was
   // counted in.
   resetScoutStartState();
   resetCompanyMapOpenPart();
+  resetPrebuiltHireRunFence();
   setStartFloorLookup(null);
   if (isTauri() && isMacPlatform()) {
     void clearTrayAgentActivity();
@@ -126,14 +135,14 @@ async function resetCommunityState({
   // Welcome provisioning flights are keyed by relay and starter persona and
   // self-clean on settlement. Preserve their guard across A-to-B-to-A switches
   // so re-entering a community cannot create a second Scout during a live flight.
-  // Intentionally NOT reset: the in-flight detached agent-start map
-  // (`useDetachedAgentStart`). Its entries are keyed by the scope each start
-  // asserts (relay URL + signer + agent pubkey), so they cannot leak into the
-  // new community, and they self-clean when the start settles. Clearing them
-  // here is what permitted the A→B→A duplicate provider deploy: the backend's
-  // scope assertion is a current-state check, so a start held across a
-  // round-trip is valid again once A is re-applied — the map entry is its only
-  // duplicate guard.
+  // Intentionally NOT reset: the in-flight detached agent-start maps
+  // (`useDetachedAgentStart` and `prebuiltHireStartup`). Their entries are
+  // keyed by the scope each start asserts (community, relay URL, signer, and
+  // agent pubkey), so they cannot leak into the new community, and they
+  // self-clean when the start settles. Clearing them here is what permitted
+  // the A-to-B-to-A duplicate provider deploy: the backend's scope assertion
+  // is a current-state check, so a start held across a round trip is valid
+  // again once A is re-applied and the map entry is its only duplicate guard.
   resetDetachedToastScope();
   clearSearchHitEventCache();
   clearMarkdownNodeCache();

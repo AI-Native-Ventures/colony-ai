@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
-import { selectSettingsSection } from "../helpers/settings";
+import { openChannel } from "../helpers/shell";
 
 const SHORTCODE = "buzz";
 
@@ -23,7 +23,7 @@ test.beforeEach(async ({ page }) => {
 
 test("composer renders a custom emoji inline", async ({ page }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   const input = page.getByTestId("message-input");
@@ -32,45 +32,11 @@ test("composer renders a custom emoji inline", async ({ page }) => {
   await expect(input.locator("img[data-custom-emoji]")).toHaveCount(1);
 });
 
-test("settings card keeps owner emoji removable and community emoji read-only", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await page.getByTestId("open-settings").click();
-  await page.getByTestId("profile-popover-settings").click();
-  await expect(page.getByTestId("settings-view")).toBeVisible();
-  await selectSettingsSection(page, "custom-emoji");
-
-  // The mock identity owns :buzz: (removable); :narf: belongs to another
-  // member (read-only, no trash button).
-  const card = page.getByTestId("settings-custom-emoji");
-  await expect(card).toContainText("Shared marks for your business.");
-  const mine = card.getByTestId("custom-emoji-mine");
-  await expect(mine.getByRole("heading", { name: "Your emoji" })).toBeVisible();
-  await expect(mine).toContainText(":buzz:");
-  await expect(
-    mine.getByRole("button", { name: "Remove :buzz:" }),
-  ).toBeVisible();
-  const mineBounds = await mine.boundingBox();
-  const formBounds = await card.locator("form").boundingBox();
-  if (!mineBounds || !formBounds) {
-    throw new Error("Emoji list and upload form should both be visible.");
-  }
-  expect(mineBounds.y).toBeLessThan(formBounds.y);
-
-  const community = card.getByTestId("custom-emoji-community");
-  await expect(community).toContainText(":narf:");
-  // No remove button for someone else's emoji.
-  await expect(
-    community.getByRole("button", { name: /^Remove :/ }),
-  ).toHaveCount(0);
-});
-
 test("message list renders inline and emoji-only messages with Slack-style emoji sizing", async ({
   page,
 }) => {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   const input = page.getByTestId("message-input");

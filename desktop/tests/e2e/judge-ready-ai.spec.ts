@@ -6,6 +6,7 @@ import {
   seedActiveIdentity,
   startR17AccountAuth,
 } from "../helpers/onboarding";
+import { appReady } from "../helpers/shell";
 
 // C3-JUDGE-AI: a person with no AI tools signs in and never sees Connect when
 // the relay says their account uses the Colony Agent for free. Every other
@@ -193,7 +194,7 @@ test.describe("free Colony AI for judges", () => {
       (await commandPayloads(page, "test_onboarding_connection"))[0].payload,
     ).toMatchObject({ relayUrl: created.relayUrl });
     // The real first reply from the gateway reaches Scout's Welcome thread.
-    await expect(page.getByTestId("app-sidebar")).toBeVisible();
+    await appReady(page);
     await expect(page.getByText(reply).first()).toBeVisible();
   });
 

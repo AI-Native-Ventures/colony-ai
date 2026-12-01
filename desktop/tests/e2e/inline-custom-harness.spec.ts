@@ -19,8 +19,7 @@ import { expect, test } from "@playwright/test";
 import { installMockBridge } from "../helpers/bridge";
 import {
   openAgentProfilePanel,
-  openAgentsDirectoryView,
-  openPersonaProfilePanel,
+  openCreateAgentDialog,
 } from "../helpers/agentWorkspace";
 
 const ADD_ENTRY = "Add custom harness…";
@@ -53,8 +52,7 @@ async function registerHarness(page: Page) {
 /** Open the create-agent dialog (AgentDefinitionDialog, create mode). */
 async function openCreateDialog(page: Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openAgentsDirectoryView(page);
-  await page.getByTestId("agent-add-button").click();
+  await openCreateAgentDialog(page);
   const dialog = page.getByTestId("persona-dialog");
   await expect(dialog).toBeVisible({ timeout: 10_000 });
   await dialog.getByRole("tab", { name: "Customize for this agent" }).click();
@@ -62,10 +60,10 @@ async function openCreateDialog(page: Page) {
 }
 
 /** Open the edit dialog for a saved definition (same dialog, edit mode). */
-async function openDefinitionEditDialog(page: Page, personaId: string) {
+async function openDefinitionEditDialog(page: Page, agentPubkey: string) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openAgentsDirectoryView(page);
-  await openPersonaProfilePanel(page, personaId);
+  // A persona-linked agent's Edit action opens its definition editor.
+  await openAgentProfilePanel(page, agentPubkey);
   await page.getByTestId("user-profile-edit-agent").click();
   const dialog = page.getByTestId("persona-dialog");
   await expect(dialog).toBeVisible({ timeout: 10_000 });
@@ -126,7 +124,17 @@ test.describe("inline add custom harness", () => {
   test("definition edit dialog registers a harness inline and selects it", async ({
     page,
   }) => {
+    const linkedPubkey = "ab".repeat(32);
     await installMockBridge(page, {
+      managedAgents: [
+        {
+          pubkey: linkedPubkey,
+          name: "Editable Agent",
+          personaId: "persona-editable-e2e",
+          status: "stopped",
+          channelNames: ["agents"],
+        },
+      ],
       personas: [
         {
           id: "persona-editable-e2e",
@@ -135,7 +143,7 @@ test.describe("inline add custom harness", () => {
         },
       ],
     });
-    const dialog = await openDefinitionEditDialog(page, "persona-editable-e2e");
+    const dialog = await openDefinitionEditDialog(page, linkedPubkey);
 
     const harness = dialog.locator("#persona-runtime");
     await openDropdown(harness);
@@ -166,7 +174,6 @@ test.describe("inline add custom harness", () => {
     });
 
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await openAgentsDirectoryView(page);
     await openAgentProfilePanel(page, instancePubkey);
     await page.getByTestId("user-profile-edit-agent").click();
     await expect(page.getByTestId("edit-agent-dialog")).toBeVisible({

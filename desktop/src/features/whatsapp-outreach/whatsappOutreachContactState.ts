@@ -117,6 +117,9 @@ export function contactWithThreadDetails(
       contact.businessStopReason ?? threadContact?.businessStopReason ?? null,
     leadId:
       contact.leadId ?? threadContact?.leadId ?? pendingBatchLeadId ?? null,
+    // The thread is read more often than the list, so its number is the newer answer.
+    numberId: threadContact?.numberId ?? contact.numberId,
+    fromNumber: threadContact?.fromNumber ?? contact.fromNumber,
   };
 }
 

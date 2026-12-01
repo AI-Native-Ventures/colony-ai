@@ -330,6 +330,35 @@ export async function fetchCompanyJobHireIntent(
   return newest ? parseCompanyJobHireIntent(newest, relaySelf) : null;
 }
 
+/** Reads the bounded set of current relay-authored hire-intent heads. */
+export async function fetchCompanyJobHireIntents(): Promise<CompanyJobHireIntent[]> {
+  const relaySelf = await getRelaySelf();
+  if (!relaySelf) {
+    throw new Error("This relay does not advertise a signing identity.");
+  }
+  const events = await relayClient.fetchEvents({
+    kinds: [KIND_COMPANY_JOB_HEAD],
+    authors: [relaySelf],
+    limit: 500,
+  });
+  const newestFirst = [...events].sort(
+    (first, second) =>
+      second.created_at - first.created_at || first.id.localeCompare(second.id),
+  );
+  const seen = new Set<string>();
+  const intents: CompanyJobHireIntent[] = [];
+  for (const event of newestFirst) {
+    const dTag = dTagOf(event);
+    if (!dTag.startsWith(COMPANY_JOB_HIRE_D_TAG_PREFIX) || seen.has(dTag)) {
+      continue;
+    }
+    seen.add(dTag);
+    const intent = parseCompanyJobHireIntent(event, relaySelf);
+    if (intent) intents.push(intent);
+  }
+  return intents;
+}
+
 /** Fetches job heads only after the relay has advertised their additive protocol. */
 export function useCompanyJobHeadsQuery(
   communityId: string | null,

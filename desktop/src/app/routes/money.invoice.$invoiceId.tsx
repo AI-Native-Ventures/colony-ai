@@ -1,11 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { MoneyRouteScreen } from "@/features/money/MoneyScreens";
+
+import { redirectToMapHome } from "@/app/navigation/cutScreenRedirect";
 
 export const Route = createFileRoute("/money/invoice/$invoiceId")({
-  component: InvoiceRouteComponent,
+  beforeLoad: redirectToMapHome,
 });
-
-function InvoiceRouteComponent() {
-  const { invoiceId } = Route.useParams();
-  return <MoneyRouteScreen invoiceId={invoiceId} section="invoice" />;
-}

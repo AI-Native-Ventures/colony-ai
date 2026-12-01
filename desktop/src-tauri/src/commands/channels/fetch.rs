@@ -9,9 +9,9 @@
 use crate::{app_state::AppState, models::ChannelInfo, nostr_convert, relay::query_relay};
 
 pub(super) const DIRECTORY_PAGE_SIZE: usize = 500;
-// Keep this aligned with the relay's aggregate explicit-`#h` request bound.
-// Each filter carries one channel so the relay can use its channel_id index.
-const LAST_MESSAGE_QUERY_CHANNEL_BATCH_SIZE: usize = 128;
+// Keep this aligned with `buzz-relay`'s MAX_FILTERS_PER_REQ. Each filter
+// carries one channel so the relay can use its channel_id index.
+const LAST_MESSAGE_QUERY_FILTER_BATCH_SIZE: usize = 10;
 // Human-visible channel activity that drives sidebar Recent ordering. Keep this
 // aligned with desktop/src/shared/constants/kinds.ts::CHANNEL_MESSAGE_EVENT_KINDS.
 const CHANNEL_RECENCY_EVENT_KINDS: [u16; 4] = [9, 40002, 45001, 45003];
@@ -147,7 +147,7 @@ pub(super) fn last_message_filter_batches(
     filters: &[serde_json::Value],
 ) -> Vec<&[serde_json::Value]> {
     filters
-        .chunks(LAST_MESSAGE_QUERY_CHANNEL_BATCH_SIZE)
+        .chunks(LAST_MESSAGE_QUERY_FILTER_BATCH_SIZE)
         .collect()
 }
 
@@ -403,7 +403,7 @@ pub(super) async fn fetch_channels(
                 }
             },
             // Step 5: preserve one indexed filter per channel while keeping
-            // every relay request within its aggregate explicit-channel cap.
+            // each bridge request within its filter-count cap.
             query_last_messages(state, &last_msg_filters),
         );
         // Message timestamps drive the user-selected Recent ordering. Unlike

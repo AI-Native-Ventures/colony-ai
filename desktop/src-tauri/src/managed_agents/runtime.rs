@@ -390,6 +390,13 @@ pub(crate) fn build_respond_to_env(
     build_respond_to_env_with_policy(record, owner_hex, super::owner_only())
 }
 
+/// Env flag that lets a Claude agent make designs. Not documented by Anthropic.
+pub(crate) const CLAUDE_ARTIFACT_ENV: &str = "CLAUDE_CODE_ARTIFACT";
+/// Env flag that turns the design flag off when set, so Claude agents never inherit it.
+pub(crate) const CLAUDE_NONESSENTIAL_TRAFFIC_ENV: &str = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
+
+/// Points a Claude agent at its own CLI and lets it make designs. Other runtimes are left
+/// untouched.
 pub(crate) fn configure_runtime_cli(
     command: &mut std::process::Command,
     runtime: Option<&KnownAcpRuntime>,
@@ -400,6 +407,12 @@ pub(crate) fn configure_runtime_cli(
     if runtime.id != "claude" {
         return;
     }
+    // Claude agents can make designs (a Claude Design canvas) when this flag is on. Anthropic
+    // does not document it. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` overrides it, so an
+    // inherited value is removed. Set before the shim early return below: every Claude agent
+    // gets the flag, whichever CLI path was found.
+    command.env(CLAUDE_ARTIFACT_ENV, "1");
+    command.env_remove(CLAUDE_NONESSENTIAL_TRAFFIC_ENV);
     if let Some(cli_path) = runtime.underlying_cli.and_then(resolve_command) {
         // On Windows, `.cmd` and `.bat` files are batch shims — they cannot be
         // passed directly to `CreateProcess` and cause EINVAL when the Claude
@@ -477,6 +490,11 @@ pub fn spawn_agent_child(
 ) -> Result<crate::managed_agents::ManagedAgentProcess, String> {
     let launch_started = std::time::Instant::now();
     if let Some(error) = spawn_key_refusal(record) {
+        return Err(error);
+    }
+    // An agent that works in the cloud is never started on this Mac: two live
+    // copies would answer the same message. Every spawn path passes here.
+    if let Some(error) = super::placement_cache::placement_refusal(app, record) {
         return Err(error);
     }
     // Every local spawn (interactive start, launch restore, community
@@ -1019,6 +1037,11 @@ pub fn start_managed_agent_process(
     replay_floor_unix: Option<u64>,
     force_replace: bool,
 ) -> Result<(), String> {
+    // Before a running harness is replaced: a "Try again" for an agent that has
+    // since moved to the cloud must not stop anything or start a local copy.
+    if let Some(error) = super::placement_cache::placement_refusal(app, record) {
+        return Err(error);
+    }
     let key = bound_runtime_key(record, workspace_relay)?;
     if let Some(runtime) = runtimes.get_mut(&key) {
         let running = runtime

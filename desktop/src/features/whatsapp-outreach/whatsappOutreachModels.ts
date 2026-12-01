@@ -1,29 +1,21 @@
+import {
+  parseWhatsAppCallBrief,
+  type WhatsAppCallBrief,
+} from "./whatsappCallBrief";
+import {
+  parseWhatsAppNumbers,
+  parseWhatsAppQuality,
+  type WhatsAppNumber,
+  type WhatsAppTemplateNumberStatus,
+} from "./whatsappNumbers";
+import {
+  parseWhatsAppDesignBrief,
+  type WhatsAppDesignBrief,
+} from "./whatsappDesignBrief";
+import { WHATSAPP_STAGES, type WhatsAppStage } from "./whatsappStageNames";
+
+export type { WhatsAppStage };
 export type WhatsAppQuality = "green" | "yellow" | "red";
-export type WhatsAppStage =
-  | "none"
-  | "queued"
-  | "contacted"
-  | "replied"
-  | "wants_call"
-  | "call_booked"
-  | "quote_sent"
-  | "client"
-  | "no_thanks"
-  | "stopped"
-  | "not_on_whatsapp";
-const WHATSAPP_STAGES: ReadonlySet<WhatsAppStage> = new Set<WhatsAppStage>([
-  "none",
-  "queued",
-  "contacted",
-  "replied",
-  "wants_call",
-  "call_booked",
-  "quote_sent",
-  "client",
-  "no_thanks",
-  "stopped",
-  "not_on_whatsapp",
-]);
 export type WhatsAppLeadStatus =
   | "not-contacted"
   | "in-batch"
@@ -40,7 +32,12 @@ export type WhatsAppOutreachStatus =
   | "opted_out";
 export type WhatsAppDirection = "in" | "out";
 export type WhatsAppOutboundState = "sent" | "delivered" | "read" | "failed";
-export type WhatsAppMessageKind = "text" | "template" | "media" | "button";
+export type WhatsAppMessageKind =
+  | "text"
+  | "template"
+  | "media"
+  | "button"
+  | "other";
 export type WhatsAppMessageState =
   | "draft"
   | "rejected"
@@ -105,6 +102,11 @@ export type WhatsAppTemplate = Readonly<{
   body: string;
   slots: number;
   buttons: readonly WhatsAppTemplateButton[];
+  /**
+   * Its status on each number. Present on the merged list of a relay with several numbers;
+   * `null` from an older relay and on a list already read for one number.
+   */
+  numbers: readonly WhatsAppTemplateNumberStatus[] | null;
 }>;
 
 /** This view model intentionally contains no credential fields. */
@@ -134,6 +136,10 @@ export type WhatsAppStatus = Readonly<{
   templatesSyncedAt: string | null;
   templates: readonly WhatsAppTemplate[];
   webhookUrl: string | null;
+  /** Every number of the company. One synthesised entry on a relay that sends none. */
+  numbers: readonly WhatsAppNumber[];
+  /** False when `numbers` was read from the singletons because the relay sent none. */
+  numbersReported: boolean;
 }>;
 
 export type WhatsAppContact = Readonly<{
@@ -157,6 +163,9 @@ export type WhatsAppContact = Readonly<{
   stage: WhatsAppStage;
   stageSetBy: "auto" | string | null;
   stageChangedAt: string | null;
+  callBrief: WhatsAppCallBrief | null;
+  /** The design flow of this lead; `null` when it never entered the flow. */
+  designBrief: WhatsAppDesignBrief | null;
   /** Batch note or direct queue label while this contact is queued. */
   queuedFrom: string | null;
   /** Additive relay queue state used as a compatibility fallback for older relays. */
@@ -174,6 +183,10 @@ export type WhatsAppContact = Readonly<{
   businessOutreachStopped: boolean;
   /** Plain reason for the additive business-wide outreach stop. */
   businessStopReason: string | null;
+  /** The number this contact talks to. Absent from relays before several numbers. */
+  numberId: string | null;
+  /** That number as people read it, for "Message {name} from {number}". */
+  fromNumber: string | null;
 }>;
 
 export type WhatsAppMediaType =
@@ -306,8 +319,6 @@ export type WhatsAppDraft = WhatsAppMessage &
     params: readonly string[];
   }>;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 function record(value: unknown, label: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error(`The relay returned an unreadable WhatsApp ${label}.`);
@@ -347,13 +358,8 @@ function optionalRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function parseQuality(value: unknown): WhatsAppQuality | null {
-  if (value === null || value === undefined) return null;
-  if (value === "GREEN" || value === "green") return "green";
-  if (value === "YELLOW" || value === "yellow") return "yellow";
-  if (value === "RED" || value === "red") return "red";
-  throw new Error("The relay returned an invalid WhatsApp quality rating.");
-}
+/** Unknown or unrated is `null`, never an error (Meta sends UNKNOWN for a new number). */
+const parseQuality = parseWhatsAppQuality;
 
 function parseOutboundState(value: unknown): WhatsAppOutboundState | null {
   if (value === null || value === undefined) return null;
@@ -376,6 +382,20 @@ function parseTemplateButton(value: unknown): WhatsAppTemplateButton {
   };
 }
 
+function parseTemplateNumbers(
+  value: unknown,
+): readonly WhatsAppTemplateNumberStatus[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.flatMap((entry) => {
+    const item = optionalRecord(entry);
+    return item &&
+      typeof item.connectionId === "string" &&
+      typeof item.status === "string"
+      ? [{ connectionId: item.connectionId, status: item.status }]
+      : [];
+  });
+}
+
 export function parseWhatsAppTemplate(value: unknown): WhatsAppTemplate {
   const template = record(value, "template");
   const buttons = Array.isArray(template.buttons) ? template.buttons : [];
@@ -390,6 +410,7 @@ export function parseWhatsAppTemplate(value: unknown): WhatsAppTemplate {
     body: stringValue(template.body, "template body"),
     slots: Math.max(0, finiteInteger(template.slots, "template slot count")),
     buttons: buttons.map(parseTemplateButton),
+    numbers: parseTemplateNumbers(template.numbers),
   };
 }
 
@@ -397,24 +418,52 @@ export function parseWhatsAppStatus(value: unknown): WhatsAppStatus {
   const status = record(value, "status");
   const issues = Array.isArray(status.issues) ? status.issues : [];
   const templates = Array.isArray(status.templates) ? status.templates : [];
+  const connected = booleanValue(status.connected, "connected flag");
+  const connectionId = nullableString(status.connectionId, "connection id");
+  const displayPhoneNumber = nullableString(
+    status.displayPhoneNumber,
+    "display phone number",
+  );
+  const verifiedName = nullableString(status.verifiedName, "verified name");
+  const quality = parseQuality(status.quality);
+  const phoneStatus = nullableString(status.phoneStatus, "phone status");
+  const newChatsSentToday = Math.max(
+    0,
+    finiteInteger(status.newChatsSentToday, "new-chat count"),
+  );
+  const sendingPaused = booleanValue(
+    status.sendingPaused,
+    "sending-paused flag",
+  );
+  const pauseReason = nullableString(status.pauseReason, "pause reason");
+  const ownerPaused =
+    status.ownerPaused === undefined
+      ? false
+      : booleanValue(status.ownerPaused, "owner-paused flag");
+  const { numbers, reported } = parseWhatsAppNumbers(status.numbers, {
+    connected,
+    connectionId,
+    displayPhoneNumber,
+    verifiedName,
+    quality,
+    phoneStatus,
+    newChatsSentToday,
+    sendingPaused,
+    ownerPaused,
+    pauseReason,
+  });
   return {
-    connected: booleanValue(status.connected, "connected flag"),
-    connectionId: nullableString(status.connectionId, "connection id"),
-    displayPhoneNumber: nullableString(
-      status.displayPhoneNumber,
-      "display phone number",
-    ),
-    verifiedName: nullableString(status.verifiedName, "verified name"),
-    quality: parseQuality(status.quality),
-    phoneStatus: nullableString(status.phoneStatus, "phone status"),
+    connected,
+    connectionId,
+    displayPhoneNumber,
+    verifiedName,
+    quality,
+    phoneStatus,
     dailyNewChatCap: Math.min(
       1000,
       Math.max(0, finiteInteger(status.dailyNewChatCap, "daily new-chat cap")),
     ),
-    newChatsSentToday: Math.max(
-      0,
-      finiteInteger(status.newChatsSentToday, "new-chat count"),
-    ),
+    newChatsSentToday,
     accountRetryCount:
       status.accountRetryCount === undefined
         ? 0
@@ -424,12 +473,9 @@ export function parseWhatsAppStatus(value: unknown): WhatsAppStatus {
           ),
     sendHealth: parseSendHealth(status.sendHealth),
     healthSummary: parseHealthSummary(status.healthSummary),
-    sendingPaused: booleanValue(status.sendingPaused, "sending-paused flag"),
-    pauseReason: nullableString(status.pauseReason, "pause reason"),
-    ownerPaused:
-      status.ownerPaused === undefined
-        ? false
-        : booleanValue(status.ownerPaused, "owner-paused flag"),
+    sendingPaused,
+    pauseReason,
+    ownerPaused,
     ownerPausedBy: nullableString(status.ownerPausedBy, "owner-pause actor"),
     ownerPausedAt: nullableString(status.ownerPausedAt, "owner-pause time"),
     issues: issues.map((value) => {
@@ -450,6 +496,8 @@ export function parseWhatsAppStatus(value: unknown): WhatsAppStatus {
     ),
     templates: templates.map(parseWhatsAppTemplate),
     webhookUrl: nullableString(status.webhookUrl, "webhook URL"),
+    numbers,
+    numbersReported: reported,
   };
 }
 
@@ -632,6 +680,8 @@ export function parseWhatsAppContact(value: unknown): WhatsAppContact {
       contact.stageChangedAt,
       "stage changed time",
     ),
+    callBrief: parseWhatsAppCallBrief(contact.callBrief),
+    designBrief: parseWhatsAppDesignBrief(contact.designBrief),
     queuedFrom: nullableString(contact.queuedFrom, "queue source"),
     outreachStatus,
     hasSentOutbound: contact.hasSentOutbound === true,
@@ -650,6 +700,8 @@ export function parseWhatsAppContact(value: unknown): WhatsAppContact {
       contact.businessStopReason,
       "business outreach stop reason",
     ),
+    numberId: nullableString(contact.numberId, "contact number id"),
+    fromNumber: nullableString(contact.fromNumber, "contact number"),
   };
 }
 
@@ -659,6 +711,7 @@ const MESSAGE_KINDS = new Set<WhatsAppMessageKind>([
   "template",
   "media",
   "button",
+  "other",
 ]);
 const MESSAGE_STATES = new Set<WhatsAppMessageState>([
   "draft",
@@ -793,9 +846,12 @@ export function parseWhatsAppMessage(value: unknown): WhatsAppMessage {
       "The relay returned an invalid WhatsApp message direction.",
     );
   }
-  if (!MESSAGE_KINDS.has(kind as WhatsAppMessageKind)) {
-    throw new Error("The relay returned an invalid WhatsApp message kind.");
-  }
+  // The relay stores "other" for a location, a contact card and any type WhatsApp does not
+  // describe. A kind this build does not know yet is shown the same way, so one message can
+  // never stop the whole chat from opening.
+  const knownKind = MESSAGE_KINDS.has(kind as WhatsAppMessageKind)
+    ? (kind as WhatsAppMessageKind)
+    : "other";
   const state = parseWhatsAppMessageState(
     message.state,
     direction as WhatsAppDirection,
@@ -805,7 +861,7 @@ export function parseWhatsAppMessage(value: unknown): WhatsAppMessage {
     id: stringValue(message.id, "message id"),
     waId: stringValue(message.waId, "message contact id"),
     direction: direction as WhatsAppDirection,
-    kind: kind as WhatsAppMessageKind,
+    kind: knownKind,
     text: stringValue(message.text, "message text"),
     templateName: nullableString(message.templateName, "message template name"),
     state,
@@ -973,205 +1029,20 @@ export function whatsappTemplateMetaName(
   return expanded ? template.name : null;
 }
 
-export function maskWhatsAppNumber(value: string): string {
-  const digits = value.replace(/\D/gu, "");
-  if (digits.length < 7) return value;
-  if (digits.startsWith("27") && digits.length >= 9) {
-    return `+27 ${digits.slice(2, 4)} *** ${digits.slice(-4)}`;
-  }
-  return `+${digits.slice(0, 3)} **** ${digits.slice(-4)}`;
-}
-
-export function formatWhatsAppPhoneNumber(value: string): string {
-  const digits = value.replace(/\D/gu, "");
-  if (digits.startsWith("27") && digits.length === 11) {
-    return `+27 ${digits.slice(2, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`;
-  }
-  return value.trim();
-}
-
-export function isWhatsAppPhoneLikeName(value: string): boolean {
-  const name = value.trim();
-  return (
-    /^[+]?([\d\s().-])+$/u.test(name) && name.replace(/\D/gu, "").length >= 7
-  );
-}
-
-/** Format a WhatsApp id or E.164 number for display without hiding digits. */
-export function formatWhatsAppNumber(value: string): string {
-  const digits = value.replace(/\D/gu, "");
-  if (digits.length === 11 && digits.startsWith("27")) {
-    return `+27 ${digits.slice(2, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`;
-  }
-  if (value.trim().startsWith("+") && digits.length > 0) {
-    return `+${digits}`;
-  }
-  return value.trim() || digits;
-}
-
-export function isWhatsAppReplyWindowOpen(
-  lastInboundAt: string | number | null,
-  nowMs: number,
-): boolean {
-  const inboundMs =
-    typeof lastInboundAt === "string"
-      ? Date.parse(lastInboundAt)
-      : lastInboundAt;
-  if (
-    typeof inboundMs !== "number" ||
-    !Number.isFinite(inboundMs) ||
-    !Number.isFinite(nowMs)
-  ) {
-    return false;
-  }
-  return nowMs >= inboundMs && nowMs < inboundMs + DAY_MS;
-}
-
-export function getWhatsAppDailyCapProgress(
-  sentToday: number,
-  dailyCap: number,
-): { sent: number; cap: number; remaining: number; percentage: number } {
-  const sent = Number.isFinite(sentToday)
-    ? Math.max(0, Math.floor(sentToday))
-    : 0;
-  const cap = Number.isFinite(dailyCap)
-    ? Math.min(1000, Math.max(0, Math.floor(dailyCap)))
-    : 30;
-  return {
-    sent,
-    cap,
-    remaining: Math.max(0, cap - sent),
-    percentage: cap === 0 ? 0 : Math.min(100, Math.round((sent / cap) * 100)),
-  };
-}
-
-export function whatsappLeadStatusLabel(status: WhatsAppLeadStatus): string {
-  switch (status) {
-    case "not-contacted":
-      return "Not contacted";
-    case "in-batch":
-      return "In batch";
-    case "sent":
-      return "Sent";
-    case "replied":
-      return "Replied";
-    case "opted-out":
-      return "Opted out";
-  }
-}
-
-export function whatsappDeliveryLabel(
-  state: WhatsAppMessageState,
-  failureReason?: string | null,
-  sendsAt?: string | null,
-  nowMs = Date.now(),
-): string {
-  if (state === "failed") {
-    const reason = failureReason?.trim();
-    return reason ? `Failed: ${reason}` : "Failed";
-  }
-  switch (state) {
-    case "sent":
-      return "Sent";
-    case "delivered":
-      return "Delivered";
-    case "read":
-      return "Read";
-    case "draft":
-      return "Draft, needs approval";
-    case "rejected":
-      return "Rejected";
-    case "queued":
-      return whatsappQueuedScheduleLabel(sendsAt, nowMs);
-    case "sending":
-      return "Sending";
-    case "unconfirmed":
-      return "Unconfirmed, check before retrying";
-  }
-}
-
-const JOHANNESBURG_DAY_FORMAT = new Intl.DateTimeFormat("en-CA", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  timeZone: "Africa/Johannesburg",
-});
-
-export function whatsappQueuedScheduleLabel(
-  sendsAt: string | null | undefined,
-  nowMs = Date.now(),
-): string {
-  if (!sendsAt) return "Queued to send";
-  const sendMs = Date.parse(sendsAt);
-  if (!Number.isFinite(sendMs) || sendMs <= nowMs) return "Queued to send";
-
-  const sendDay = JOHANNESBURG_DAY_FORMAT.format(new Date(sendMs));
-  const today = JOHANNESBURG_DAY_FORMAT.format(new Date(nowMs));
-  if (sendDay === today) {
-    const time = new Intl.DateTimeFormat("en-ZA", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-      timeZone: "Africa/Johannesburg",
-    }).format(new Date(sendMs));
-    return `Sends today at ${time}`;
-  }
-
-  const tomorrow = JOHANNESBURG_DAY_FORMAT.format(new Date(nowMs + DAY_MS));
-  return sendDay === tomorrow ? "Sends tomorrow at 08:00" : "Queued to send";
-}
-
-export function whatsappQualityLabel(quality: WhatsAppQuality | null): string {
-  if (!quality) return "Unavailable";
-  switch (quality) {
-    case "green":
-      return "Green";
-    case "yellow":
-      return "Yellow";
-    case "red":
-      return "Red";
-  }
-}
-
-export function contactWhatsAppStatus(input: {
-  optedOut: boolean;
-  replied: boolean;
-  sent: boolean;
-  inBatch: boolean;
-}): WhatsAppLeadStatus {
-  if (input.optedOut) return "opted-out";
-  if (input.replied) return "replied";
-  if (input.inBatch) return "in-batch";
-  if (input.sent) return "sent";
-  return "not-contacted";
-}
-
-/**
- * One line for a list or a quote: what the customer wrote, or a plain sentence about the
- * picture, sticker or voice note they sent. Never the bracket placeholder.
- */
-export function whatsappMessagePreview(message: WhatsAppMessage): string {
-  const media = message.media;
-  if (!media) return message.text;
-  const caption = media.caption?.trim();
-  const sentence: Record<WhatsAppMediaType, string> = {
-    image: "Sent a photo",
-    video: "Sent a video",
-    audio: "Sent an audio file",
-    voice: "Sent a voice note",
-    document: media.filename ? `Sent ${media.filename}` : "Sent a document",
-    sticker: "Sent a sticker",
-    location: media.name
-      ? `Shared a location: ${media.name}`
-      : "Shared a location",
-    contacts: "Shared a contact card",
-  };
-  return caption ? `${sentence[media.type]}: ${caption}` : sentence[media.type];
-}
-
-/** The list line for a chat: its latest message in words, or `null` for an empty chat. */
-export function whatsappLatestPreview(
-  message: WhatsAppMessage | undefined,
-): string | null {
-  return message ? whatsappMessagePreview(message) : null;
-}
+// Pure display helpers live in their own file so this one stays under the size limit.
+export {
+  maskWhatsAppNumber,
+  formatWhatsAppPhoneNumber,
+  isWhatsAppPhoneLikeName,
+  formatWhatsAppNumber,
+  isWhatsAppReplyWindowOpen,
+  getWhatsAppDailyCapProgress,
+  whatsappLeadStatusLabel,
+  whatsappDeliveryLabel,
+  whatsappQueuedScheduleLabel,
+  whatsappQualityLabel,
+  contactWhatsAppStatus,
+  whatsappMessageText,
+  whatsappMessagePreview,
+  whatsappLatestPreview,
+} from "./whatsappOutreachDisplay";

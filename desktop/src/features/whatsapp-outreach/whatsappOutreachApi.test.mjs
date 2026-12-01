@@ -17,6 +17,16 @@ import {
   whatsappCommandKinds,
 } from "./whatsappOutreachApi.ts";
 import { relayClient } from "@/shared/api/relayClient";
+import { loadWhatsAppTemplatesForNumber } from "./whatsappOutreachApi.ts";
+import {
+  addWhatsAppNumbers,
+  loadAvailableWhatsAppNumbers,
+  removeWhatsAppNumber,
+} from "./whatsappNumbersApi.ts";
+import {
+  isWhatsAppEndpointMissing,
+  relayErrorDetails,
+} from "./whatsappRelayError.ts";
 
 test("NIP-98 binds the exact POST URL and JSON body digest", async () => {
   let signed = null;
@@ -96,7 +106,9 @@ test("authenticated POST uses the same exact URL and body for its signature", as
   assert.deepEqual(result, responseBody);
 });
 
-test("current desktop advertises the queued-stage capability on every query", async () => {
+test("current desktop advertises every stage name it reads on every query", async () => {
+  // GUARD: the relay answers `wants_call` for a lead in `ready_to_call`, and `none` for a
+  // queued one, to a caller that does not send these markers.
   let request = null;
   await queryWhatsApp(
     "wss://relay.example",
@@ -120,7 +132,11 @@ test("current desktop advertises the queued-stage capability on every query", as
   );
   assert.deepEqual(JSON.parse(request.body), {
     what: "contacts",
-    capabilities: ["whatsapp-outreach-stage-queued"],
+    capabilities: [
+      "whatsapp-outreach-stage-queued",
+      "whatsapp-outreach-stage-ready-to-call",
+      "whatsapp-outreach-stage-design",
+    ],
   });
 });
 
@@ -240,6 +256,39 @@ test("safety, recovery, and thread review use the relay's additive contract", as
       { what: "thread", limit: WHATSAPP_THREAD_VISIBLE_LIMIT },
     ],
   );
+});
+
+test("thread review normalizes a phone locally and never sends an invalid waId", async () => {
+  const bodies = [];
+  const contact = rawContact("27821237135");
+  const dependencies = {
+    testHook: async ({ body }) => {
+      bodies.push(body);
+      return { contact, messages: [] };
+    },
+  };
+
+  await loadWhatsAppThread(
+    "wss://relay.example",
+    "+27 82 123 7135",
+    dependencies,
+  );
+  await assert.rejects(
+    loadWhatsAppThread("wss://relay.example", "not-a-phone", dependencies),
+    /invalid phone number/u,
+  );
+  assert.deepEqual(bodies, [
+    {
+      what: "thread",
+      waId: "27821237135",
+      limit: WHATSAPP_THREAD_VISIBLE_LIMIT,
+      capabilities: [
+        "whatsapp-outreach-stage-queued",
+        "whatsapp-outreach-stage-ready-to-call",
+        "whatsapp-outreach-stage-design",
+      ],
+    },
+  ]);
 });
 
 test("HTTP failures surface relay copy and malformed success bodies fail closed", async () => {
@@ -458,6 +507,59 @@ test("loading contacts follows nextCursor and joins the pages in order", async (
   assert.equal(relay.bodies[0].limit, 200);
   assert.equal(relay.bodies[1].before, "c1");
   assert.equal(relay.bodies[2].before, "c2");
+  assert.equal(contacts.truncated, false);
+});
+
+test("an owner-scale 500-contact load makes three bounded WhatsApp reads", async () => {
+  const contacts = Array.from({ length: 500 }, (_, index) =>
+    rawContact(`2782${String(index).padStart(7, "0")}`),
+  );
+  const relay = scriptedRelay(
+    { contacts: contacts.slice(0, 200), nextCursor: "page-2" },
+    { contacts: contacts.slice(200, 400), nextCursor: "page-3" },
+    { contacts: contacts.slice(400), nextCursor: null },
+  );
+
+  const loaded = await loadWhatsAppContacts(
+    "wss://relay.example",
+    relay.dependencies,
+  );
+
+  assert.equal(loaded.length, 500);
+  assert.equal(relay.bodies.length, 3);
+  assert.deepEqual(
+    relay.bodies.map(({ what, limit, before }) => ({ what, limit, before })),
+    [
+      { what: "contacts", limit: 200, before: undefined },
+      { what: "contacts", limit: 200, before: "page-2" },
+      { what: "contacts", limit: 200, before: "page-3" },
+    ],
+  );
+});
+
+test("concurrent Outreach consumers share one in-flight contacts loader", async () => {
+  let calls = 0;
+  let release;
+  const response = new Promise((resolve) => {
+    release = resolve;
+  });
+  const dependencies = {
+    testHook: async () => {
+      calls += 1;
+      return response;
+    },
+  };
+
+  const first = loadWhatsAppContacts("wss://relay.example", dependencies);
+  const second = loadWhatsAppContacts("wss://relay.example", dependencies);
+  await Promise.resolve();
+  assert.equal(calls, 1);
+
+  release({ contacts: [rawContact("27820000001")], nextCursor: null });
+  const [firstContacts, secondContacts] = await Promise.all([first, second]);
+  assert.equal(firstContacts.length, 1);
+  assert.equal(secondContacts.length, 1);
+  assert.equal(firstContacts, secondContacts);
 });
 
 test("an older relay without nextCursor is one request, as before", async () => {
@@ -470,7 +572,7 @@ test("an older relay without nextCursor is one request, as before", async () => 
   assert.equal(relay.bodies.length, 1);
 });
 
-test("contact paging stops at the page cap without an error", async () => {
+test("contact paging marks a list incomplete when it reaches the page cap", async () => {
   let served = 0;
   const relay = scriptedRelay(() => {
     served += 1;
@@ -485,6 +587,7 @@ test("contact paging stops at the page cap without an error", async () => {
   );
   assert.equal(relay.bodies.length, WHATSAPP_CONTACT_MAX_PAGES);
   assert.equal(contacts.length, WHATSAPP_CONTACT_MAX_PAGES);
+  assert.equal(contacts.truncated, true);
 });
 
 test("a repeated contact cursor throws instead of looping", async () => {
@@ -597,5 +700,140 @@ test("an older relay answers stage counts with null", async () => {
   assert.equal(
     await loadWhatsAppStageCounts("wss://relay.example", relay.dependencies),
     null,
+  );
+});
+
+const testSigner = async (event) => ({
+  id: "id",
+  pubkey: "pubkey",
+  kind: 27235,
+  content: "",
+  tags: event.tags,
+  created_at: 1,
+  sig: "sig",
+});
+
+test("a refusal keeps its HTTP status and relay code so a screen can tell 404 from Meta's no", async () => {
+  const missing = await postWhatsAppJson(
+    "ws://relay.example",
+    "/api/whatsapp/numbers/available",
+    {},
+    {
+      signer: testSigner,
+      fetcher: async () => new Response("not found", { status: 404 }),
+    },
+  ).catch((error) => error);
+  assert.equal(isWhatsAppEndpointMissing(missing), true);
+  const hidden = await postWhatsAppJson(
+    "ws://relay.example",
+    "/api/whatsapp/numbers/available",
+    {},
+    {
+      signer: testSigner,
+      fetcher: async () =>
+        new Response(
+          JSON.stringify({
+            error: "Cannot see it.",
+            code: "whatsapp_waba_not_visible",
+          }),
+          { status: 400 },
+        ),
+    },
+  ).catch((error) => error);
+  assert.deepEqual(relayErrorDetails(hidden), {
+    status: 400,
+    code: "whatsapp_waba_not_visible",
+  });
+  assert.equal(hidden.message, "Cannot see it.");
+  assert.equal(isWhatsAppEndpointMissing(hidden), false);
+});
+
+test("number endpoints send the contract bodies and keep the access key off other calls", async () => {
+  const calls = [];
+  const fetcher = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    if (url.endsWith("/numbers/available")) {
+      return Response.json({ accounts: [] });
+    }
+    if (url.endsWith("/numbers/add")) {
+      return Response.json({
+        results: [{ phoneNumberId: "p1", ok: true, connectionId: "c1" }],
+      });
+    }
+    return Response.json({});
+  };
+  const dependencies = { signer: testSigner, fetcher };
+  await loadAvailableWhatsAppNumbers("ws://relay.example", {}, dependencies);
+  await loadAvailableWhatsAppNumbers(
+    "ws://relay.example",
+    { wabaIds: ["123", "456"], accessToken: "secret-key" },
+    dependencies,
+  );
+  // An access key without account ids is never sent.
+  await loadAvailableWhatsAppNumbers(
+    "ws://relay.example",
+    { accessToken: "stray-key" },
+    dependencies,
+  );
+  const results = await addWhatsAppNumbers(
+    "ws://relay.example",
+    { wabaId: "123", phoneNumberIds: ["p1"] },
+    dependencies,
+  );
+  await removeWhatsAppNumber("ws://relay.example", "c1", dependencies);
+  assert.deepEqual(
+    calls.map(({ url, body }) => [
+      url.replace("http://relay.example", ""),
+      body,
+    ]),
+    [
+      ["/api/whatsapp/numbers/available", {}],
+      [
+        "/api/whatsapp/numbers/available",
+        { wabaIds: ["123", "456"], accessToken: "secret-key" },
+      ],
+      ["/api/whatsapp/numbers/available", {}],
+      ["/api/whatsapp/numbers/add", { wabaId: "123", phoneNumberIds: ["p1"] }],
+      ["/api/whatsapp/numbers/remove", { connectionId: "c1" }],
+    ],
+  );
+  assert.equal(results[0].connectionId, "c1");
+});
+
+test("one number's templates ask the relay for that connection and read its statuses", async () => {
+  let sent = null;
+  const templates = await loadWhatsAppTemplatesForNumber(
+    "ws://relay.example",
+    "conn-2",
+    {
+      signer: testSigner,
+      fetcher: async (_url, init) => {
+        sent = JSON.parse(init.body);
+        return Response.json({
+          templates: [
+            {
+              title: "Built a site",
+              name: "hl_vb",
+              titleCustom: true,
+              language: "en",
+              category: "MARKETING",
+              status: "PENDING",
+              body: "Hi",
+              slots: 0,
+            },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(sent.what, "templates");
+  assert.equal(sent.connectionId, "conn-2");
+  assert.equal(templates[0].status, "PENDING");
+  await assert.rejects(
+    loadWhatsAppTemplatesForNumber("ws://relay.example", "conn-2", {
+      signer: testSigner,
+      fetcher: async () => Response.json({}),
+    }),
+    /invalid template list/u,
   );
 });

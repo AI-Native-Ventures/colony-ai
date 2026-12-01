@@ -37,8 +37,11 @@ import {
   useWhatsAppStatusQuery,
   useWhatsAppTemplatesQuery,
 } from "./whatsappOutreachQueries";
+import { WhatsAppRateLimitNotice } from "./WhatsAppRateLimitNotice";
+import { isRelayHttpRateLimitError } from "@/shared/api/relayHttpRequestGate";
 import { findWhatsAppBatchCreatorChannel } from "./whatsappBatchNavigation";
 import { BATCH_MANAGE_NOTE } from "./whatsappContactAccess";
+import { whatsappSendsFromLabel } from "./whatsappNumbers";
 import "./whatsappOutreach.css";
 
 function formatTime(value: string | null): string | null {
@@ -302,9 +305,19 @@ export function WhatsAppBatchScreen({
     );
   }
   if (batchQuery.isError) {
+    if (isRelayHttpRateLimitError(batchQuery.error)) {
+      return (
+        <main className="c3wa-root c3wa-batch-error">
+          <WhatsAppRateLimitNotice />
+          <p>Batch details will reload shortly.</p>
+        </main>
+      );
+    }
     return (
       <main className="c3wa-root c3wa-batch-error" role="alert">
-        {batchQuery.error.message}
+        {batchQuery.error instanceof Error
+          ? batchQuery.error.message
+          : "Batch details could not be loaded."}
       </main>
     );
   }
@@ -644,9 +657,10 @@ export function WhatsAppBatchScreen({
                     </span>
                     {pending ? (
                       <span className="c3wa-batch-sender">
-                        Sends from{" "}
-                        {statusQuery.data?.displayPhoneNumber ??
-                          "business number"}
+                        {whatsappSendsFromLabel(
+                          statusQuery.data?.numbers ?? [],
+                          statusQuery.data?.displayPhoneNumber ?? null,
+                        ) ?? "Sends from business number"}
                       </span>
                     ) : approved ? (
                       <span className="c3wa-batch-sender">
@@ -761,8 +775,8 @@ export function WhatsAppBatchScreen({
                             Today’s cap of{" "}
                             {statusQuery.data?.dailyNewChatCap ?? 30} new chats
                             is reached after {remainingToday} more. Sends are
-                            spaced about 8 minutes apart to keep the number’s
-                            quality Green.
+                            spread across 08:00 to 18:00 (Johannesburg) to fit
+                            this cap.
                           </p>
                           {canSendNowBatch ? (
                             <div className="c3wa-send-now-action">

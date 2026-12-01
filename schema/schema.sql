@@ -641,10 +641,90 @@ CREATE INDEX cofounder_wakes_delivered
     ON cofounder_wakes (community_id, delivered_at DESC)
     WHERE status = 'delivered';
 
--- WhatsApp outreach on the official Cloud API, one number per company.
+-- Cloud agents: where each managed agent works ("This Mac" or "Cloud"), the sealed key and
+-- runnable config the relay needs to start the agent's cloud machine, the durable journal
+-- of Fly operations, and the once-per-account starter credit marker.
+--
+-- One row per agent that has uploaded a cloud bundle. The agent nsec is sealed with the
+-- deployment key (envelope encryption, the same scheme as account keys) and is only
+-- decrypted to configure that agent's own machine. The home token and boot token are
+-- stored as SHA-256 hashes only.
+
+CREATE TABLE cloud_agents (
+    community_id UUID NOT NULL REFERENCES communities(id),
+    agent_pubkey BYTEA NOT NULL CHECK (octet_length(agent_pubkey) = 32),
+    owner_pubkey BYTEA NOT NULL CHECK (octet_length(owner_pubkey) = 32),
+    home TEXT NOT NULL DEFAULT 'mac' CHECK (home IN ('mac', 'cloud')),
+    generation BIGINT NOT NULL DEFAULT 0 CHECK (generation >= 0),
+    cloud_model TEXT CHECK (cloud_model IS NULL OR char_length(cloud_model) BETWEEN 1 AND 120),
+    status TEXT CHECK (status IS NULL OR status IN ('asleep', 'waking', 'working', 'failed', 'outOfCredit')),
+    wrapped_dek BYTEA NOT NULL CHECK (octet_length(wrapped_dek) >= 28),
+    sealed_nsec BYTEA NOT NULL CHECK (octet_length(sealed_nsec) >= 16),
+    nonce BYTEA NOT NULL CHECK (octet_length(nonce) = 12),
+    kek_id TEXT NOT NULL CHECK (char_length(kek_id) BETWEEN 1 AND 64),
+    auth_tag TEXT CHECK (auth_tag IS NULL OR char_length(auth_tag) <= 2048),
+    config JSONB NOT NULL CHECK (jsonb_typeof(config) = 'object'),
+    config_version BIGINT NOT NULL DEFAULT 0 CHECK (config_version >= 0),
+    fly_machine_id TEXT CHECK (fly_machine_id IS NULL OR char_length(fly_machine_id) BETWEEN 1 AND 64),
+    fly_volume_id TEXT CHECK (fly_volume_id IS NULL OR char_length(fly_volume_id) BETWEEN 1 AND 64),
+    home_token_hash BYTEA CHECK (home_token_hash IS NULL OR octet_length(home_token_hash) = 32),
+    boot_token_hash BYTEA CHECK (boot_token_hash IS NULL OR octet_length(boot_token_hash) = 32),
+    boot_token_expires_at TIMESTAMPTZ,
+    wake_attempts INTEGER NOT NULL DEFAULT 0 CHECK (wake_attempts >= 0),
+    last_wake_at TIMESTAMPTZ,
+    last_error TEXT CHECK (last_error IS NULL OR char_length(last_error) <= 500),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    free_route_until TIMESTAMPTZ,
+    PRIMARY KEY (community_id, agent_pubkey),
+    CHECK ((home = 'cloud') = (status IS NOT NULL)),
+    CHECK ((boot_token_hash IS NULL) = (boot_token_expires_at IS NULL))
+);
+
+-- Boot tokens are looked up by hash alone (the machine knows no community), so this
+-- index does not lead with community_id. It is not unique: tokens are 256 random bits.
+CREATE INDEX cloud_agents_boot_token_lookup
+    ON cloud_agents (boot_token_hash)
+    WHERE boot_token_hash IS NOT NULL;
+CREATE INDEX cloud_agents_owner_cloud
+    ON cloud_agents (owner_pubkey)
+    WHERE home = 'cloud';
+CREATE INDEX cloud_agents_machines
+    ON cloud_agents (community_id)
+    WHERE fly_machine_id IS NOT NULL;
+
+-- Durable journal of Fly operations. A worker claims a due operation with a short lease, so
+-- a crash never loses it and never runs it twice at once. An operation older than the
+-- agent's current placement generation is skipped by the worker.
+CREATE TABLE cloud_agent_ops (
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
+    community_id UUID NOT NULL REFERENCES communities(id),
+    agent_pubkey BYTEA NOT NULL CHECK (octet_length(agent_pubkey) = 32),
+    op TEXT NOT NULL CHECK (op IN ('ensure', 'start', 'stop', 'destroy')),
+    generation BIGINT NOT NULL CHECK (generation >= 0),
+    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    claimed_until TIMESTAMPTZ,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
+    last_error TEXT CHECK (last_error IS NULL OR char_length(last_error) <= 500),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (community_id, id)
+);
+
+CREATE UNIQUE INDEX cloud_agent_ops_pending_once
+    ON cloud_agent_ops (community_id, agent_pubkey, op, generation)
+    WHERE status = 'pending';
+CREATE INDEX cloud_agent_ops_due
+    ON cloud_agent_ops (next_attempt_at)
+    WHERE status = 'pending';
+
+-- WhatsApp outreach on the official Cloud API, one or more numbers per company.
 -- Secrets are sealed with the relay KEK (AES-GCM); the plaintext never lands here.
 -- A company's settings (cap, Outreach channel, visible issues) survive a disconnect;
--- the connection row, and with it the sealed secrets, does not.
+-- the connection rows, and with them the sealed secrets, do not.
+-- The pause columns of the settings row other than `send_paused` and `owner_paused*` are
+-- legacy since migration 0074: each number carries its own quality, Meta and token pause.
 CREATE TABLE whatsapp_settings (
     community_id UUID NOT NULL PRIMARY KEY REFERENCES communities(id),
     daily_new_chat_cap INTEGER NOT NULL DEFAULT 30
@@ -683,7 +763,7 @@ CREATE TABLE whatsapp_settings (
 );
 
 CREATE TABLE whatsapp_connections (
-    community_id UUID NOT NULL PRIMARY KEY REFERENCES communities(id),
+    community_id UUID NOT NULL REFERENCES communities(id),
     id UUID NOT NULL,
     phone_number_id TEXT NOT NULL CHECK (length(phone_number_id) BETWEEN 1 AND 64),
     waba_id TEXT NOT NULL CHECK (length(waba_id) BETWEEN 1 AND 64),
@@ -700,7 +780,37 @@ CREATE TABLE whatsapp_connections (
     created_by BYTEA NOT NULL CHECK (octet_length(created_by) = 32),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (community_id, id)
+    owner_paused BOOLEAN NOT NULL DEFAULT false,
+    owner_paused_by BYTEA CHECK (
+        owner_paused_by IS NULL OR octet_length(owner_paused_by) = 32
+    ),
+    owner_paused_at TIMESTAMPTZ,
+    quality_paused BOOLEAN NOT NULL DEFAULT false,
+    meta_paused BOOLEAN NOT NULL DEFAULT false,
+    meta_pause_reason TEXT CHECK (
+        meta_pause_reason IS NULL OR char_length(meta_pause_reason) <= 500
+    ),
+    meta_paused_at TIMESTAMPTZ,
+    token_paused BOOLEAN NOT NULL DEFAULT false,
+    account_health_code TEXT CHECK (
+        account_health_code IS NULL OR char_length(account_health_code) BETWEEN 1 AND 64
+    ),
+    account_health_text TEXT CHECK (
+        account_health_text IS NULL OR char_length(account_health_text) BETWEEN 1 AND 500
+    ),
+    account_health_at TIMESTAMPTZ,
+    account_health_resume_requested_at TIMESTAMPTZ,
+    health_payment BOOLEAN NOT NULL DEFAULT false,
+    health_meta BOOLEAN NOT NULL DEFAULT false,
+    health_detail TEXT CHECK (health_detail IS NULL OR char_length(health_detail) <= 500),
+    daily_new_chat_cap INTEGER NOT NULL DEFAULT 30
+        CHECK (daily_new_chat_cap BETWEEN 0 AND 1000),
+    PRIMARY KEY (community_id, id),
+    UNIQUE (community_id, phone_number_id),
+    CONSTRAINT whatsapp_connections_owner_pause_metadata_check CHECK (
+        (owner_paused AND owner_paused_by IS NOT NULL AND owner_paused_at IS NOT NULL)
+        OR (NOT owner_paused AND owner_paused_by IS NULL AND owner_paused_at IS NULL)
+    )
 );
 
 CREATE TABLE whatsapp_templates (
@@ -717,7 +827,8 @@ CREATE TABLE whatsapp_templates (
     proposed_title TEXT CHECK (proposed_title IS NULL OR length(proposed_title) <= 120),
     proposed_by BYTEA CHECK (proposed_by IS NULL OR octet_length(proposed_by) = 32),
     synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (community_id, name, language)
+    waba_id TEXT NOT NULL CHECK (length(waba_id) BETWEEN 1 AND 64),
+    PRIMARY KEY (community_id, waba_id, name, language)
 );
 
 CREATE TABLE whatsapp_contacts (
@@ -743,16 +854,77 @@ CREATE TABLE whatsapp_contacts (
     label TEXT CHECK (label IS NULL OR char_length(label) BETWEEN 1 AND 120),
     manual_stage TEXT CHECK (
         manual_stage IS NULL OR manual_stage IN
-            ('contacted', 'replied', 'wants_call', 'call_booked', 'quote_sent', 'client', 'no_thanks')
+            ('contacted', 'replied', 'wants_call', 'approved_for_design', 'design_ready',
+             'ready_to_show', 'shown', 'ready_to_call', 'call_booked', 'quote_sent', 'client',
+             'no_thanks')
     ),
     manual_stage_by BYTEA CHECK (
         manual_stage_by IS NULL OR octet_length(manual_stage_by) = 32
     ),
     manual_stage_at TIMESTAMPTZ,
+    call_brief_link TEXT CHECK (
+        call_brief_link IS NULL OR char_length(call_brief_link) BETWEEN 1 AND 2000
+    ),
+    call_brief_note TEXT CHECK (
+        call_brief_note IS NULL OR char_length(call_brief_note) BETWEEN 1 AND 2000
+    ),
+    call_assignee BYTEA CHECK (
+        call_assignee IS NULL OR octet_length(call_assignee) = 32
+    ),
+    call_brief_by BYTEA CHECK (
+        call_brief_by IS NULL OR octet_length(call_brief_by) = 32
+    ),
+    call_brief_at TIMESTAMPTZ,
+    connection_id UUID,
+    design_note TEXT CHECK (
+        design_note IS NULL OR char_length(design_note) BETWEEN 1 AND 4000
+    ),
+    design_links TEXT[] NOT NULL DEFAULT '{}' CHECK (
+        cardinality(design_links) <= 8
+    ),
+    design_designer BYTEA CHECK (
+        design_designer IS NULL OR octet_length(design_designer) = 32
+    ),
+    design_requested_at TIMESTAMPTZ,
+    design_started_at TIMESTAMPTZ,
+    design_attempts INTEGER NOT NULL DEFAULT 0 CHECK (design_attempts >= 0),
+    design_failed_reason TEXT CHECK (
+        design_failed_reason IS NULL OR char_length(design_failed_reason) BETWEEN 1 AND 500
+    ),
+    design_notified_at TIMESTAMPTZ,
+    design_mentions INTEGER NOT NULL DEFAULT 0 CHECK (design_mentions >= 0),
+    design_canvas_url TEXT CHECK (
+        design_canvas_url IS NULL OR char_length(design_canvas_url) BETWEEN 1 AND 500
+    ),
+    design_ready_at TIMESTAMPTZ,
+    design_approved_at TIMESTAMPTZ,
+    design_approved_by BYTEA CHECK (
+        design_approved_by IS NULL OR octet_length(design_approved_by) = 32
+    ),
+    design_host_started_at TIMESTAMPTZ,
+    design_host_attempts INTEGER NOT NULL DEFAULT 0 CHECK (design_host_attempts >= 0),
+    design_host_failed_reason TEXT CHECK (
+        design_host_failed_reason IS NULL OR char_length(design_host_failed_reason) BETWEEN 1 AND 500
+    ),
+    design_host_notified_at TIMESTAMPTZ,
+    design_host_mentions INTEGER NOT NULL DEFAULT 0 CHECK (design_host_mentions >= 0),
+    design_site_url TEXT CHECK (
+        design_site_url IS NULL OR char_length(design_site_url) BETWEEN 1 AND 500
+    ),
+    design_hosted_at TIMESTAMPTZ,
+    design_notice TEXT CHECK (
+        design_notice IS NULL OR design_notice IN
+            ('design_ready', 'design_failed', 'site_live', 'design_host_failed')
+    ),
+    design_notice_tries INTEGER NOT NULL DEFAULT 0 CHECK (design_notice_tries >= 0),
+    design_notice_at TIMESTAMPTZ,
     PRIMARY KEY (community_id, wa_id),
     CONSTRAINT whatsapp_contacts_manual_stage_complete CHECK (
         (manual_stage IS NULL) = (manual_stage_by IS NULL)
         AND (manual_stage IS NULL) = (manual_stage_at IS NULL)
+    ),
+    CONSTRAINT whatsapp_contacts_call_brief_complete CHECK (
+        (call_brief_by IS NULL) = (call_brief_at IS NULL)
     )
 );
 
@@ -866,6 +1038,7 @@ CREATE TABLE whatsapp_messages (
     media_retry_at TIMESTAMPTZ,
     media_error TEXT,
     media_linked BOOLEAN NOT NULL DEFAULT false,
+    connection_id UUID,
     PRIMARY KEY (community_id, id),
     FOREIGN KEY (community_id, wa_id) REFERENCES whatsapp_contacts (community_id, wa_id),
     FOREIGN KEY (community_id, batch_id) REFERENCES whatsapp_batches (community_id, id),
@@ -884,10 +1057,23 @@ CREATE INDEX whatsapp_contacts_retry_due
 CREATE INDEX whatsapp_contacts_lead_link_due
     ON whatsapp_contacts (community_id, lead_link_checked_at, created_at, wa_id)
     WHERE lead_id IS NULL;
+CREATE INDEX whatsapp_contacts_design_open_idx
+    ON whatsapp_contacts (design_requested_at, wa_id)
+    WHERE manual_stage = 'approved_for_design' AND design_failed_reason IS NULL;
+CREATE INDEX whatsapp_contacts_design_host_open_idx
+    ON whatsapp_contacts (design_approved_at, wa_id)
+    WHERE manual_stage = 'design_ready' AND design_approved_at IS NOT NULL
+      AND design_host_failed_reason IS NULL;
+CREATE INDEX whatsapp_contacts_design_notice_idx
+    ON whatsapp_contacts (design_notice_at, wa_id)
+    WHERE design_notice IS NOT NULL;
 CREATE INDEX whatsapp_messages_thread
     ON whatsapp_messages (community_id, wa_id, created_at DESC);
 CREATE INDEX whatsapp_messages_new_chat_day
     ON whatsapp_messages (community_id, sent_at)
+    WHERE new_chat AND sent_at IS NOT NULL;
+CREATE INDEX whatsapp_messages_connection_new_chat_day
+    ON whatsapp_messages (community_id, connection_id, sent_at)
     WHERE new_chat AND sent_at IS NOT NULL;
 CREATE INDEX whatsapp_messages_media_due
     ON whatsapp_messages (community_id, media_retry_at)
@@ -2299,6 +2485,8 @@ SELECT attach_community_write_fence('archived_identities');
 SELECT attach_community_write_fence('audit_log');
 SELECT attach_community_write_fence('business_proposal_conversion_claims');
 SELECT attach_community_write_fence('company_work_watchdog_deliveries');
+SELECT attach_community_write_fence('cloud_agents');
+SELECT attach_community_write_fence('cloud_agent_ops');
 SELECT attach_community_write_fence('cofounder_wakes');
 SELECT attach_community_write_fence('discovery_usage');
 SELECT attach_community_write_fence('whatsapp_settings');
@@ -2713,7 +2901,9 @@ CREATE TABLE account_ai_sessions (
     community_id UUID NOT NULL REFERENCES communities(id) ON DELETE RESTRICT,
     agent_pubkey BYTEA NOT NULL CHECK (octet_length(agent_pubkey) = 32),
     expires_at TIMESTAMPTZ NOT NULL,
-    revoked BOOLEAN NOT NULL DEFAULT false
+    revoked BOOLEAN NOT NULL DEFAULT false,
+    cloud BOOLEAN NOT NULL DEFAULT false,
+    paid_allowed BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX account_ai_active_sessions ON account_ai_sessions(account_id, expires_at) WHERE NOT revoked;
 CREATE TABLE account_ai_requests (
@@ -2752,6 +2942,14 @@ INSERT INTO _operator_global_tables (table_name, reason) VALUES
     ('account_ai_sessions', 'deployment-global payer authorization bound to a managed agent and community'),
     ('account_ai_requests', 'deployment-global durable AI spend reservation and reconciliation journal');
 CREATE INDEX account_ai_requests_created ON account_ai_requests (created_at);
+
+-- Each account gets one starter credit, the first time it puts an agent in the cloud.
+CREATE TABLE cloud_starter_grants (
+    account_id UUID PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    granted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO _operator_global_tables (table_name, reason) VALUES
+    ('cloud_starter_grants', 'deployment-global once-per-account cloud starter credit marker');
 
 -- Operator admin: precomputed counts for the admin boards (docs/admin-api-contract.md).
 --

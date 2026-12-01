@@ -21,6 +21,7 @@ import { ArrowRightGlyph } from "./DiscoveryIcons";
 import { MultiCityLocationPicker } from "./MultiCityLocationPicker";
 import { RunnerAvatar } from "./DiscoveryRunner";
 import { BUDGET_USD_PER_PROSPECT } from "./discoveryCampaignContinuation";
+import { MAX_TARGET, MIN_TARGET } from "./discoveryControllerContract";
 import { formatCustomerPrice } from "./discoveryCustomerPricing";
 import {
   attachNearbyLocations,
@@ -29,6 +30,7 @@ import {
   type DiscoveryLocation,
 } from "./discoveryLocation";
 import { searchDiscoveryLocations } from "./discoveryLocationClient";
+import { discoveryStartRelayErrorDetails } from "./discoveryStartRelayErrorDetails";
 import { SALES_NOT_ALLOWED_MESSAGE } from "./salesChannel";
 import type {
   DiscoveryCampaignInput,
@@ -81,7 +83,10 @@ function discoveryActionFailure(error: unknown): ActionFailure {
           : null,
   });
   logActionFailure(failure);
-  return failure;
+  const relayErrorDetails = discoveryStartRelayErrorDetails(error);
+  return relayErrorDetails
+    ? { ...failure, details: `${failure.details}\n${relayErrorDetails}` }
+    : failure;
 }
 
 function activeRelayUrl(): string | null {
@@ -340,8 +345,8 @@ export function DiscoveryCampaignDialog({
       </label>
       <input
         id="w10-campaign-target"
-        max={500}
-        min={100}
+        max={MAX_TARGET}
+        min={MIN_TARGET}
         onChange={(event) => setTarget(event.currentTarget.value)}
         required
         type="number"
@@ -397,11 +402,14 @@ export function DiscoveryCampaignDialog({
     if (
       (!allowMultipleCities && !location.trim()) ||
       !Number.isInteger(requested) ||
-      requested < 100 ||
-      requested > 500 ||
-      !approved
+      requested < MIN_TARGET ||
+      requested > MAX_TARGET
     ) {
-      setError("Choose 100 to 500 prospects and approve the maximum budget.");
+      setError("Choose 1 to 2,000 prospects per city.");
+      return;
+    }
+    if (!approved) {
+      setError("Tick the box to approve the maximum budget.");
       return;
     }
     if (!name.trim()) {
@@ -470,8 +478,9 @@ export function DiscoveryCampaignDialog({
               {multiCity ? (
                 <>
                   <p className="c3mc-campaign-queue-hint">
-                    One campaign per city. Colony searches them one after
-                    another, so you can close this and come back.
+                    {selectedCityCount <= 3
+                      ? "One campaign per city. Colony searches them at the same time, so you can close this and come back."
+                      : "One campaign per city. Colony searches 3 at a time, so you can close this and come back."}
                   </p>
                   <div className="c3mc-campaign-target-row">
                     {targetField}
@@ -672,7 +681,9 @@ export function DiscoveryCampaignDialog({
               <RunnerAvatar runner={runner} size={28} />
               <span>
                 {multiCity
-                  ? `${runner.name} runs the ${selectedCityCount} searches one after another in the background and reports back in #Sales.`
+                  ? selectedCityCount <= 3
+                    ? `${runner.name} runs the ${selectedCityCount} searches at the same time in the background and reports back in #Sales.`
+                    : `${runner.name} runs the ${selectedCityCount} searches 3 at a time in the background and reports back in #Sales.`
                   : `${runner.name} runs the search in the background and reports back in #Sales.`}
               </span>
             </div>

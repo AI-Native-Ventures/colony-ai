@@ -1670,8 +1670,7 @@ test.describe("Co-founder mode Phase 2", () => {
     await expect(page.getByTestId("browser-address")).toHaveValue(
       "https://accounts.example.test/esign/login",
     );
-    await page.getByRole("button", { name: "Today", exact: true }).click();
-    await page.getByTestId("today-needs-you-link").click();
+    await page.goto("/#/today/needs-you");
     await expect(
       page.getByTestId(`needs-you-open-capability-gap:${CAPABILITY_GAP_ID}`),
     ).toBeVisible();
@@ -1683,26 +1682,14 @@ test.describe("Co-founder mode Phase 2", () => {
     ).toHaveCount(0);
   });
 
-  test("Access shows pending requests and persists revocation for the selected tool", async ({
+  test("Settings Access shows pending requests and persists revocation for the selected tool", async ({
     page,
   }) => {
     await installBrowserHostFake(page);
     await boot(page, { identity: TEST_IDENTITIES.tyler });
-    await page.goto("/#/company/access");
+    await page.goto("/#/settings?section=access");
+    await expect(page.getByTestId("settings-panel-access")).toBeVisible();
     await expect(page.getByTestId("cofounder-access-screen")).toBeVisible();
-    await expect(page.getByTestId("sidebar-nav-company-content")).toBeHidden();
-    await expect(
-      page.getByTestId("sidebar-nav-company-toggle"),
-    ).toHaveAttribute("data-current", "true");
-    await expect(page.getByTestId("sidebar-activity-button")).toHaveAttribute(
-      "data-active",
-      "false",
-    );
-    await page.getByTestId("sidebar-nav-company-toggle").click();
-    await expect(page.getByTestId("sidebar-company-access")).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
     const pendingPaymentGap = page.getByTestId(
       `cofounder-access-pending-${PAYMENT_GAP_ID}`,
     );
@@ -1722,7 +1709,7 @@ test.describe("Co-founder mode Phase 2", () => {
     ).toHaveCount(0);
     await expect(page.getByTestId("cofounder-access-gmail")).toBeVisible();
 
-    await page.goto("/#/company/access");
+    await page.goto("/#/settings?section=access");
     await page
       .getByTestId(`cofounder-access-approve-${PAYMENT_GAP_ID}`)
       .click();
@@ -1735,6 +1722,58 @@ test.describe("Co-founder mode Phase 2", () => {
       page.getByTestId(`needs-you-open-capability-gap:${PAYMENT_GAP_ID}`),
     ).toBeVisible();
   });
+
+  test("Settings has Access with Revoke and neither Custom emoji nor Money and calendar", async ({
+    page,
+  }) => {
+    await boot(page, { identity: TEST_IDENTITIES.tyler });
+    await page.goto("/#/settings");
+    const sidebar = page.getByTestId("settings-sidebar");
+    await expect(sidebar).toBeVisible();
+    await expect(sidebar).not.toContainText("Custom emoji");
+    await expect(sidebar).not.toContainText("Money and calendar");
+    await expect(
+      page.getByTestId("settings-group-blocks-templates"),
+    ).toHaveCount(0);
+
+    // Access is a section of the Business page, with its own Revoke.
+    await page.getByTestId("settings-group-business").click();
+    await expect(
+      page.getByTestId("settings-panel-business-profile"),
+    ).toBeVisible();
+    await expect(page.getByTestId("settings-view")).not.toContainText(
+      "Money and calendar",
+    );
+    await page.getByTestId("settings-inner-access").click();
+    await expect(page.getByTestId("settings-panel-access")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /^Revoke access to / }).first(),
+    ).toBeVisible();
+    // No page of its own: the old address goes to the map home.
+    await page.goto("/#/company/access");
+    await expect(page).toHaveURL(/#\/$/u);
+    await expect(page.getByTestId("cofounder-access-screen")).toHaveCount(0);
+  });
+
+  for (const removed of ["custom-emoji", "money-calendar"]) {
+    test(`Settings ?section=${removed} falls back to the first section`, async ({
+      page,
+    }) => {
+      await boot(page, { identity: TEST_IDENTITIES.tyler });
+      await page.goto(`/#/settings?section=${removed}`);
+      await expect(page.getByTestId("settings-group-account")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+      await expect(page.getByTestId("settings-panel-profile")).toBeVisible();
+      await expect(page.getByTestId("settings-view")).not.toContainText(
+        "Custom emoji",
+      );
+      await expect(page.getByTestId("settings-view")).not.toContainText(
+        "Money and calendar",
+      );
+    });
+  }
 
   test("capability gaps move from approval to the built-in browser step", async ({
     page,
@@ -1761,8 +1800,7 @@ test.describe("Co-founder mode Phase 2", () => {
       "https://accounts.example.test/esign/login",
     );
 
-    await page.getByRole("button", { name: "Today", exact: true }).click();
-    await page.getByTestId("today-needs-you-link").click();
+    await page.goto("/#/today/needs-you");
     await expect(
       page.getByTestId(`needs-you-open-capability-gap:${CAPABILITY_GAP_ID}`),
     ).toBeVisible();
@@ -1774,8 +1812,7 @@ test.describe("Co-founder mode Phase 2", () => {
       "https://accounts.example.test/esign/login",
     );
 
-    await page.getByRole("button", { name: "Today", exact: true }).click();
-    await page.getByTestId("today-needs-you-link").click();
+    await page.goto("/#/today/needs-you");
     await page
       .getByTestId(`needs-you-action-yes-capability-gap:${CAPABILITY_GAP_ID}`)
       .click();
@@ -1797,7 +1834,7 @@ test.describe("Co-founder mode Phase 2", () => {
     await expect(
       page.locator(`[data-row-id="capability-gap:${CAPABILITY_GAP_ID}"]`),
     ).toHaveCount(0);
-    await page.goto("/#/company/access");
+    await page.goto("/#/settings?section=access");
     await expect(
       page.getByTestId(`cofounder-access-pending-${CAPABILITY_GAP_ID}`),
     ).toHaveCount(0);
@@ -2332,14 +2369,61 @@ test.describe("Co-founder mode Phase 2", () => {
     }
   });
 
-  test("Phase 2 surfaces disappear when co-founder mode is off", async ({
+  test("Needs you opens with co-founder mode off and lists only what does not need the mode", async ({
     page,
   }) => {
     await boot(page, { enabled: false });
-    await page.goto("/#/company/access");
-    await expect(page.getByTestId("cofounder-access-screen")).toHaveCount(0);
-    await expect(page).toHaveURL(/#\/today$/u);
-    await expect(page.getByTestId("today-screen")).toBeVisible();
+    await page.goto("/#/today/needs-you");
+    // It stays on its own address instead of bouncing to the home.
+    await expect(page.getByTestId("cofounder-needs-you-screen")).toBeVisible();
+    await expect(page).toHaveURL(/#\/today\/needs-you$/u);
+    await expect(page.getByTestId("cofounder-phase2-loading")).toHaveCount(0);
+    // Plans of the proposed kind need the mode, so none is listed.
+    await expect(
+      page.getByText("Get 5 Horizon Labs clients in November"),
+    ).toHaveCount(0);
+    // What does not need the mode (WhatsApp items, access gaps) is listed, and
+    // the count above the list agrees with the rows.
+    const rows = page.getByTestId("needs-you-row");
+    await expect(rows.first()).toBeVisible();
+    const total = page.getByTestId("needs-you-shared-total");
+    await expect(total).toHaveAttribute(
+      "data-row-count",
+      String(await rows.count()),
+    );
+    await expect(total).toHaveAttribute(
+      "data-summary-total",
+      String(await rows.count()),
+    );
+  });
+
+  test("Needs you with co-founder mode off shows its empty line when nothing waits", async ({
+    page,
+  }) => {
+    await boot(page, { enabled: false, emptyNeedsYou: true });
+    await page.goto("/#/today/needs-you");
+    await expect(page.getByTestId("needs-you-empty")).toHaveText(
+      "Nothing needs you right now.",
+    );
+    await expect(page).toHaveURL(/#\/today\/needs-you$/u);
+  });
+
+  test("Needs you opens in a workspace that never switched the mode on", async ({
+    page,
+  }) => {
+    await boot(page, { enabled: false, emptyNeedsYou: true });
+    // No co-founder settings record exists at all.
+    await page.addInitScript(() => {
+      const config = (window as unknown as { __BUZZ_E2E__?: { mock?: object } })
+        .__BUZZ_E2E__;
+      if (config?.mock) {
+        delete (config.mock as { cofounderSettings?: unknown })
+          .cofounderSettings;
+      }
+    });
+    await page.goto("/#/today/needs-you");
+    await expect(page.getByTestId("needs-you-empty")).toBeVisible();
+    await expect(page.getByTestId("cofounder-phase2-loading")).toHaveCount(0);
   });
 
   test("captures each approved surface at desktop and mobile sizes in light and dark", async ({
@@ -2377,7 +2461,11 @@ test.describe("Co-founder mode Phase 2", () => {
         route: "/#/today/needs-you",
         step: "brief" as const,
       },
-      { surface: "access", route: "/#/company/access", step: "brief" as const },
+      {
+        surface: "access",
+        route: "/#/settings?section=access",
+        step: "brief" as const,
+      },
     ];
 
     for (const theme of ["light", "dark"] as const) {

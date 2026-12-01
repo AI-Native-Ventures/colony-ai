@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import { useAppNavigation } from "@/app/navigation/useAppNavigation";
+import { KeyRescueCard } from "@/features/agents/ui/KeyRescueCard";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import { useUsersBatchQuery } from "@/features/profile/hooks";
 import {
@@ -211,7 +212,7 @@ export function TeamScreen() {
   const teamQuery = useCompanyTeamQuery();
   const identityQuery = useIdentityQuery();
   const personasQuery = usePersonasQuery();
-  const { goCompanyMap } = useAppNavigation();
+  const { goHireChooser } = useAppNavigation();
   const members = teamQuery.data?.members ?? [];
   const memberPubkeys = React.useMemo(
     () => members.map((member) => member.pubkey),
@@ -290,7 +291,7 @@ export function TeamScreen() {
           <button
             className="team-hire-button"
             data-testid="team-hire-button"
-            onClick={() => void goCompanyMap()}
+            onClick={() => void goHireChooser()}
             type="button"
           >
             <PlusIcon aria-hidden="true" size={17} strokeWidth={2.4} />
@@ -298,6 +299,7 @@ export function TeamScreen() {
           </button>
         ) : null}
       </div>
+      <KeyRescueCard className="mb-4" />
       <div className="team-card">
         <div className="team-table" data-testid="company-team-list">
           <div aria-hidden="true" className="team-table-head">

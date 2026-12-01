@@ -83,55 +83,9 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  const goActivity = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation({ to: "/activity" }, behavior),
-    [commitNavigation],
-  );
-
   const goNeedsYou = React.useCallback(
     (behavior?: NavigationBehavior) =>
       commitNavigation({ to: "/today/needs-you" }, behavior),
-    [commitNavigation],
-  );
-
-  const goToday = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/today",
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goAgents = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/agents",
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goAgentProfile = React.useCallback(
-    (agentPubkey: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/agents",
-          search: { agent: agentPubkey },
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goPower = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation({ to: "/power" }, behavior),
     [commitNavigation],
   );
 
@@ -140,18 +94,6 @@ export function useAppNavigation() {
       commitNavigation(
         {
           to: "/",
-          search: { profile: pubkey },
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goActivityProfile = React.useCallback(
-    (pubkey: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/activity",
           search: { profile: pubkey },
         },
         behavior,
@@ -201,27 +143,16 @@ export function useAppNavigation() {
     [commitNavigation],
   );
 
-  const goHireRoles = React.useCallback(
-    (behavior?: NavigationBehavior) =>
-      commitNavigation({ to: "/hire/roles" }, behavior),
-    [commitNavigation],
-  );
-
   const goCompanyMap = React.useCallback(
     (behavior?: NavigationBehavior) =>
       commitNavigation({ to: "/company/map" }, behavior),
     [commitNavigation],
   );
 
-  const goHireRolePack = React.useCallback(
-    (personaId?: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/hire/role-pack",
-          search: { personaId },
-        },
-        behavior,
-      ),
+  /** The map with the hire chooser open: pick the part of the company to hire for. */
+  const goHireChooser = React.useCallback(
+    (behavior?: NavigationBehavior) =>
+      commitNavigation({ to: "/company/map", search: { hire: "1" } }, behavior),
     [commitNavigation],
   );
 
@@ -298,32 +229,6 @@ export function useAppNavigation() {
         {
           to: "/sales/lead/$prospectId",
           params: { prospectId: leadId },
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goWork = React.useCallback(
-    (clientId?: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/$workSurface",
-          params: { workSurface: "work" },
-          search: clientId ? { client: clientId } : {},
-        },
-        behavior,
-      ),
-    [commitNavigation],
-  );
-
-  const goWorkItem = React.useCallback(
-    (workItemId: string, clientId?: string, behavior?: NavigationBehavior) =>
-      commitNavigation(
-        {
-          to: "/work/$workId",
-          params: { workId: workItemId },
-          search: clientId ? { client: clientId } : {},
         },
         behavior,
       ),
@@ -482,10 +387,6 @@ export function useAppNavigation() {
 
   return {
     closeSettings,
-    goActivity,
-    goActivityProfile,
-    goAgents,
-    goAgentProfile,
     goAskDetail,
     goChannel,
     goClient,
@@ -498,19 +399,14 @@ export function useAppNavigation() {
     goTeamEdit,
     goTeamPause,
     goTeamArchive,
-    goHireRoles,
     goCompanyMap,
-    goHireRolePack,
+    goHireChooser,
     goHireConfigure,
     goHireReview,
     goHireSuccess,
-    goPower,
-    goToday,
     goNewMessage,
     goProfile,
     goSettings,
-    goWork,
-    goWorkItem,
     openSearchHit,
   };
 }

@@ -10,7 +10,6 @@ import {
   colony3ActivityMockOptions,
 } from "../helpers/colony3ActivityFixture";
 import { COLONY3_NOW, seedColony3Activity } from "../helpers/colony3Fixture";
-import { colony3TodayMockOptions } from "../helpers/colony3HomeFixture";
 import { colony3WorkAreaBridgeOptions } from "../helpers/colony3WorkAreaFixture";
 import { waitForAnimations } from "../helpers/animations";
 import { installBrowserHostFake } from "./helpers/browserHostFake";
@@ -146,14 +145,14 @@ test("C3 dark-mode follow-up screens", async ({ page }) => {
     relayRequiresMembership: true,
     relayRole: "owner",
   });
-  await page.goto("/#/today");
-  await expect(page.getByTestId("today-screen")).toBeVisible();
+  await page.goto("/#/");
+  await expect(page.getByTestId("app-sidebar")).toBeVisible();
   await expect
     .poll(() =>
       page.evaluate(() => document.documentElement.classList.contains("dark")),
     )
     .toBe(false);
-  await captureFollowupScreen(page, "light-today-main.png", {
+  await captureFollowupScreen(page, "light-home-main.png", {
     x: 280,
     y: 0,
     width: 1160,
@@ -307,38 +306,6 @@ test("C3 dark-mode follow-up screens", async ({ page }) => {
   expect(fieldPreviewAvatarRing).not.toBe("none");
 });
 
-test("Colony 3.0 Today cards and states use dark surfaces", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.clock.setFixedTime(new Date(COLONY3_NOW));
-  await seedTheme(page, "explicit-dark");
-  await installMockBridge(page, {
-    referenceWorkspace: true,
-    colony3Sidebar: true,
-    relayRequiresMembership: true,
-    relayRole: "owner",
-    ...colony3TodayMockOptions(),
-  });
-  await page.goto("/#/today");
-  await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(() => document.documentElement.classList.contains("dark")),
-    )
-    .toBe(true);
-
-  const row = page.locator(".ct-row").first();
-  await expect(row).toBeVisible();
-  const cardSurface = await darkBackground(row);
-  const chipSurface = await darkBackground(row.locator(".ct-chip").first());
-  const overdueSurface = await darkBackground(
-    page.getByTestId("today-screen").getByRole("status"),
-  );
-
-  expect({ cardSurface, chipSurface, overdueSurface }).toBeTruthy();
-});
-
 test("Colony 3.0 Activity list and selected rows use dark surfaces", async ({
   page,
 }) => {
@@ -404,7 +371,7 @@ test("Colony 3.0 dark thread, composer and browser chrome use the shared palette
       messages: actionsBoardMessages(),
     }),
   });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await seedColony3Activity(page);
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
   await page.getByTestId("channel-The Olive House").click();
@@ -503,7 +470,7 @@ test("System mode follows the dark desktop appearance", async ({
     referenceWorkspace: true,
     colony3Sidebar: true,
   });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
   await expect
     .poll(() =>

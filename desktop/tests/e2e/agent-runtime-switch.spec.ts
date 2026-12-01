@@ -57,7 +57,7 @@ test("Scout switches from Claude Code to Codex and the DM header reports the run
     ],
   });
 
-  await page.goto(`/#/agents?agent=${scout}`);
+  await page.goto(`/#/team/detail/${scout}`);
   await expect(page.getByTestId("agent-profile-content")).toBeVisible();
   await page.waitForFunction(
     () =>

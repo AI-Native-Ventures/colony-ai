@@ -42,8 +42,8 @@ assert!(parse_job_action(json!({"extra": true})).is_err());
 - [ ] **Step 2: Implement bounded types and dispatch**
 
 ```rust
-pub const KIND_COMPANY_JOB_HEAD: u16 = 30_682;
-pub const KIND_COMPANY_JOB_ACTION: u16 = 47_071;
+pub const KIND_COMPANY_JOB_HEAD: u16 = 30_690;
+pub const KIND_COMPANY_JOB_ACTION: u16 = 47_080;
 pub const JOB_ASSIGNMENT_EXTENSION: &str = "colony-job-assignments";
 ```
 
@@ -106,7 +106,7 @@ events only after commit.
 
 - [ ] **Step 3: Advertise and test the NIP-11 capability**
 
-Add `colony-job-assignments` to relay metadata, route `47071` through the
+Add `colony-job-assignments` to relay metadata, route `47080` through the
 company record handler, and retain every existing kind and schema.
 
 - [ ] **Step 4: Run focused relay tests**
@@ -271,4 +271,3 @@ to DONE only after final CI is green.
 - All names are defined before reuse and no work is deferred.
 - Broad compilation and repository checks remain CI-owned under the coordinator
   heavy-work rules; focused commands are included only where allowed.
-

@@ -2,7 +2,6 @@ import * as React from "react";
 import { useLocation, useRouter } from "@tanstack/react-router";
 
 import {
-  isCompanyMapNoScreenWindowJob,
   companyMapWindowJobForRoute,
   type CompanyMapWindowJob,
 } from "@/features/cofounder/companyMapJobRoutes";
@@ -15,8 +14,6 @@ import {
 } from "@/features/cofounder/ui/JobAssignmentSpot";
 import { useCommunities } from "@/features/communities/useCommunities";
 import { acquireEscapeSurface } from "@/shared/hooks/escapeSurfaces";
-
-import { MapCanvasNoScreenCard } from "./MapCanvasNoScreenCard";
 
 import {
   MAP_CANVAS_TRAIL_STATE_KEY,
@@ -334,7 +331,6 @@ function MapCanvasWindow({
   children,
   depth,
   job,
-  noScreenCard,
   onClose,
   onContentClickCapture,
   onContentKeyDownCapture,
@@ -345,7 +341,6 @@ function MapCanvasWindow({
   contentRef: React.RefObject<HTMLDivElement | null>;
   depth: number;
   job: CompanyMapWindowJob;
-  noScreenCard: boolean;
   onClose: () => void;
   onContentClickCapture: (event: React.MouseEvent<HTMLDivElement>) => void;
   onContentKeyDownCapture: (event: React.KeyboardEvent<HTMLDivElement>) => void;
@@ -358,7 +353,6 @@ function MapCanvasWindow({
       className="map-canvas-route-window"
       data-function={job.functionId}
       data-side={side}
-      data-no-screen={noScreenCard ? "true" : undefined}
       data-testid="fullmap-window"
       data-trail-depth={depth}
     >
@@ -452,6 +446,11 @@ export function MapCanvasRouteSurface({
         )
       : null);
   const job = trail?.root ?? directJob;
+  // A profile panel opened on the map home docks over the live map on the
+  // right edge (see MapProfileHost). A job window is a different address, so
+  // the two never share the screen: opening a profile leaves the window.
+  const profileOpen =
+    typeof search.profile === "string" && search.profile !== "";
   const active = enabled && (isMapHome(location.pathname) || trail !== null);
   const contentRef = React.useRef<HTMLDivElement>(null);
   const locationRef = React.useRef(location);
@@ -852,8 +851,6 @@ export function MapCanvasRouteSurface({
   const depth = Math.max(0, (trail?.entries.length ?? 1) - 1);
   const previousEntry = depth > 0 ? trail?.entries.at(-2) : null;
   const side = job ? mapCanvasWindowSide(job) : null;
-  const noScreenCardJob =
-    job && depth === 0 && isCompanyMapNoScreenWindowJob(job) ? job : null;
 
   return (
     <div
@@ -889,22 +886,21 @@ export function MapCanvasRouteSurface({
             contentRef={contentRef}
             depth={depth}
             job={job}
-            noScreenCard={noScreenCardJob !== null}
             onClose={closeLatestWindow}
             onContentClickCapture={handleContentClickCapture}
             onContentKeyDownCapture={handleContentKeyDownCapture}
             side={side ?? "right"}
           >
-            {noScreenCardJob ? (
-              <MapCanvasNoScreenCard
-                job={noScreenCardJob}
-                key={`${noScreenCardJob.functionId}:${noScreenCardJob.jobName}`}
-              />
-            ) : (
-              children
-            )}
+            {children}
           </MapCanvasWindow>
         </>
+      ) : profileOpen ? (
+        <div
+          className="map-canvas-route-profile-dock"
+          data-testid="map-canvas-profile-dock"
+        >
+          {children}
+        </div>
       ) : null}
     </div>
   );

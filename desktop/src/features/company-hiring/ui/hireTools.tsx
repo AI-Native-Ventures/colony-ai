@@ -43,12 +43,6 @@ export function ToolChip({
     </span>
   );
 }
-
-/** Plain-text tool line for the preview panel: "Web search · low risk". */
-export function toolPlainText(tool: HireTool) {
-  return `${tool.name} · ${tool.risk} risk`;
-}
-
 type GlyphProps = { size?: number; strokeWidth?: number } & Omit<
   React.SVGProps<SVGSVGElement>,
   "children"

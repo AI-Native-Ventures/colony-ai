@@ -735,6 +735,110 @@ pub async fn post_owner_notice(
     }
 }
 
+/// Tell one person that a lead was given to them for a call: a top-level Outreach notice that
+/// mentions them. The `p` tag uses Colony's existing mention notification path, and `wa-call`
+/// names the contact so an app can link the notice to it. Returns whether the notice was
+/// posted. A failure is logged and reported to the caller, never fatal: the assignment is
+/// already stored and shows on the desk.
+pub async fn post_call_assignment(
+    state: &Arc<AppState>,
+    tenant: &TenantContext,
+    assignee_hex: &str,
+    wa_id: &str,
+    text: &str,
+) -> bool {
+    let settings = match state.db.whatsapp_ensure_settings(tenant.community()).await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!("whatsapp call assignment settings lookup failed: {error}");
+            return false;
+        }
+    };
+    let Some(channel_id) = settings.outreach_channel_id else {
+        return false;
+    };
+    let tags = vec![
+        vec!["wa-notice".to_string(), "call_assigned".to_string()],
+        vec!["wa-call".to_string(), wa_id.to_string()],
+        vec!["p".to_string(), assignee_hex.to_string()],
+    ];
+    match post_message(
+        state,
+        tenant,
+        channel_id,
+        None,
+        text.to_string(),
+        tags,
+        Utc::now(),
+    )
+    .await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!("whatsapp call assignment notice post failed: {error}");
+            false
+        }
+    }
+}
+
+/// Post one design pipeline notice in the Outreach channel: a top-level relay-signed message
+/// that mentions `mentions` (`p` tags, Colony's existing mention path) and names the contact
+/// (`wa-design` tag) so an app can link the notice to it. `try_id` (`wa-try` tag) tells one try
+/// of a notice from the next. `name` is the notice name
+/// (`design_requested`, `design_ready`, `design_failed`, `design_host_requested`, `site_live` or
+/// `design_host_failed`). Returns whether the notice was posted; a failure is logged and
+/// reported, never fatal, because the state it announces is already stored and the caller
+/// keeps it queued to try again.
+pub async fn post_design_notice(
+    state: &Arc<AppState>,
+    tenant: &TenantContext,
+    name: &str,
+    wa_id: &str,
+    mentions: &[String],
+    try_id: &str,
+    text: &str,
+) -> bool {
+    let settings = match state.db.whatsapp_ensure_settings(tenant.community()).await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!("whatsapp design notice settings lookup failed: {error}");
+            return false;
+        }
+    };
+    let Some(channel_id) = settings.outreach_channel_id else {
+        return false;
+    };
+    let mut tags = vec![
+        vec!["wa-notice".to_string(), name.to_string()],
+        vec!["wa-design".to_string(), wa_id.to_string()],
+        // Makes every try its own event: a relay-signed message with the same text, tags and
+        // second would otherwise be the same event and a repeat notice would be dropped.
+        vec!["wa-try".to_string(), try_id.to_string()],
+    ];
+    tags.extend(
+        mentions
+            .iter()
+            .map(|pubkey| vec!["p".to_string(), pubkey.clone()]),
+    );
+    match post_message(
+        state,
+        tenant,
+        channel_id,
+        None,
+        text.to_string(),
+        tags,
+        Utc::now(),
+    )
+    .await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!("whatsapp design notice post failed: {error}");
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,6 +859,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
+            connection_id: None,
         }
     }
 

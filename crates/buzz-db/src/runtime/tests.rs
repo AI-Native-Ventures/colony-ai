@@ -3292,3 +3292,758 @@ async fn floor_guard_blocks_updates_that_move_rows_below_the_fence() {
 
     drop_scratch_db(&admin, pool, &name).await;
 }
+
+// ---- Migration 0074: several WhatsApp numbers per company ------------------
+
+/// What a company looked like before migration 0074 and what to give it: one number, its
+/// company level pause state, and a little history.
+struct OldWhatsappCompany {
+    community: Uuid,
+    connection: Uuid,
+}
+
+async fn seed_old_whatsapp_company(
+    pool: &PgPool,
+    phone: &str,
+    waba: &str,
+    pause: &str,
+    issues: serde_json::Value,
+) -> OldWhatsappCompany {
+    let community = Uuid::new_v4();
+    let connection = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+        .bind(community)
+        .bind(format!("wa-numbers-{}.example", community.simple()))
+        .execute(pool)
+        .await
+        .expect("insert company");
+    // `pause` is one of: quality, account, token, owner_and_token, none.
+    let (send_paused, reason, owner, quality, system, system_reason, health) = match pause {
+        "quality" => (
+            true,
+            Some("Quality rating is RED. Sending stopped."),
+            false,
+            true,
+            false,
+            None,
+            false,
+        ),
+        "account" => (
+            true,
+            Some("Payment problem"),
+            false,
+            false,
+            true,
+            Some("Payment problem"),
+            true,
+        ),
+        "token" => (
+            true,
+            Some("The WhatsApp access token expired or was revoked. Reconnect the number."),
+            false,
+            false,
+            true,
+            Some("The WhatsApp access token expired or was revoked. Reconnect the number."),
+            false,
+        ),
+        "owner" => (true, Some("owner paused"), true, false, false, None, false),
+        _ => (false, None, false, false, false, None, false),
+    };
+    sqlx::query(
+        "INSERT INTO whatsapp_settings \
+         (community_id, send_paused, pause_reason, owner_paused, owner_paused_by, \
+          owner_paused_at, quality_paused, system_paused, system_pause_reason, \
+          account_health_code, account_health_text, account_health_at, issues) \
+         VALUES ($1, $2, $3, $4, \
+                 CASE WHEN $4 THEN decode(repeat('ab', 32), 'hex') END, \
+                 CASE WHEN $4 THEN now() END, \
+                 $5, $6, $7, \
+                 CASE WHEN $8 THEN '131042' END, \
+                 CASE WHEN $8 THEN 'Payment problem' END, \
+                 CASE WHEN $8 THEN now() END, $9)",
+    )
+    .bind(community)
+    .bind(send_paused)
+    .bind(reason)
+    .bind(owner)
+    .bind(quality)
+    .bind(system)
+    .bind(system_reason)
+    .bind(health)
+    .bind(issues)
+    .execute(pool)
+    .await
+    .expect("insert settings");
+    sqlx::query(
+        "INSERT INTO whatsapp_connections \
+         (community_id, id, phone_number_id, waba_id, display_phone_number, verified_name, \
+          quality_rating, phone_status, kek_id, sealed_token, token_nonce, sealed_app_secret, \
+          app_secret_nonce, verify_token_hash, created_by) \
+         VALUES ($1, $2, $3, $4, '+27 61 534 0627', 'Horizon Systems', 'RED', 'CONNECTED', 'kek', \
+                 decode('00', 'hex'), decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(community)
+    .bind(connection)
+    .bind(phone)
+    .bind(waba)
+    .execute(pool)
+    .await
+    .expect("insert connection");
+    sqlx::query(
+        "INSERT INTO whatsapp_contacts (community_id, wa_id) VALUES ($1, '27820000001'), ($1, '27820000002')",
+    )
+    .bind(community)
+    .execute(pool)
+    .await
+    .expect("insert contacts");
+    sqlx::query(
+        "INSERT INTO whatsapp_messages (community_id, id, wa_id, direction, body, state) \
+         VALUES ($1, gen_random_uuid(), '27820000001', 'in', 'hello', 'received'), \
+                ($1, gen_random_uuid(), '27820000002', 'out', 'hi', 'failed')",
+    )
+    .bind(community)
+    .execute(pool)
+    .await
+    .expect("insert messages");
+    sqlx::query(
+        "INSERT INTO whatsapp_templates (community_id, name, language, title, title_custom) \
+         VALUES ($1, 'intro', 'en', 'My own title', true)",
+    )
+    .bind(community)
+    .execute(pool)
+    .await
+    .expect("insert template");
+    OldWhatsappCompany {
+        community,
+        connection,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn whatsapp_numbers_migration_backfills_a_company_with_one_number() {
+    // GUARD: migration 0074 moves the company wide pause onto the single existing number and
+    // gives every contact, message and template the number or account it already belonged to.
+    use sqlx::Row;
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "wa_numbers", Some(73)).await;
+
+    let quality = seed_old_whatsapp_company(
+        &pool,
+        "9001",
+        "8001",
+        "quality",
+        serde_json::json!([
+            {"code": "quality_red", "message": "RED", "at": "2026-11-29T10:00:00Z"},
+            {"code": "template_sync", "message": "x", "at": "2026-11-29T10:00:00Z"},
+        ]),
+    )
+    .await;
+    let account =
+        seed_old_whatsapp_company(&pool, "9002", "8002", "account", serde_json::json!([])).await;
+    let token = seed_old_whatsapp_company(
+        &pool,
+        "9003",
+        "8003",
+        "token",
+        serde_json::json!([
+            {"code": "token_expired", "message": "expired", "at": "2026-11-29T10:00:00Z"}
+        ]),
+    )
+    .await;
+    let owner =
+        seed_old_whatsapp_company(&pool, "9004", "8004", "owner", serde_json::json!([])).await;
+    // A company that disconnected keeps only a synced copy of Meta's templates.
+    let orphan = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+        .bind(orphan)
+        .bind(format!("wa-numbers-{}.example", orphan.simple()))
+        .execute(&pool)
+        .await
+        .expect("insert orphan company");
+    sqlx::query(
+        "INSERT INTO whatsapp_templates (community_id, name, language) VALUES ($1, 'intro', 'en')",
+    )
+    .bind(orphan)
+    .execute(&pool)
+    .await
+    .expect("insert orphan template");
+
+    // Stop at 0074: this guard is about what 0074 itself does. Migration 0078 later takes
+    // the number back from contacts that have no conversation (see its own guard below).
+    migration::run_migrations_through(&pool, 74)
+        .await
+        .expect("apply migration 0074 to a populated database");
+
+    // The pause moved from the company onto the number, source by source.
+    let number = |company: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "SELECT quality_paused, meta_paused, meta_pause_reason, token_paused, owner_paused, \
+                        account_health_code \
+                 FROM whatsapp_connections WHERE community_id = $1",
+            )
+            .bind(company)
+            .fetch_one(&pool)
+            .await
+            .expect("connection row")
+        }
+    };
+    let settings = |company: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "SELECT send_paused, pause_reason, owner_paused, quality_paused, system_paused, \
+                        account_health_code, issues \
+                 FROM whatsapp_settings WHERE community_id = $1",
+            )
+            .bind(company)
+            .fetch_one(&pool)
+            .await
+            .expect("settings row")
+        }
+    };
+
+    let row = number(quality.community).await;
+    assert!(row.get::<bool, _>("quality_paused"));
+    assert!(!row.get::<bool, _>("meta_paused") && !row.get::<bool, _>("token_paused"));
+    let row = settings(quality.community).await;
+    assert!(
+        !row.get::<bool, _>("send_paused"),
+        "the company pause is recomputed from the owner pause only"
+    );
+    assert!(row.get::<Option<String>, _>("pause_reason").is_none());
+    assert!(!row.get::<bool, _>("quality_paused"));
+    let issues: serde_json::Value = row.get("issues");
+    let issues = issues.as_array().expect("issues");
+    let red = issues
+        .iter()
+        .find(|issue| issue["code"] == "quality_red")
+        .expect("the quality issue stays");
+    assert_eq!(
+        red["connectionId"],
+        quality.connection.to_string(),
+        "the number's issue now names its number"
+    );
+    let sync = issues
+        .iter()
+        .find(|issue| issue["code"] == "template_sync")
+        .expect("the company issue stays");
+    assert!(
+        sync.get("connectionId").is_none(),
+        "a company issue names no number"
+    );
+
+    let row = number(account.community).await;
+    assert!(row.get::<bool, _>("meta_paused"));
+    assert_eq!(
+        row.get::<Option<String>, _>("meta_pause_reason").as_deref(),
+        Some("Payment problem")
+    );
+    assert_eq!(
+        row.get::<Option<String>, _>("account_health_code")
+            .as_deref(),
+        Some("131042"),
+        "the account health record moves with the pause"
+    );
+    assert!(!row.get::<bool, _>("quality_paused") && !row.get::<bool, _>("token_paused"));
+    let row = settings(account.community).await;
+    assert!(row
+        .get::<Option<String>, _>("account_health_code")
+        .is_none());
+    assert!(!row.get::<bool, _>("system_paused") && !row.get::<bool, _>("send_paused"));
+
+    let row = number(token.community).await;
+    assert!(row.get::<bool, _>("token_paused"));
+    assert!(!row.get::<bool, _>("meta_paused"));
+
+    // The owner's pause all stays on the company.
+    let row = number(owner.community).await;
+    assert!(!row.get::<bool, _>("owner_paused") && !row.get::<bool, _>("quality_paused"));
+    let row = settings(owner.community).await;
+    assert!(row.get::<bool, _>("send_paused") && row.get::<bool, _>("owner_paused"));
+    assert_eq!(
+        row.get::<Option<String>, _>("pause_reason").as_deref(),
+        Some("owner paused")
+    );
+
+    // Every contact, message and template belongs to the number and account it already had.
+    for company in [&quality, &account, &token, &owner] {
+        let unassigned: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM whatsapp_contacts \
+                      WHERE community_id = $1 AND connection_id IS DISTINCT FROM $2) \
+                  + (SELECT count(*) FROM whatsapp_messages \
+                      WHERE community_id = $1 AND connection_id IS DISTINCT FROM $2)",
+        )
+        .bind(company.community)
+        .bind(company.connection)
+        .fetch_one(&pool)
+        .await
+        .expect("count rows without the company's number");
+        assert_eq!(unassigned, 0, "every contact and message has the number");
+    }
+    let (waba, title): (String, String) =
+        sqlx::query_as("SELECT waba_id, title FROM whatsapp_templates WHERE community_id = $1")
+            .bind(quality.community)
+            .fetch_one(&pool)
+            .await
+            .expect("template row");
+    assert_eq!((waba.as_str(), title.as_str()), ("8001", "My own title"));
+    let orphaned: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM whatsapp_templates WHERE community_id = $1")
+            .bind(orphan)
+            .fetch_one(&pool)
+            .await
+            .expect("orphan templates");
+    assert_eq!(
+        orphaned, 0,
+        "a disconnected company's cached templates are dropped"
+    );
+
+    // The keys now allow several numbers, but not the same phone twice, and templates of
+    // different accounts may share a name.
+    sqlx::query(
+        "INSERT INTO whatsapp_connections \
+         (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+          sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+         VALUES ($1, gen_random_uuid(), '9100', '8001', 'kek', decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(quality.community)
+    .execute(&pool)
+    .await
+    .expect("a company can hold a second number");
+    let duplicate = sqlx::query(
+        "INSERT INTO whatsapp_connections \
+         (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+          sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+         VALUES ($1, gen_random_uuid(), '9100', '8001', 'kek', decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(quality.community)
+    .execute(&pool)
+    .await;
+    assert!(
+        duplicate.is_err(),
+        "the same phone number cannot be added twice"
+    );
+    sqlx::query(
+        "INSERT INTO whatsapp_templates (community_id, waba_id, name, language) \
+         VALUES ($1, '8100', 'intro', 'en')",
+    )
+    .bind(quality.community)
+    .execute(&pool)
+    .await
+    .expect("another account may have a template of the same name");
+
+    drop_scratch_db(&admin, pool, &name).await;
+}
+
+// ---- Migration 0075: "Use this Mac" removed ---------------------------------
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn dropping_mac_hands_removes_its_table_and_columns_and_keeps_the_agent() {
+    // GUARD: migration 0075 drops the tasks-waiting-for-the-Mac table and the lent Mac columns
+    // of `cloud_agents`, with data in both, and leaves the agent row itself untouched.
+    use sqlx::Row;
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "drop_mac_hands", Some(74)).await;
+
+    let community = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+        .bind(community)
+        .bind(format!("drop-mac-hands-{}.example", community.simple()))
+        .execute(&pool)
+        .await
+        .expect("insert company");
+    sqlx::query(
+        "INSERT INTO cloud_agents (community_id, agent_pubkey, owner_pubkey, wrapped_dek, \
+             sealed_nsec, nonce, kek_id, config, mac_hands_device_id, mac_hands_device_name, \
+             mac_online) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'k', '{}'::jsonb, 'dev-1', 'Basheer''s MacBook', true)",
+    )
+    .bind(community)
+    .bind(vec![1u8; 32])
+    .bind(vec![2u8; 32])
+    .bind(vec![3u8; 28])
+    .bind(vec![4u8; 48])
+    .bind(vec![5u8; 12])
+    .execute(&pool)
+    .await
+    .expect("insert a lending agent");
+    sqlx::query(
+        "INSERT INTO cloud_mac_waits (community_id, agent_pubkey, channel_id, root_event, need) \
+         VALUES ($1, $2, $3, $4, 'Photos in Downloads')",
+    )
+    .bind(community)
+    .bind(vec![1u8; 32])
+    .bind(Uuid::new_v4())
+    .bind(vec![6u8; 32])
+    .execute(&pool)
+    .await
+    .expect("insert a waiting task");
+
+    migration::run_migrations(&pool)
+        .await
+        .expect("apply migration 0075 to a populated database");
+
+    let table: Option<String> = sqlx::query_scalar("SELECT to_regclass('cloud_mac_waits')::text")
+        .fetch_one(&pool)
+        .await
+        .expect("table lookup");
+    assert_eq!(table, None, "the waiting-task table is gone");
+    let leftovers: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'cloud_agents' AND column_name LIKE 'mac\\_%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("column lookup");
+    assert!(
+        leftovers.is_empty(),
+        "Mac columns left behind: {leftovers:?}"
+    );
+    let row = sqlx::query("SELECT home, generation FROM cloud_agents WHERE community_id = $1")
+        .bind(community)
+        .fetch_one(&pool)
+        .await
+        .expect("the agent row is kept");
+    assert_eq!(row.get::<String, _>("home"), "mac");
+    assert_eq!(row.get::<i64, _>("generation"), 0);
+
+    drop_scratch_db(&admin, pool, &name).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn whatsapp_number_caps_migration_gives_each_number_its_companys_cap() {
+    // GUARD: migration 0076 copies the company cap onto every existing number, and a number
+    // added afterwards starts at 30.
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "wa_caps", Some(75)).await;
+    let mut seeded = Vec::new();
+    for (cap, phone) in [(100_i32, "7001"), (45, "7002"), (0, "7003")] {
+        let community = Uuid::new_v4();
+        sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+            .bind(community)
+            .bind(format!("wa-caps-{}.example", community.simple()))
+            .execute(&pool)
+            .await
+            .expect("insert company");
+        sqlx::query(
+            "INSERT INTO whatsapp_settings (community_id, daily_new_chat_cap) VALUES ($1, $2)",
+        )
+        .bind(community)
+        .bind(cap)
+        .execute(&pool)
+        .await
+        .expect("insert settings");
+        // Two numbers in the first company: both take its cap.
+        let count = if cap == 100 { 2 } else { 1 };
+        for n in 0..count {
+            sqlx::query(
+                "INSERT INTO whatsapp_connections \
+                 (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+                  sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+                 VALUES ($1, gen_random_uuid(), $2, '8001', 'kek', decode('00', 'hex'), \
+                         decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                         decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                         decode(repeat('00', 32), 'hex'))",
+            )
+            .bind(community)
+            .bind(format!("{phone}{n}"))
+            .execute(&pool)
+            .await
+            .expect("insert connection");
+        }
+        seeded.push((community, cap));
+    }
+
+    migration::run_migrations(&pool)
+        .await
+        .expect("apply migration 0076 to a populated database");
+
+    for (community, cap) in &seeded {
+        let caps: Vec<i32> = sqlx::query_scalar(
+            "SELECT daily_new_chat_cap FROM whatsapp_connections WHERE community_id = $1",
+        )
+        .bind(community)
+        .fetch_all(&pool)
+        .await
+        .expect("number caps");
+        assert!(!caps.is_empty());
+        assert!(
+            caps.iter().all(|value| value == cap),
+            "every number takes its company's cap {cap}: {caps:?}"
+        );
+    }
+    // A number added later starts at 30, and the cap is bounded.
+    let (community, _) = seeded[0];
+    sqlx::query(
+        "INSERT INTO whatsapp_connections \
+         (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+          sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+         VALUES ($1, gen_random_uuid(), '7999', '8001', 'kek', decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(community)
+    .execute(&pool)
+    .await
+    .expect("add a number");
+    let cap: i32 = sqlx::query_scalar(
+        "SELECT daily_new_chat_cap FROM whatsapp_connections \
+         WHERE community_id = $1 AND phone_number_id = '7999'",
+    )
+    .bind(community)
+    .fetch_one(&pool)
+    .await
+    .expect("new number cap");
+    assert_eq!(cap, 30);
+    let too_big = sqlx::query(
+        "UPDATE whatsapp_connections SET daily_new_chat_cap = 1001 WHERE community_id = $1",
+    )
+    .bind(community)
+    .execute(&pool)
+    .await;
+    assert!(too_big.is_err(), "a cap above 1000 is refused by the table");
+
+    drop_scratch_db(&admin, pool, &name).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn whatsapp_free_unsent_contacts_migration_frees_only_contacts_without_a_conversation() {
+    // GUARD: migration 0074 gave every existing contact the company's then-only number, so a
+    // paused number held first messages that another number could send. Migration 0078 takes
+    // the number away from contacts nobody has a conversation with, and from their rows that
+    // are still waiting. A contact with a conversation, and every row that was already
+    // attempted, keeps its number.
+    const NEVER: &str = "27000000001";
+    const FAILED_ONLY: &str = "27000000002";
+    const NO_ROWS: &str = "27000000003";
+    const DRAFT_ONLY: &str = "27000000004";
+    const SKIPPED_ONLY: &str = "27000000005";
+    const DELIVERED: &str = "27000000006";
+    const SENT: &str = "27000000007";
+    const WROTE_IN: &str = "27000000008";
+    const REMOVED: &str = "27000000009";
+
+    async fn contact(pool: &PgPool, community: Uuid, wa_id: &str, number: Option<Uuid>) {
+        sqlx::query(
+            "INSERT INTO whatsapp_contacts (community_id, wa_id, connection_id) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(community)
+        .bind(wa_id)
+        .bind(number)
+        .execute(pool)
+        .await
+        .expect("insert contact");
+    }
+    async fn message(
+        pool: &PgPool,
+        community: Uuid,
+        wa_id: &str,
+        direction: &str,
+        state: &str,
+        number: Option<Uuid>,
+    ) {
+        sqlx::query(
+            "INSERT INTO whatsapp_messages \
+             (community_id, id, wa_id, direction, state, new_chat, connection_id) \
+             VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, $6)",
+        )
+        .bind(community)
+        .bind(wa_id)
+        .bind(direction)
+        .bind(state)
+        .bind(direction == "out")
+        .bind(number)
+        .execute(pool)
+        .await
+        .expect("insert message");
+    }
+    async fn contact_number(pool: &PgPool, community: Uuid, wa_id: &str) -> Option<Uuid> {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT connection_id FROM whatsapp_contacts WHERE community_id = $1 AND wa_id = $2",
+        )
+        .bind(community)
+        .bind(wa_id)
+        .fetch_one(pool)
+        .await
+        .expect("contact number")
+    }
+    async fn message_number(
+        pool: &PgPool,
+        community: Uuid,
+        wa_id: &str,
+        state: &str,
+    ) -> Option<Uuid> {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT connection_id FROM whatsapp_messages \
+             WHERE community_id = $1 AND wa_id = $2 AND state = $3",
+        )
+        .bind(community)
+        .bind(wa_id)
+        .bind(state)
+        .fetch_one(pool)
+        .await
+        .expect("message number")
+    }
+
+    let admin = PgPool::connect(&admin_url().await)
+        .await
+        .expect("connect admin database");
+    let (pool, name) = create_scratch_db_through(&admin, "wa_free", Some(77)).await;
+    let community = Uuid::new_v4();
+    sqlx::query("INSERT INTO communities (id, host) VALUES ($1, $2)")
+        .bind(community)
+        .bind(format!("wa-free-{}.example", community.simple()))
+        .execute(&pool)
+        .await
+        .expect("insert company");
+    let number = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO whatsapp_connections \
+         (community_id, id, phone_number_id, waba_id, kek_id, sealed_token, token_nonce, \
+          sealed_app_secret, app_secret_nonce, verify_token_hash, created_by) \
+         VALUES ($1, $2, '7001', '8001', 'kek', decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode('00', 'hex'), \
+                 decode(repeat('00', 12), 'hex'), decode(repeat('00', 32), 'hex'), \
+                 decode(repeat('00', 32), 'hex'))",
+    )
+    .bind(community)
+    .bind(number)
+    .execute(&pool)
+    .await
+    .expect("insert number");
+    // A number that was removed later: its contacts were cleared, its history kept.
+    let removed_number = Uuid::new_v4();
+
+    // No conversation: these lose the number.
+    contact(&pool, community, NEVER, Some(number)).await;
+    message(&pool, community, NEVER, "out", "ready", Some(number)).await;
+    contact(&pool, community, FAILED_ONLY, Some(number)).await;
+    message(&pool, community, FAILED_ONLY, "out", "failed", Some(number)).await;
+    message(&pool, community, FAILED_ONLY, "out", "queued", Some(number)).await;
+    contact(&pool, community, NO_ROWS, Some(number)).await;
+    contact(&pool, community, DRAFT_ONLY, Some(number)).await;
+    message(&pool, community, DRAFT_ONLY, "out", "draft", Some(number)).await;
+    contact(&pool, community, SKIPPED_ONLY, Some(number)).await;
+    message(
+        &pool,
+        community,
+        SKIPPED_ONLY,
+        "out",
+        "skipped",
+        Some(number),
+    )
+    .await;
+
+    // A conversation: these keep the number, and so does a follow-up that is waiting.
+    contact(&pool, community, DELIVERED, Some(number)).await;
+    message(
+        &pool,
+        community,
+        DELIVERED,
+        "out",
+        "delivered",
+        Some(number),
+    )
+    .await;
+    message(&pool, community, DELIVERED, "out", "ready", Some(number)).await;
+    contact(&pool, community, SENT, Some(number)).await;
+    message(&pool, community, SENT, "out", "sent", Some(number)).await;
+    contact(&pool, community, WROTE_IN, Some(number)).await;
+    message(&pool, community, WROTE_IN, "in", "received", Some(number)).await;
+    message(&pool, community, WROTE_IN, "out", "held", Some(number)).await;
+
+    // Already without a number, with history from a number that was removed: untouched.
+    contact(&pool, community, REMOVED, None).await;
+    message(
+        &pool,
+        community,
+        REMOVED,
+        "out",
+        "read",
+        Some(removed_number),
+    )
+    .await;
+
+    migration::run_migrations(&pool)
+        .await
+        .expect("apply migration 0078 to a populated database");
+
+    for wa_id in [NEVER, FAILED_ONLY, NO_ROWS, DRAFT_ONLY, SKIPPED_ONLY] {
+        assert_eq!(
+            contact_number(&pool, community, wa_id).await,
+            None,
+            "{wa_id}: a contact with no conversation is free to go from any number"
+        );
+    }
+    // Rows still waiting are freed with the contact.
+    assert_eq!(message_number(&pool, community, NEVER, "ready").await, None);
+    assert_eq!(
+        message_number(&pool, community, FAILED_ONLY, "queued").await,
+        None
+    );
+    assert_eq!(
+        message_number(&pool, community, DRAFT_ONLY, "draft").await,
+        None
+    );
+    // Rows that were already attempted or settled keep the number they belong to.
+    assert_eq!(
+        message_number(&pool, community, FAILED_ONLY, "failed").await,
+        Some(number)
+    );
+    assert_eq!(
+        message_number(&pool, community, SKIPPED_ONLY, "skipped").await,
+        Some(number)
+    );
+
+    for wa_id in [DELIVERED, SENT, WROTE_IN] {
+        assert_eq!(
+            contact_number(&pool, community, wa_id).await,
+            Some(number),
+            "{wa_id}: a contact with a conversation keeps its number"
+        );
+    }
+    assert_eq!(
+        message_number(&pool, community, DELIVERED, "ready").await,
+        Some(number),
+        "a follow-up to a conversation waits for that conversation's number"
+    );
+    assert_eq!(
+        message_number(&pool, community, DELIVERED, "delivered").await,
+        Some(number)
+    );
+    assert_eq!(
+        message_number(&pool, community, WROTE_IN, "held").await,
+        Some(number)
+    );
+
+    assert_eq!(contact_number(&pool, community, REMOVED).await, None);
+    assert_eq!(
+        message_number(&pool, community, REMOVED, "read").await,
+        Some(removed_number),
+        "history of a removed number is left as it was"
+    );
+
+    drop_scratch_db(&admin, pool, &name).await;
+}

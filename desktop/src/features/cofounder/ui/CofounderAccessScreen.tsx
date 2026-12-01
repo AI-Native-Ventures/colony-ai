@@ -106,7 +106,10 @@ export function CofounderAccessScreen({
   onRevoke,
   onApproveGap,
   onDeclineGap,
+  embedded = false,
 }: {
+  /** Inside Settings: no page chrome, no top bar and no page heading. */
+  embedded?: boolean;
   pendingGaps: readonly GapNeedsYouItem[];
   entries: readonly AccessRow[];
   onRevoke: (entry: AccessRow) => void | Promise<void>;
@@ -130,18 +133,24 @@ export function CofounderAccessScreen({
     }
   }
 
+  const Page = embedded ? "div" : "main";
   return (
-    <div className="cf2-screen" data-testid="cofounder-access-screen">
-      <AppTopChromePortal>
-        <nav aria-label="Breadcrumb" className="cf2-breadcrumb">
-          <a href="#/company/map">Company</a>
-          <span aria-hidden="true">/</span>
-          <span aria-current="page">Access</span>
-        </nav>
-      </AppTopChromePortal>
-      <main className="cf2-page">
+    <div
+      className={embedded ? "cf2-embedded" : "cf2-screen"}
+      data-testid="cofounder-access-screen"
+    >
+      {embedded ? null : (
+        <AppTopChromePortal>
+          <nav aria-label="Breadcrumb" className="cf2-breadcrumb">
+            <a href="#/company/map">Company</a>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">Access</span>
+          </nav>
+        </AppTopChromePortal>
+      )}
+      <Page className={embedded ? "cf2-page cf2-page-embedded" : "cf2-page"}>
         <header className="cf2-page-heading">
-          <h1>Access</h1>
+          {embedded ? <h2>Access</h2> : <h1>Access</h1>}
           <p>
             Every tool and account Scout and your agents can use. Revoke any of
             them at once.
@@ -260,7 +269,7 @@ export function CofounderAccessScreen({
           Workers never get tools or accounts. They only produce material for
           the agent that started them.
         </p>
-      </main>
+      </Page>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { waitForAnimations } from "../helpers/animations";
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 const token = "0123456789abcdef".repeat(8);
 const url = `https://example.com/reports/${token}`;
@@ -25,7 +26,7 @@ for (const surface of ["channel", "thread"] as const) {
     await page.setViewportSize({ width: 1280, height: 1440 });
     await installMockBridge(page);
     await page.goto("/");
-    await page.getByTestId("channel-general").click();
+    await openChannel(page, "general");
     await expect(page.getByTestId("chat-title")).toHaveText("general");
     await page.waitForFunction(() =>
       window.__BUZZ_E2E_HAS_MOCK_LIVE_SUBSCRIPTION__?.({
@@ -116,7 +117,7 @@ test("unavoidably wide tables scroll locally without losing cells", async ({
 }) => {
   await installMockBridge(page);
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await page.waitForFunction(() =>
     window.__BUZZ_E2E_HAS_MOCK_LIVE_SUBSCRIPTION__?.({
       channelName: "general",

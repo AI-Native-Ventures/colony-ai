@@ -469,6 +469,21 @@ pub const KIND_PAIRING: u32 = 24134;
 pub const KIND_TYPING_INDICATOR: u32 = 20002;
 /// Ephemeral: owner-scoped encrypted agent observer telemetry and control frame.
 pub const KIND_AGENT_OBSERVER_FRAME: u32 = 24200;
+/// REMOVED, do not reuse. Was "Use this Mac" (a cloud agent borrowing its owner's Mac):
+/// a tool call from the agent. The relay drops this kind (see [`is_removed_mac_hands_kind`]).
+pub const KIND_MAC_HANDS_REQUEST: u32 = 24210;
+/// REMOVED, do not reuse. Was the owner's Mac answering one tool call.
+pub const KIND_MAC_HANDS_RESPONSE: u32 = 24211;
+/// REMOVED, do not reuse. Was the owner's Mac saying it was lending its hands.
+pub const KIND_MAC_HANDS_HEARTBEAT: u32 = 24212;
+/// Returns `true` for the three removed "Use this Mac" kinds (24210 to 24212).
+/// Old desktops may still send them; the relay drops them and routes nothing.
+pub const fn is_removed_mac_hands_kind(kind: u32) -> bool {
+    matches!(
+        kind,
+        KIND_MAC_HANDS_REQUEST | KIND_MAC_HANDS_RESPONSE | KIND_MAC_HANDS_HEARTBEAT
+    )
+}
 /// Ephemeral: huddle emoji reaction burst. Channel-scoped to the ephemeral
 /// huddle channel with an `h` tag; never stored in the timeline.
 pub const KIND_HUDDLE_REACTION: u32 = 24810;
@@ -840,10 +855,16 @@ pub const KIND_COFOUNDER_LEAD_HEAD: u32 = 30680;
 pub const KIND_QUALIFY_OBSERVATION_HEAD: u32 = 30681;
 /// Member or agent qualification observation write, brokered by the business relay.
 pub const KIND_QUALIFY_OBSERVATION_ACTION: u32 = 47070;
-/// Relay-authored company job assignment or hire-intent head (community-wide).
-pub const KIND_COMPANY_JOB_HEAD: u32 = 30682;
-/// Member company job assignment or hire-intent write, brokered and community-wide.
-pub const KIND_COMPANY_JOB_ACTION: u32 = 47071;
+// Cloud agents: where a managed agent works ("This Mac" or "Cloud").
+// Contract: docs/superpowers/plans/2026-11-25-cloud-agents.md. These numbers were
+// left free by the outreach-lists block and are now assigned to cloud placement.
+/// Relay-authored agent placement head (`d` = the agent's pubkey hex; one per agent).
+pub const KIND_AGENT_PLACEMENT_HEAD: u32 = 30682;
+/// Owner-signed agent placement command (flip home, retry wake, set cloud model), brokered by the relay.
+pub const KIND_AGENT_PLACEMENT_ACTION: u32 = 47071;
+/// REMOVED, do not reuse. Was the owner's "Notify me" choice for a task waiting for the
+/// owner's Mac. The relay no longer accepts it. Rows stored before the removal stay.
+pub const KIND_MAC_WAIT_PREFS: u32 = 30683;
 
 // Money rails payment kinds. 30680 is the co-founder lead head, 30681 and 47070 belong to
 // qualification, and 30684, 30685, 47075 and 47076 belong to outreach lists, so these four sit after them. Only the payment
@@ -858,9 +879,17 @@ pub const KIND_MONEY_CONNECTION_HEAD: u32 = 30687;
 /// Member or owned-agent money rails connection command (recipes, notice map, default).
 pub const KIND_MONEY_CONNECTION_ACTION: u32 = 47078;
 
+// Company job assignments and own-agent jobs (community-wide).
+// Agent placement owns 30682 and 47071. Money rails keeps 30688 to 30689 and
+// 47079 reserved for its next records, so company jobs use the next free pair.
+/// Relay-authored company job assignment or hire-intent head (community-wide).
+pub const KIND_COMPANY_JOB_HEAD: u32 = 30690;
+/// Member company job assignment or hire-intent write, brokered and community-wide.
+pub const KIND_COMPANY_JOB_ACTION: u32 = 47080;
+
 // Outreach lists and shared Discovery campaigns (Sales channel scope, business broker).
-// Contract: docs/outreach-lists-contract.md. Company jobs own 30682 and 47071;
-// 30683, 47072 to 47074 stay free; money rails owns 30686, 30687, 47077 and 47078.
+// Contract: docs/outreach-lists-contract.md. 30683 and 47072 to 47074 stay free;
+// cloud placement owns 30682 and 47071; money rails owns 30686, 30687, 47077 and 47078.
 /// Relay-authored outreach list head (business channel, one per list; `d` = the list's coordinate).
 pub const KIND_OUTREACH_LIST_HEAD: u32 = 30684;
 /// Member or agent outreach list change (create, rename, add or remove leads, archive), brokered.
@@ -1410,6 +1439,8 @@ pub const ALL_KINDS: &[u32] = &[
     KIND_COFOUNDER_LEAD_HEAD,
     KIND_QUALIFY_OBSERVATION_HEAD,
     KIND_QUALIFY_OBSERVATION_ACTION,
+    KIND_AGENT_PLACEMENT_HEAD,
+    KIND_AGENT_PLACEMENT_ACTION,
     KIND_OUTREACH_LIST_HEAD,
     KIND_OUTREACH_LIST_ACTION,
     KIND_DISCOVERY_CAMPAIGN_HEAD,
@@ -1497,6 +1528,7 @@ pub const fn is_command_kind(kind: u32) -> bool {
             | KIND_MONEY_FOLLOW_UP
             | KIND_COMPANY_WORK_TRACKING_ACTION
             | KIND_QUALIFY_OBSERVATION_ACTION
+            | KIND_AGENT_PLACEMENT_ACTION
             | KIND_OUTREACH_LIST_ACTION
             | KIND_DISCOVERY_CAMPAIGN_ACTION
             | KIND_GOAL_ACTION
@@ -1559,6 +1591,7 @@ pub const fn is_relay_only_kind(kind: u32) -> bool {
             | KIND_INVOICE_HEAD
             | KIND_PROSPECT_HEAD
             | KIND_QUALIFY_OBSERVATION_HEAD
+            | KIND_AGENT_PLACEMENT_HEAD
             | KIND_OUTREACH_LIST_HEAD
             | KIND_DISCOVERY_CAMPAIGN_HEAD
             | KIND_MONEY_FOLLOW_UP_HEAD
@@ -1635,7 +1668,7 @@ const _: () = assert!(is_parameterized_replaceable(KIND_AI_SPEND_RECORD_HEAD)); 
 const _: () = assert!(is_parameterized_replaceable(KIND_TOOL_PERMISSION_HEAD)); // 30646 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_COFOUNDER_HEAD)); // 30670 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_COMPANY_FUNCTION_HEAD)); // 30671 ∈ 30000–39999
-const _: () = assert!(is_parameterized_replaceable(KIND_COMPANY_JOB_HEAD)); // 30682 ∈ 30000–39999
+const _: () = assert!(is_parameterized_replaceable(KIND_COMPANY_JOB_HEAD)); // 30690 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_PROSPECT_HEAD)); // 30644 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_MONEY_FOLLOW_UP_HEAD)); // 30645 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_WORKER_RUN_HEAD)); // 30672 ∈ 30000–39999
@@ -1650,6 +1683,7 @@ const _: () = assert!(is_parameterized_replaceable(KIND_PAYMENT_LINK_HEAD)); // 
 const _: () = assert!(is_parameterized_replaceable(KIND_MONEY_CONNECTION_HEAD)); // 30687 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_COFOUNDER_LEAD_HEAD)); // 30680 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_QUALIFY_OBSERVATION_HEAD)); // 30681 in 30000..=39999
+const _: () = assert!(is_parameterized_replaceable(KIND_AGENT_PLACEMENT_HEAD)); // 30682 in 30000..=39999
 const _: () = assert!(is_parameterized_replaceable(KIND_OUTREACH_LIST_HEAD)); // 30684 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_DISCOVERY_CAMPAIGN_HEAD)); // 30685 ∈ 30000–39999
 
@@ -1770,6 +1804,39 @@ mod tests {
         assert!(!is_relay_only_kind(KIND_QUALIFY_OBSERVATION_ACTION));
     }
 
+    /// The removed "Use this Mac" kinds keep their numbers so nothing reuses them,
+    /// and are no longer registered kinds.
+    #[test]
+    fn removed_mac_hands_kinds_keep_their_numbers_and_are_not_registered() {
+        assert_eq!(KIND_MAC_HANDS_REQUEST, 24210);
+        assert_eq!(KIND_MAC_HANDS_RESPONSE, 24211);
+        assert_eq!(KIND_MAC_HANDS_HEARTBEAT, 24212);
+        assert_eq!(KIND_MAC_WAIT_PREFS, 30683);
+        for kind in [24210, 24211, 24212] {
+            assert!(is_removed_mac_hands_kind(kind));
+            assert!(!ALL_KINDS.contains(&kind), "kind {kind} is not registered");
+            assert!(!P_GATED_KINDS.contains(&kind));
+        }
+        assert!(!ALL_KINDS.contains(&KIND_MAC_WAIT_PREFS));
+        assert!(!is_removed_mac_hands_kind(KIND_AGENT_OBSERVER_FRAME));
+        assert!(!is_removed_mac_hands_kind(KIND_MAC_WAIT_PREFS));
+    }
+
+    #[test]
+    fn agent_placement_kinds_have_expected_write_authority() {
+        assert_eq!(KIND_AGENT_PLACEMENT_HEAD, 30682);
+        assert_eq!(KIND_AGENT_PLACEMENT_ACTION, 47071);
+        assert!(is_relay_only_kind(KIND_AGENT_PLACEMENT_HEAD));
+        assert!(!is_command_kind(KIND_AGENT_PLACEMENT_HEAD));
+        assert!(is_command_kind(KIND_AGENT_PLACEMENT_ACTION));
+        assert!(!is_relay_only_kind(KIND_AGENT_PLACEMENT_ACTION));
+        // Placement is per agent, not a company or business record.
+        assert!(!COMPANY_RECORD_KINDS.contains(&KIND_AGENT_PLACEMENT_HEAD));
+        assert!(!is_business_record_kind(KIND_AGENT_PLACEMENT_HEAD));
+        assert!(ALL_KINDS.contains(&KIND_AGENT_PLACEMENT_HEAD));
+        assert!(ALL_KINDS.contains(&KIND_AGENT_PLACEMENT_ACTION));
+    }
+
     #[test]
     fn company_work_tracking_kinds_have_expected_write_authority() {
         assert!(is_business_record_kind(KIND_COMPANY_WORK_TRACKING_HEAD));
@@ -1802,6 +1869,14 @@ mod tests {
             assert!(is_command_kind(action));
             assert!(!is_relay_only_kind(action));
         }
+    }
+
+    #[test]
+    fn company_job_kinds_use_the_free_pair_after_cloud_and_money_rails() {
+        assert_eq!(KIND_COMPANY_JOB_HEAD, 30690);
+        assert_eq!(KIND_COMPANY_JOB_ACTION, 47080);
+        assert!(is_parameterized_replaceable(KIND_COMPANY_JOB_HEAD));
+        assert!(is_company_command_kind(KIND_COMPANY_JOB_ACTION));
     }
 
     #[test]

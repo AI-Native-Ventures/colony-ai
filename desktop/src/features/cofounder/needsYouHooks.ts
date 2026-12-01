@@ -10,12 +10,14 @@ import {
   useWhatsAppStatusQuery,
 } from "@/features/whatsapp-outreach/whatsappOutreachQueries";
 import { useCommunities } from "@/features/communities/useCommunities";
+import { useIdentityQuery } from "@/shared/api/hooks";
 
 import { useCofounderSettingsQuery } from "./hooks";
 import { buildNeedsYou } from "./needsYou";
 import { useNumbersQuery } from "./numbersHooks";
 import { usePlansQuery } from "./planHooks";
 import { usePlaybooksQuery } from "./playbookHooks";
+import { isFirstLoad } from "./queryStatus";
 
 /**
  * The Needs you list for Today. Asks and the WhatsApp outreach queue show as
@@ -24,6 +26,7 @@ import { usePlaybooksQuery } from "./playbookHooks";
  */
 export function useNeedsYouQuery() {
   const { activeCommunity } = useCommunities();
+  const myPubkey = useIdentityQuery().data?.pubkey?.toLowerCase() ?? null;
   const needsMe = useNeedsMeQuery();
   const membership = useMyRelayMembershipQuery();
   const role = membership.data?.role;
@@ -105,9 +108,11 @@ export function useNeedsYouQuery() {
     whatsappOutreachChannelId: whatsappStatus.data?.outreachChannelId ?? null,
     whatsappBatchDetails: batchDetails.data ?? [],
     whatsappContacts: contacts.data ?? [],
+    myPubkey,
     whatsappDrafts: drafts.data ?? [],
     whatsappSummaryIsPending: whatsappPending,
-    isPending: needsMe.isPending || plans.isPending || playbooks.isPending,
+    isPending:
+      needsMe.isPending || isFirstLoad(plans) || isFirstLoad(playbooks),
     error: needsMe.asksError ?? plans.error ?? playbooks.error ?? null,
     summaryError:
       needsMe.asksError ??

@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
 import 'package:image_picker/image_picker.dart';
@@ -49,6 +50,8 @@ import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/shared/agent_placement/agent_placement_provider.dart';
+import 'package:buzz/shared/agent_placement/agent_placement_records.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/company/goals/goal_repository.dart';
 import 'package:buzz/shared/company/goals/goal_records.dart';
@@ -287,6 +290,7 @@ Widget _buildTestable({
   String profileDisplayName = 'Self',
   bool showCaptureSystemBars = false,
   bool debugShowCheckedModeBanner = true,
+  List<Override> extraOverrides = const [],
 }) {
   final resolvedChannel = channel ?? _testChannel;
   final navigatorKey = GlobalKey<NavigatorState>();
@@ -447,6 +451,7 @@ Widget _buildTestable({
       ),
       // Compose bar drafts persist through SharedPreferences.
       savedPrefsProvider.overrideWithValue(_testPrefs),
+      ...extraOverrides,
     ],
     child: MaterialApp(
       debugShowCheckedModeBanner: debugShowCheckedModeBanner,
@@ -10884,6 +10889,161 @@ void main() {
       expect(findRichText('One'), findsNothing);
       expect(findRichText('Two'), findsOneWidget);
       expect(findRichText('Three'), findsNothing);
+    });
+  });
+
+  group('Cloud agent', () {
+    const agent = 'alice';
+    AgentPlacement placement({AgentHome home = AgentHome.cloud}) =>
+        AgentPlacement(
+          agent: agent,
+          owner: 'self',
+          home: home,
+          generation: 1,
+          status: home == AgentHome.cloud ? AgentPlacementStatus.asleep : null,
+        );
+
+    Future<void> pumpDm(WidgetTester tester, AgentPlacement? value) async {
+      final dmChannel = Channel(
+        id: _channelId,
+        name: 'DM',
+        channelType: 'dm',
+        visibility: 'private',
+        description: 'Direct message',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        participants: const ['Self', 'Scout'],
+        participantPubkeys: const ['self', agent],
+        isMember: true,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: dmChannel,
+          users: const {
+            agent: UserProfile(
+              pubkey: agent,
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+          extraOverrides: [
+            agentPlacementProvider(
+              agent,
+            ).overrideWith((ref) => Stream.value(value)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('chat header says "In the cloud" and draws no Mac dot', (
+      tester,
+    ) async {
+      await pumpDm(tester, placement());
+
+      expect(find.text('In the cloud'), findsOneWidget);
+      expect(find.text('Direct message · AI agent'), findsNothing);
+      expect(find.byKey(const ValueKey('dm-header-mac-dot-off')), findsNothing);
+      expect(find.byKey(const ValueKey('dm-header-mac-dot-on')), findsNothing);
+    });
+
+    testWidgets('chat header keeps its usual line for a Mac agent', (
+      tester,
+    ) async {
+      await pumpDm(tester, placement(home: AgentHome.mac));
+      expect(find.text('Direct message · AI agent'), findsOneWidget);
+
+      await pumpDm(tester, null);
+      expect(find.text('Direct message · AI agent'), findsOneWidget);
+    });
+
+    testWidgets('reply step chips show above the text, in the cloud', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'reply1',
+              pubkey: 'agent',
+              content: 'Here is the proposal.',
+              extraTags: const [
+                ['colony_step', 'Made a PDF of Acme proposal v3.docx', 'cloud'],
+                ['colony_step', 'Read notes.md', 'cloud'],
+                ['colony_steps_more', '2'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Made a PDF of Acme proposal v3.docx'), findsOneWidget);
+      expect(find.text('Read notes.md'), findsOneWidget);
+      expect(find.text('in the cloud'), findsNWidgets(2));
+      expect(find.text('+2 more'), findsOneWidget);
+      expect(findRichText('Here is the proposal.'), findsOneWidget);
+    });
+
+    testWidgets('a message without step tags shows no chips', (tester) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [_textMsg(id: 'm1', pubkey: 'agent', content: 'Plain.')],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('step-chips')), findsNothing);
+    });
+
+    testWidgets('a Needs your Mac message is plain text, with no card', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'needs1',
+              pubkey: 'agent',
+              content: 'I need your Mac for this.',
+              extraTags: const [
+                ['colony_notice', 'needsMac'],
+                ['mac_wait', 'wait-1'],
+              ],
+            ),
+          ],
+          users: const {
+            'agent': UserProfile(
+              pubkey: 'agent',
+              displayName: 'Scout',
+              ownerPubkey: 'self',
+            ),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('mac-notice-needs')), findsNothing);
+      expect(find.text('Needs your Mac'), findsNothing);
+      expect(find.text('Notify me'), findsNothing);
+      expect(find.text('Cancel'), findsNothing);
+      expect(findRichText('I need your Mac for this.'), findsOneWidget);
     });
   });
 

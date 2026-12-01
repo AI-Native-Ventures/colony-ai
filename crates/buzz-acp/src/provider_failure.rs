@@ -174,6 +174,107 @@ pub(crate) fn credits_interrupted_notice() -> &'static str {
     "⚠️ This Colony credits turn stopped before its result was confirmed. Usage may be recovering automatically. Automatic replay was stopped; check your balance before starting a new turn."
 }
 
+/// Plain copy of the tagged credit notice a cloud agent posts. The desktop
+/// renders the card and its actions from the tag, not from these words.
+pub(crate) const OUT_OF_CREDIT_COPY: &str = "Out of AI credit.";
+
+/// Name of the tag marking a harness system message the app turns into a card.
+pub(crate) const NOTICE_TAG_NAME: &str = "colony_notice";
+
+/// The gateway words for "balance cannot fund the request" (`CreditRefusal::OutOfCredits`).
+const OUT_OF_CREDITS_MESSAGE: &str = "Out of credits. Top up to keep your Colony Agent working.";
+/// The gateway words for an account or session at its concurrency limit
+/// (`CreditRefusal::Busy`), which is also how a pool of rate-limited free
+/// models reaches the agent (HTTP 429).
+const BUSY_MESSAGE: &str = "Your Colony Agents are busy. Try again shortly.";
+/// The gateway words for the deployment-wide daily ceiling (`CreditRefusal::DailyLimit`).
+const DAILY_LIMIT_MESSAGE: &str = "Colony AI has reached its limit for today. Try again tomorrow, or connect Claude Code, Codex or an OpenRouter key in Settings > Agents.";
+
+/// Which credit refusal a tagged notice reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CreditNoticeKind {
+    /// The owner's balance cannot fund the request.
+    OutOfCredit,
+    /// The deployment's daily spend ceiling was reached.
+    DailyLimit,
+    /// The free route has no model to give right now: the free models share
+    /// one daily allowance, or all of them are rate limited.
+    FreeAiBusy,
+}
+
+impl CreditNoticeKind {
+    /// Value of the `colony_notice` tag.
+    pub(crate) fn tag_value(self) -> &'static str {
+        match self {
+            Self::OutOfCredit => "outOfCredit",
+            Self::DailyLimit => "dailyLimit",
+            Self::FreeAiBusy => "freeAiBusy",
+        }
+    }
+}
+
+/// The credit refusal behind `error`, when it is one the app shows as a card.
+/// Every other credits refusal (busy, recovering, ...) keeps its plain notice.
+pub(crate) fn credit_notice_kind(error: &AcpError) -> Option<CreditNoticeKind> {
+    let AcpError::AgentError {
+        code: -32004,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    match message.as_str() {
+        OUT_OF_CREDITS_MESSAGE => Some(CreditNoticeKind::OutOfCredit),
+        DAILY_LIMIT_MESSAGE => Some(CreditNoticeKind::DailyLimit),
+        _ => None,
+    }
+}
+
+/// Plain copy of the tagged notice a cloud agent on the free route posts when
+/// the free models are used up or rate limited. No em-dashes: user-facing.
+pub(crate) const FREE_AI_BUSY_COPY: &str = "Free AI is busy right now.";
+
+/// The notice for a turn that failed on the OpenRouter free route because the
+/// free chain is exhausted (the daily limit, or every free model rate limited).
+/// `None` for any other failure, or when this is not that route on a cloud
+/// machine: those keep [`credit_notice`]'s words.
+pub(crate) fn free_route_notice(
+    error: &AcpError,
+    cloud: bool,
+    on_openrouter_free_route: bool,
+) -> Option<(String, CreditNoticeKind)> {
+    if !(cloud && on_openrouter_free_route) {
+        return None;
+    }
+    let AcpError::AgentError {
+        code: -32004,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    matches!(message.as_str(), DAILY_LIMIT_MESSAGE | BUSY_MESSAGE)
+        .then(|| (FREE_AI_BUSY_COPY.to_owned(), CreditNoticeKind::FreeAiBusy))
+}
+
+/// The text to post and the tag to attach for a failed turn.
+///
+/// A credit refusal always carries its `colony_notice` tag. On a cloud machine
+/// its words are the short card copy; on the Mac the existing `legacy` words
+/// stay, so nothing a Mac agent says changes. Any other failure is returned
+/// unchanged with no tag.
+pub(crate) fn credit_notice(
+    error: &AcpError,
+    cloud: bool,
+    legacy: String,
+) -> (String, Option<CreditNoticeKind>) {
+    match credit_notice_kind(error) {
+        Some(kind) if cloud => (OUT_OF_CREDIT_COPY.to_owned(), Some(kind)),
+        Some(kind) => (legacy, Some(kind)),
+        None => (legacy, None),
+    }
+}
+
 fn credits_notice(message: &str) -> &'static str {
     match message {
         "Out of credits. Top up to keep your Colony Agent working." => "Out of credits. Top up to keep your Colony Agent working.",
@@ -406,5 +507,100 @@ mod free_limit_tests {
             SystemTime::now()
         ));
         std::fs::remove_dir_all(&dir).expect("remove scratch dir");
+    }
+}
+
+#[cfg(test)]
+mod credit_notice_tests {
+    use super::*;
+
+    fn gateway_error(message: &str) -> AcpError {
+        AcpError::AgentError {
+            code: -32004,
+            message: message.to_owned(),
+        }
+    }
+
+    #[test]
+    fn out_of_credit_posts_one_notice() {
+        let legacy = "⚠️ Out of credits. Top up to keep your Colony Agent working.".to_owned();
+
+        // On a cloud machine: the short card copy, tagged outOfCredit.
+        let (content, kind) = credit_notice(
+            &gateway_error("Out of credits. Top up to keep your Colony Agent working."),
+            true,
+            legacy.clone(),
+        );
+        assert_eq!(content, "Out of AI credit.");
+        assert_eq!(kind, Some(CreditNoticeKind::OutOfCredit));
+        assert_eq!(kind.map(CreditNoticeKind::tag_value), Some("outOfCredit"));
+
+        // The daily ceiling is its own tag with the same card copy.
+        let (content, kind) = credit_notice(
+            &gateway_error(DAILY_LIMIT_MESSAGE),
+            true,
+            "unused".to_owned(),
+        );
+        assert_eq!(content, "Out of AI credit.");
+        assert_eq!(kind.map(CreditNoticeKind::tag_value), Some("dailyLimit"));
+
+        // On the Mac the words are unchanged; only the tag is added.
+        let (content, kind) = credit_notice(
+            &gateway_error("Out of credits. Top up to keep your Colony Agent working."),
+            false,
+            legacy.clone(),
+        );
+        assert_eq!(content, legacy);
+        assert_eq!(kind, Some(CreditNoticeKind::OutOfCredit));
+
+        // Other credits refusals and other failures keep their plain notice, no tag.
+        for error in [
+            gateway_error("Your Colony Agents are busy. Try again shortly."),
+            gateway_error("anything else"),
+            AcpError::AgentError {
+                code: -32001,
+                message: "Out of credits. Top up to keep your Colony Agent working.".into(),
+            },
+        ] {
+            let (content, kind) = credit_notice(&error, true, "plain".to_owned());
+            assert_eq!((content.as_str(), kind), ("plain", None));
+        }
+    }
+
+    #[test]
+    fn free_ai_busy_notice_only_on_the_openrouter_free_route() {
+        for message in [DAILY_LIMIT_MESSAGE, BUSY_MESSAGE] {
+            let (content, kind) = free_route_notice(&gateway_error(message), true, true)
+                .expect("the free chain is exhausted");
+            assert_eq!(content, "Free AI is busy right now.");
+            assert_eq!(kind.tag_value(), "freeAiBusy");
+            // Not the free route, or not a cloud machine: nothing changes.
+            assert!(free_route_notice(&gateway_error(message), true, false).is_none());
+            assert!(free_route_notice(&gateway_error(message), false, true).is_none());
+        }
+        // Out of credit and every other failure keep their own notice.
+        for error in [
+            gateway_error(OUT_OF_CREDITS_MESSAGE),
+            gateway_error("anything else"),
+            AcpError::AgentError {
+                code: -32001,
+                message: BUSY_MESSAGE.into(),
+            },
+        ] {
+            assert!(free_route_notice(&error, true, true).is_none());
+        }
+        assert!(!FREE_AI_BUSY_COPY.contains('\u{2014}'), "no em-dashes");
+    }
+
+    #[test]
+    fn credit_words_match_what_the_gateway_says() {
+        // These strings are the gateway's `CreditRefusal` Display text. If they
+        // drift, `credits_notice` falls back to its generic line and the tag is lost.
+        assert_eq!(
+            credits_notice(OUT_OF_CREDITS_MESSAGE),
+            OUT_OF_CREDITS_MESSAGE
+        );
+        assert_eq!(credits_notice(DAILY_LIMIT_MESSAGE), DAILY_LIMIT_MESSAGE);
+        assert_eq!(credits_notice(BUSY_MESSAGE), BUSY_MESSAGE);
     }
 }

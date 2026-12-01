@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useMyRelayMembershipLookupQuery } from "@/features/community-members/hooks";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, ExternalLink, Pencil, UserRound } from "lucide-react";
 
@@ -23,6 +24,20 @@ import {
 } from "@/shared/ui/dropdown-menu";
 import { KIND_WHATSAPP_CONTACT_UPDATE } from "@/shared/constants/kinds";
 import type { OutreachContactIdentity } from "./outreachDeskUtils";
+import {
+  type CallBriefDialogTarget,
+  useCallAssigneeNames,
+  WhatsAppCallBriefDialog,
+  WhatsAppCallBriefSummary,
+} from "./WhatsAppCallBriefDialog";
+import {
+  type DesignBriefDialogTarget,
+  useDesignerNames,
+  WhatsAppDesignBriefDialog,
+  WhatsAppDesignBriefSummary,
+  WhatsAppDesignCardActions,
+} from "./WhatsAppDesignBriefDialog";
+import { designCardState } from "./whatsappDesignBrief";
 import type { WhatsAppContact, WhatsAppStage } from "./whatsappOutreachModels";
 import { useWhatsAppCommand } from "./whatsappOutreachQueries";
 import {
@@ -71,11 +86,52 @@ export function WhatsAppContactRecordPanel({
   const [label, setLabel] = React.useState(contact.label ?? "");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [callBriefTarget, setCallBriefTarget] =
+    React.useState<CallBriefDialogTarget | null>(null);
+  const [designTarget, setDesignTarget] =
+    React.useState<DesignBriefDialogTarget | null>(null);
+  const assigneeNameFor = useCallAssigneeNames([contact]);
+  const designerNameFor = useDesignerNames([contact]);
+  const membership = useMyRelayMembershipLookupQuery();
+  const role = membership.data?.membership?.role;
+  const canApproveDesign =
+    membership.data?.membershipRequired === false ||
+    role === "owner" ||
+    role === "admin";
+  const designName = designerNameFor(contact.designBrief);
+  const designState = designCardState(contact, {
+    designerName: designName,
+    canApprove: canApproveDesign,
+    canEdit,
+  });
+  const readyToCall = contact.stage === "ready_to_call";
 
   React.useEffect(() => setLabel(contact.label ?? ""), [contact.label]);
 
+  function openCallBrief(mode: "ready" | "edit") {
+    if (!canEdit) return;
+    setError("");
+    setCallBriefTarget({ contact, mode, name: identity.displayName });
+  }
+
+  function openDesignBrief(mode: DesignBriefDialogTarget["mode"]) {
+    if (!canEdit) return;
+    setError("");
+    setDesignTarget({ contact, mode, name: identity.displayName });
+  }
+
   async function updateStage(stage: WhatsAppStage) {
     if (!canEdit || busy) return;
+    // Approved for Design is never a bare move: the form asks for the designer and the brief.
+    if (stage === "approved_for_design") {
+      openDesignBrief(contact.stage === "design_ready" ? "redo" : "approve");
+      return;
+    }
+    // Ready to call is never a bare move: the form asks for the link, description and person.
+    if (stage === "ready_to_call") {
+      openCallBrief("ready");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -264,6 +320,61 @@ export function WhatsAppContactRecordPanel({
           ) : null}
         </section>
 
+        {readyToCall || contact.callBrief ? (
+          <section
+            className="c3wa-record-section"
+            aria-labelledby="whatsapp-record-call-heading"
+            data-testid="whatsapp-record-call-brief"
+          >
+            <div className="c3wa-record-section-head">
+              <h3 id="whatsapp-record-call-heading">Call brief</h3>
+              {canEdit ? (
+                <Button
+                  data-testid="whatsapp-record-call-edit"
+                  onClick={() => openCallBrief("edit")}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  Edit
+                </Button>
+              ) : null}
+            </div>
+            <WhatsAppCallBriefSummary
+              assigneeName={assigneeNameFor(contact.callBrief)}
+              brief={contact.callBrief}
+              showUnassigned
+            />
+          </section>
+        ) : null}
+
+        {contact.designBrief && designState ? (
+          <section
+            className="c3wa-record-section"
+            aria-labelledby="whatsapp-record-design-heading"
+            data-testid="whatsapp-record-design"
+          >
+            <div className="c3wa-record-section-head">
+              <h3 id="whatsapp-record-design-heading">Design</h3>
+            </div>
+            <WhatsAppDesignBriefSummary
+              brief={contact.designBrief}
+              designerName={designName}
+              statusLine={designState.line}
+            />
+            <WhatsAppDesignCardActions
+              businessName={identity.displayName}
+              canApprove={canApproveDesign}
+              canEdit={canEdit}
+              contact={contact}
+              designerName={designName}
+              onRedo={() => openDesignBrief("redo")}
+              showLine={false}
+              showLinks={false}
+            />
+          </section>
+        ) : null}
+
         <section
           className="c3wa-record-section"
           aria-labelledby="whatsapp-record-activity-heading"
@@ -418,6 +529,14 @@ export function WhatsAppContactRecordPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <WhatsAppCallBriefDialog
+        onClose={() => setCallBriefTarget(null)}
+        target={callBriefTarget}
+      />
+      <WhatsAppDesignBriefDialog
+        onClose={() => setDesignTarget(null)}
+        target={designTarget}
+      />
     </aside>
   );
 }

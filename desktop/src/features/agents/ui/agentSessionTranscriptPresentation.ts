@@ -1,5 +1,6 @@
 import type { TranscriptItem } from "./agentSessionTypes";
 import { plainActivityLabel } from "./agentActivityPlainLabel";
+import { toolStepWhere } from "./agentSessionToolCatalog";
 
 /**
  * Whether a polished activity row should render the opt-in timestamp footer.
@@ -26,12 +27,20 @@ const LIFECYCLE_NOISE = new Set([
   "wire parse error",
 ]);
 
-/** Human-readable headline for a single transcript item. */
-export function getActivityHeadline(item: TranscriptItem): string | null {
+/**
+ * Human-readable headline for a single transcript item. For a cloud agent,
+ * `where` adds where a tool step ran ("in the cloud").
+ */
+export function getActivityHeadline(
+  item: TranscriptItem,
+  where?: { cloud: boolean },
+): string | null {
   if (item.type === "tool") {
     // Plain wording only: the raw command stays out of the default view and
     // is offered through getActivityDetail for an explicit disclosure.
-    return plainActivityLabel(item).label;
+    const label = plainActivityLabel(item).label;
+    const place = where ? toolStepWhere(where) : null;
+    return place ? `${label} ${place}` : label;
   }
 
   if (item.type === "message") {

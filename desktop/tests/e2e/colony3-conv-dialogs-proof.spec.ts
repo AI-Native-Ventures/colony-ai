@@ -62,7 +62,7 @@ async function openLerato(
     ...colony3PositionOptions(),
     ...(options.bridge ?? {}),
   });
-  await page.goto("/#/today");
+  await page.goto("/#/");
   await seedColony3Activity(page);
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
   await page.waitForTimeout(800);

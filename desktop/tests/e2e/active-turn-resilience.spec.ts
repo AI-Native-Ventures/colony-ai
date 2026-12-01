@@ -1,10 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel, profilePanel } from "../helpers/agentWorkspace";
 
 // Mock agent pubkeys (distinct from the relay agents seeded by default).
 const AGENT_PAUL = "aa".repeat(32);
@@ -41,7 +38,6 @@ async function waitForBridge(page: import("@playwright/test").Page) {
 async function openAgentsView(page: import("@playwright/test").Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await waitForBridge(page);
-  await openAgentsDirectoryView(page);
 }
 
 async function seedTurns(
@@ -65,7 +61,7 @@ async function openAgentProfile(
   pubkey: string,
 ) {
   await openAgentProfilePanel(page, pubkey);
-  return page.getByTestId("user-profile-panel");
+  return profilePanel(page);
 }
 
 test.describe("active turn badge resilience", () => {

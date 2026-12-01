@@ -524,6 +524,9 @@ fn required_scope_for_kind(kind: u32, event: &Event) -> Result<Scope, &'static s
         // storage/fanout; reports are signals, never enforcement triggers.
         KIND_REPORT | KIND_PRODUCT_FEEDBACK => Ok(Scope::MessagesWrite),
         k if buzz_core::kind::is_business_record_kind(k) => Ok(Scope::MessagesWrite),
+        // Agent placement: the owner's command is a member write (the broker checks that
+        // the signer owns the agent); the head is relay-only and refused before this point.
+        buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION | buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD => Ok(Scope::MessagesWrite),
         // Company records (goals and asks): member commands; the broker owns authority.
         k if buzz_core::kind::COMPANY_RECORD_KINDS.contains(&k) => Ok(Scope::MessagesWrite),
         // WhatsApp outreach commands: the handler owns role and Outreach membership checks.
@@ -797,6 +800,9 @@ pub(crate) fn is_global_only_kind(kind: u32) -> bool {
             | buzz_core::kind::KIND_MONEY_CONNECTION_HEAD
             | buzz_core::kind::KIND_MONEY_CONNECTION_ACTION
             | buzz_core::kind::KIND_COFOUNDER_LEAD_HEAD
+            // Agent placement is per agent, community-wide: the owner's command and the relay's head carry no `h` tag.
+            | buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD
+            | buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION
             // NIP-34: git events use `a` tags (repo reference), not `h` tags (channel scope).
             // Parameterized replaceable kinds are keyed by (pubkey, kind, d_tag).
             | KIND_GIT_REPO_ANNOUNCEMENT
@@ -2233,12 +2239,14 @@ async fn author_type_label(
     }
 }
 
-/// Removes a member who asked to leave the relay (NIP-43) and clears every
-/// function slot they led, so a slot never keeps a lead who left.
+/// Removes a member who asked to leave the relay (NIP-43), archives the agents
+/// they own and clears every function slot they or those agents led, so
+/// nothing keeps a lead who left. `request_event_id` is the leave request.
 pub(crate) async fn remove_leaving_member(
     tenant: &TenantContext,
     state: &Arc<AppState>,
     sender_hex: &str,
+    request_event_id: &str,
 ) -> Result<(), IngestError> {
     // remove_relay_member handles both the NotFound and IsOwner cases atomically.
     let remove_result = state
@@ -2268,9 +2276,30 @@ pub(crate) async fn remove_leaving_member(
         }
     }
 
+    // The member's agents leave with them: they sign in through the member's
+    // membership. This runs before the slot pass so a slot led by one of those
+    // agents is cleared too. A failure is returned below, not swallowed; an
+    // admin sending a removal for this member retries it.
+    let agents_archived = super::member_agents::archive_agents_of_departed_member(
+        tenant,
+        state,
+        super::member_agents::Departure::Left,
+        sender_hex,
+        sender_hex,
+        request_event_id,
+        super::member_agents::Snapshot::WhenChanged,
+    )
+    .await;
+
     // A member who left cannot keep leading a function slot. A failure is
     // returned, not swallowed; the next slot write or removal retries it.
     crate::handlers::company_functions::reconcile_function_slots(tenant, state, sender_hex).await?;
+
+    agents_archived.map_err(|error| {
+        IngestError::Internal(format!(
+            "you left, but your agents could not be archived: {error}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -2803,7 +2832,7 @@ async fn ingest_event_inner(
 
         let sender_hex = event.pubkey.to_hex();
 
-        remove_leaving_member(tenant, state, &sender_hex).await?;
+        remove_leaving_member(tenant, state, &sender_hex, &event_id_hex).await?;
 
         // Publish NIP-43 announcements — fire-and-forget.
         if let Err(e) =
@@ -4030,6 +4059,23 @@ mod postgres_tests {
     }
 
     #[test]
+    fn agent_placement_kinds_are_global_only_message_writes() {
+        let event = make_dummy_event();
+        for kind in [
+            buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION,
+            buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD,
+        ] {
+            assert_eq!(
+                required_scope_for_kind(kind, &event),
+                Ok(Scope::MessagesWrite),
+                "kind {kind} must be accepted as a message write"
+            );
+            assert!(is_global_only_kind(kind), "kind {kind} must be global-only");
+            assert!(!requires_h_channel_scope(kind));
+        }
+    }
+
+    #[test]
     fn cofounder_function_and_worker_record_kinds_are_global_only_message_writes() {
         let event = make_dummy_event();
         for kind in [
@@ -4058,6 +4104,8 @@ mod postgres_tests {
             buzz_core::kind::KIND_MONEY_CONNECTION_HEAD,
             buzz_core::kind::KIND_MONEY_CONNECTION_ACTION,
             buzz_core::kind::KIND_COFOUNDER_LEAD_HEAD,
+            buzz_core::kind::KIND_AGENT_PLACEMENT_HEAD,
+            buzz_core::kind::KIND_AGENT_PLACEMENT_ACTION,
         ] {
             assert_eq!(
                 required_scope_for_kind(kind, &event),

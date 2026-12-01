@@ -17,14 +17,10 @@ import {
 test.setTimeout(150_000);
 
 async function seedUnreadChat(page: Page) {
-  await page.goto("/#/activity");
-  await expect(page.getByTestId("home-inbox")).toBeVisible({
+  await page.goto("/#/team");
+  await expect(page.getByTestId("map-shell-trail")).toHaveText("Team", {
     timeout: 15_000,
   });
-  await page.goto("/#/company/function/operations");
-  await expect(page.getByTestId("map-shell-trail")).toHaveText(
-    "Operations/Delivery",
-  );
   await expect
     .poll(() =>
       page.evaluate(
@@ -73,9 +69,6 @@ async function seedUnreadChat(page: Page) {
   const isDesktop = await page.evaluate(() => window.innerWidth >= 768);
   if (isDesktop) {
     await expect(page.locator(".map-shell-chat-dot")).toBeVisible({
-      timeout: 15_000,
-    });
-    await expect(page.locator(".map-shell-bell-dot")).toBeVisible({
       timeout: 15_000,
     });
   }
@@ -203,14 +196,11 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await page.getByTestId("cofounder-map-sales").click();
   const salesPartCard = page.getByTestId("cofounder-map-part-card");
   await expect(salesPartCard).toBeVisible();
-  await salesPartCard.getByRole("link", { name: "Open Sales" }).click();
-  const salesFunction = page.getByTestId("cofounder-function-screen");
-  const mapOriginBack = salesFunction.getByRole("button", {
-    name: "Company map",
-  });
-  await expect(mapOriginBack).toBeVisible();
-  await mapOriginBack.click();
-  await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
+  // Sales has no page of its own: its card offers no link into one.
+  await expect(
+    salesPartCard.getByRole("link", { name: "Open Sales" }),
+  ).toHaveCount(0);
+  await salesPartCard.getByRole("button", { name: "Close" }).click();
   await page.goto("/#/company/map");
   await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
   await expect(page.getByTestId("map-shell-company")).toBeVisible();
@@ -241,7 +231,6 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
     page.getByTestId("map-shell-customers"),
     page.getByTestId("map-shell-team"),
     page.getByTestId("open-search"),
-    page.getByTestId("map-shell-activity"),
     page
       .locator(".map-shell-desktop-actions")
       .getByTestId("map-shell-needs-you"),
@@ -258,7 +247,7 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   );
   expect(controlBoxes[0]?.height).toBe(controlBoxes[1]?.height);
   expect(controlBoxes[0]?.y).toBe(controlBoxes[1]?.y);
-  for (const control of orderedControls.slice(0, 7)) {
+  for (const control of orderedControls.slice(0, 6)) {
     await expect(control).toHaveCSS("height", "44px");
   }
   await expect(page.getByTestId("map-shell-avatar")).toHaveCSS(
@@ -284,9 +273,9 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await expect(page.getByTestId("map-shell-customers")).toHaveText("Customers");
   await expect(page.getByTestId("map-shell-team")).toHaveText("Team");
 
-  await page.goto("/#/company/function/customer_success");
+  await page.goto("/#/discovery");
   await expect(page.getByTestId("map-shell-trail")).toHaveText(
-    "Customer Success/All of Customer Success",
+    "Sales/Lead finding",
   );
   const longTrailBounds = await page.evaluate(() => {
     const trail = document.querySelector(".map-shell-trail");
@@ -307,14 +296,12 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   );
   expect(longTrailBounds?.needsWidth).toBeGreaterThan(0);
 
-  await page.goto("/#/company/function/operations");
+  await page.goto("/#/leads");
   await expect(page.getByTestId("map-shell-trail")).toHaveText(
-    "Operations/Delivery",
+    "Sales/Outreach",
   );
   await expect(
-    page
-      .getByTestId("map-shell-map-button")
-      .locator('[data-part="Operations"]'),
+    page.getByTestId("map-shell-map-button").locator('[data-part="Sales"]'),
   ).toHaveAttribute("data-active", "true");
   await expect(page.getByTestId("map-shell-map-button")).toHaveCSS(
     "height",
@@ -337,16 +324,10 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
     "12px",
   );
   await expect(page.locator(".map-shell-company-nav")).toHaveCSS("gap", "2px");
-  await page.goto("/#/leads");
-  await expect(page.getByTestId("map-shell-trail")).toHaveText(
-    "Sales/Outreach",
-  );
-  await expect(
-    page.getByTestId("map-shell-map-button").locator('[data-part="Sales"]'),
-  ).toHaveAttribute("data-active", "true");
   await capture(page, "light-1440-part");
 
-  await page.goto("/#/company/function/sales");
+  await page.goto("/#/");
+  await page.getByTestId("cofounder-map-sales").hover();
   await expect(page.getByTestId("map-shell-trail")).toHaveText(
     "Sales/All of Sales",
   );
@@ -355,10 +336,7 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   const routeTrails = [
     ["/discovery", "Sales/Lead finding"],
     ["/leads", "Sales/Outreach"],
-    ["/pipeline", "Sales/Closing"],
-    ["/company/access", "Finance/Costs"],
-    ["/work", "Operations/Delivery"],
-    ["/today", "Today"],
+    ["/pipeline", "Sales/Outreach"],
     ["/today/needs-you", "Needs you"],
     ["/settings", "Settings"],
   ] as const;
@@ -377,8 +355,8 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
 
   await page.goto("/#/");
   await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
-  await page.goto("/#/today");
-  await expect(page.getByTestId("map-shell-trail")).toHaveText("Today");
+  await page.goto("/#/team");
+  await expect(page.getByTestId("map-shell-trail")).toHaveText("Team");
 
   const channelsButton = page.getByTestId("map-shell-channels-button");
   const channelsPopover = page.getByTestId("map-shell-channels-popover");
@@ -410,7 +388,30 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await expect(
     chatsPopover.getByRole("heading", { name: "Your team" }),
   ).toBeVisible();
-  await expect(chatsPopover.getByRole("heading")).toHaveCount(2);
+  await expect(
+    chatsPopover.getByRole("heading", { name: "Other chats" }),
+  ).toBeVisible();
+  await expect(chatsPopover.getByRole("heading")).toHaveCount(3);
+  // The team comes first, then a rule, then the customers, then every other chat.
+  await expect(chatsPopover.getByRole("heading").first()).toHaveText(
+    "Your team",
+  );
+  const sectionOrder = await chatsPopover
+    .locator(".map-shell-chats-list > *")
+    .evaluateAll((nodes) =>
+      nodes.map((node) =>
+        node.tagName === "HR"
+          ? "rule"
+          : (node.getAttribute("aria-labelledby") ?? node.tagName),
+      ),
+    );
+  expect(sectionOrder).toEqual([
+    "map-shell-team-heading",
+    "rule",
+    "map-shell-customers-heading",
+    "rule",
+    "map-shell-other-chats-heading",
+  ]);
   await expect(
     chatsPopover.getByTestId("map-shell-wa-27821234567"),
   ).toBeVisible();
@@ -449,7 +450,7 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await chatsPopover.getByTestId("map-shell-wa-27821234567").click();
   await expect.poll(() => pathname(page.url())).toMatch(/^\/channels\//);
   await expect(page.url()).toContain("27821234567");
-  await page.goto("/#/activity");
+  await page.goto("/#/team");
   await page.getByTestId("map-shell-chats-button").click();
   const openChats = page.getByTestId("map-shell-chats-popover");
   await openChats.getByTestId("map-shell-all-customer-chats").click();
@@ -482,20 +483,20 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await expect(userResult).toBeVisible();
   await userResult.click();
   await expect.poll(() => pathname(page.url())).toMatch(/^\/channels\//);
-  await page.getByTestId("map-shell-activity").click();
-  await expect.poll(() => pathname(page.url())).toBe("/activity");
-  await expect(page.getByTestId("home-inbox")).toBeVisible();
+  // There is no bell and no Activity page; the Needs you button opens Needs you.
+  await expect(page.getByTestId("map-shell-bell")).toHaveCount(0);
+  await page.goto("/#/team");
   await page
     .locator(".map-shell-desktop-actions")
     .getByTestId("map-shell-needs-you")
     .click();
   await expect.poll(() => pathname(page.url())).toBe("/today/needs-you");
 
-  await page.goto("/#/company/function/operations");
+  await page.goto("/#/team");
   await page.getByTestId("map-shell-avatar").click();
   const accountMenu = page.getByTestId("profile-popover");
   await expect(accountMenu).toBeVisible();
-  await expect(accountMenu.getByTestId("map-shell-power")).toBeVisible();
+  await expect(accountMenu.getByTestId("map-shell-power")).toHaveCount(0);
   await expect(
     accountMenu.getByTestId("profile-popover-settings"),
   ).toBeVisible();
@@ -507,6 +508,97 @@ test("desktop shell matches the board and keeps the app journeys reachable", asy
   await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
   await page.getByTestId("map-shell-company").click();
   await expect(page.getByTestId("workspace-switcher-menu")).toBeVisible();
+});
+
+test("a chat with someone who is not on the team sits under Other chats and can be removed", async ({
+  page,
+}) => {
+  await prepareMapShell(page, {
+    theme: "light",
+    width: 1440,
+    height: 900,
+    featureEnabled: true,
+  });
+  await seedUnreadChat(page);
+  await expect(page.getByTestId("map-shell-bar")).toBeVisible();
+  await page.getByTestId("map-shell-chats-button").click();
+  const popover = page.getByTestId("map-shell-chats-popover");
+  await expect(popover).toBeVisible();
+  const team = popover.locator(
+    'section[aria-labelledby="map-shell-team-heading"]',
+  );
+  const others = popover.locator(
+    'section[aria-labelledby="map-shell-other-chats-heading"]',
+  );
+  await expect(
+    others.getByRole("heading", { name: "Other chats" }),
+  ).toBeVisible();
+  // The team is the team: none of its rows can be removed, and no left-over chat is in it.
+  await expect(team.locator("[data-map-shell-chat-remove]")).toHaveCount(0);
+  await expect(team.getByText("(earlier chat)")).toHaveCount(0);
+  const teamRows = await team.locator(".map-shell-chat-row").count();
+  expect(teamRows).toBeGreaterThan(0);
+
+  const items = others.locator(".map-shell-chat-item");
+  const startCount = await items.count();
+  expect(startCount).toBeGreaterThanOrEqual(2);
+  const first = items.first();
+  const firstRow = first.locator(".map-shell-chat-row");
+  const firstTestId = await firstRow.getAttribute("data-testid");
+  const firstLabel = (
+    await first.locator(".map-shell-row-label").textContent()
+  )?.trim();
+  expect(firstTestId).toMatch(/^map-shell-dm-/u);
+  const firstRemove = first.locator("[data-map-shell-chat-remove]");
+  await expect(firstRemove).toHaveAccessibleName(
+    `Remove chat with ${firstLabel}`,
+  );
+  // The control waits out of sight until the row is pointed at.
+  await expect(firstRemove).toHaveCSS("opacity", "0");
+  await first.hover();
+  await expect(firstRemove).toHaveCSS("opacity", "1");
+  await capture(page, "light-1440-chats-other");
+
+  // A removal the relay refuses says so and leaves the chat where it was.
+  await page.evaluate(() => {
+    window.__BUZZ_E2E_FAIL_HIDE_DM_ONCE__ = true;
+  });
+  await firstRemove.click();
+  await expect(others.getByRole("alert")).toHaveText(
+    `The chat with ${firstLabel} could not be removed. Try again.`,
+  );
+  await expect(items).toHaveCount(startCount);
+  await expect(popover.getByTestId(firstTestId as string)).toBeVisible();
+
+  // By pointer: the chat goes, the menu stays open, the team is untouched.
+  await firstRemove.click();
+  await expect(popover.getByTestId(firstTestId as string)).toHaveCount(0);
+  await expect(popover).toBeVisible();
+  await expect(others.getByRole("alert")).toHaveCount(0);
+  await expect(team.locator(".map-shell-chat-row")).toHaveCount(teamRows);
+
+  // By keyboard: Tab from the row reaches the controls, Enter removes, and the keyboard is
+  // handed to what is left instead of falling out of the menu.
+  const remaining = await items.count();
+  expect(remaining).toBe(startCount - 1);
+  const next = items.first();
+  const nextTestId = await next
+    .locator(".map-shell-chat-row")
+    .getAttribute("data-testid");
+  await next.locator(".map-shell-chat-row").focus();
+  await page.keyboard.press("Tab");
+  // The row's own menu control comes first, then the remove control.
+  await expect(next.locator("[data-map-shell-chat-more]")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(next.locator("[data-map-shell-chat-remove]")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(popover.getByTestId(nextTestId as string)).toHaveCount(0);
+  await expect(popover).toBeVisible();
+  await expect
+    .poll(() =>
+      popover.evaluate((element) => element.contains(document.activeElement)),
+    )
+    .toBe(true);
 });
 
 test("dark desktop bar keeps its measured layout", async ({ page }) => {
@@ -530,18 +622,19 @@ test("dark desktop bar keeps its measured layout", async ({ page }) => {
       .getByTestId("map-shell-needs-you"),
   ).toHaveText("1 need you");
   await capture(page, "dark-1440-home");
-  await page.goto("/#/company/function/operations");
+  await page.goto("/#/leads");
   await expect(page.getByTestId("map-shell-trail")).toHaveText(
-    "Operations/Delivery",
+    "Sales/Outreach",
   );
   await capture(page, "dark-1440-part");
-  await page.goto("/#/company/function/sales");
+  await page.goto("/#/");
+  await page.getByTestId("cofounder-map-sales").hover();
   await expect(page.getByTestId("map-shell-trail")).toHaveText(
     "Sales/All of Sales",
   );
   await capture(page, "dark-1440-arm");
-  await page.goto("/#/today");
-  await expect(page.getByTestId("map-shell-trail")).toHaveText("Today");
+  await page.goto("/#/team");
+  await expect(page.getByTestId("map-shell-trail")).toHaveText("Team");
   await page.getByTestId("map-shell-channels-button").hover();
   const channelsPopover = page.getByTestId("map-shell-channels-popover");
   await expect(channelsPopover).toBeVisible();
@@ -605,11 +698,13 @@ test("phone bar and sheet stay in bounds and keep every action reachable", async
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Customers" })).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Team" })).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Activity" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Activity" })).toHaveCount(0);
   await expect(sheet.getByRole("button", { name: "Search" })).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Channels" })).toHaveCount(1);
   await expect(sheet.getByRole("heading", { name: "Channels" })).toBeVisible();
-  await expect(sheet.getByRole("heading", { name: "Chats" })).toBeVisible();
+  await expect(
+    sheet.getByRole("heading", { name: "Chats", exact: true }),
+  ).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Customers" })).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Your team" })).toBeVisible();
   await expect(
@@ -639,7 +734,7 @@ test("phone bar and sheet stay in bounds and keep every action reachable", async
   await sheet.getByTestId("map-shell-avatar").click();
   const profilePopover = page.getByTestId("profile-popover");
   await expect(profilePopover).toBeVisible();
-  await expect(page.getByTestId("map-shell-power")).toBeVisible();
+  await expect(page.getByTestId("map-shell-power")).toHaveCount(0);
   await waitForAnimations(page);
   const profileControls = await profilePopover
     .locator("button:visible")

@@ -37,6 +37,7 @@ class _MessageBubble extends HookConsumerWidget {
     final presentation = ref.watch(
       channelMessagePresentationProvider.select((items) => items[message.id]),
     );
+    final stepChips = stepChipsFromTags(message.tags);
     final workItemReference = workItemReferenceFromTags(
       message.tags,
       clientId: currentChannelId,
@@ -251,6 +252,8 @@ class _MessageBubble extends HookConsumerWidget {
                                     ],
                                   ),
                                 ),
+                              if (stepChips != null)
+                                StepChipWrap(chips: stepChips),
                               MessageContent(
                                 content: message.content,
                                 mentionNames: resolvedMentionNames,

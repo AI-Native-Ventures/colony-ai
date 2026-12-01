@@ -17,10 +17,12 @@ below are recorded here rather than sent back for another review.
 Use a new, additive company-job record family instead of adding fields to
 function slots or storing a browser-only assignment.
 
-- `30682` is an addressable job head. Its `d` tag is
+- `30690` is an addressable job head. Its `d` tag is
   `company:job:<function-id>:<stable-job-id>`.
-- `47071` is a signed job command. It supports `assign`, `clear`, and
+- `47080` is a signed job command. It supports `assign`, `clear`, and
   `hire_set` actions.
+- Develop uses `30682` and `47071` for cloud-agent placement, so company jobs
+  use the free pair `30690` and `47080`.
 - Stable job ids are derived once from the approved specialist ids by removing
   the `prebuilt-` prefix, for example `prebuilt-follow-ups` becomes
   `follow-ups`. A unit test freezes every mapping against `agents.json`.

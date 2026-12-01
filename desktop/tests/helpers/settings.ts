@@ -1,5 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 
+import { activeShell } from "./shell";
+
 type SettingsSection =
   | "profile"
   | "security"
@@ -14,7 +16,6 @@ type SettingsSection =
   | "people"
   | "shortcuts"
   | "community-members"
-  | "custom-emoji"
   | "app"
   | "mobile"
   | "updates"
@@ -37,7 +38,6 @@ const sectionRoute: Record<
   people: { group: "business", section: "people" },
   shortcuts: { group: "preferences", section: "shortcuts" },
   "community-members": { group: "business", section: "people" },
-  "custom-emoji": { group: "blocks-templates", section: "custom-emoji" },
   app: { group: "app-devices", section: "app" },
   mobile: { group: "app-devices", section: "mobile" },
   updates: { group: "app-devices", section: "updates" },
@@ -45,7 +45,12 @@ const sectionRoute: Record<
 };
 
 export async function openProfileMenu(page: Page) {
-  await page.getByTestId("open-settings").click();
+  // The sidebar's footer person, or the map shell's avatar in the top bar.
+  if ((await activeShell(page)) === "map") {
+    await page.getByTestId("map-shell-avatar").click();
+  } else {
+    await page.getByTestId("open-settings").click();
+  }
   await expect(page.getByTestId("profile-popover")).toBeVisible();
 }
 

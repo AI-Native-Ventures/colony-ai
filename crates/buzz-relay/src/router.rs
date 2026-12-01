@@ -58,6 +58,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         api::credits_gateway::router(state.clone()),
     );
 
+    let cloud_agents_router = Router::new().nest(
+        "/api/cloud-agents",
+        api::cloud_agents::router(state.clone()),
+    );
+
     let admin_enabled = state.config.admin.is_some();
     let admin_web_dir = state
         .config
@@ -169,6 +174,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             api::whatsapp::DISCONNECT_PATH,
             post(api::whatsapp::disconnect_number),
         )
+        .route(
+            api::whatsapp::NUMBERS_AVAILABLE_PATH,
+            post(api::whatsapp::available_numbers),
+        )
+        .route(
+            api::whatsapp::NUMBERS_ADD_PATH,
+            post(api::whatsapp::add_numbers),
+        )
+        .route(
+            api::whatsapp::NUMBERS_REMOVE_PATH,
+            post(api::whatsapp::remove_number),
+        )
         .route(api::whatsapp::QUERY_PATH, post(api::whatsapp::query))
         // Meta webhook for one company's number (verify challenge + HMAC signature).
         .route(
@@ -217,6 +234,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(accounts_router)
         .merge(payments_router)
         .merge(credits_gateway_router)
+        .merge(cloud_agents_router)
         .merge(media_router)
         .merge(git_router)
         .merge(git_policy_router);

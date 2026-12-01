@@ -1,10 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { waitForAnimations } from "../helpers/animations";
-import {
-  openAgentProfilePanel,
-  openAgentsDirectoryView,
-} from "../helpers/agentWorkspace";
+import { openAgentProfilePanel } from "../helpers/agentWorkspace";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 
 const SHOTS = "test-results/edit-agent-run-on";
@@ -33,7 +30,6 @@ async function openEditDialog(
   agentPubkey: string,
 ) {
   await page.goto("/");
-  await openAgentsDirectoryView(page);
   await openAgentProfilePanel(page, agentPubkey);
   await page.getByTestId("user-profile-edit-agent").click();
   const dialog = page.getByTestId("edit-agent-dialog");

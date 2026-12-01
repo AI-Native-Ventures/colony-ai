@@ -511,6 +511,7 @@ mod postgres_tests {
             "metrics_gateway_outcomes_hourly",
             "relay_operator_read_audit",
             "relay_operator_email_login_audit",
+            "cloud_starter_grants",
         ] {
             if normalized[insert_pos..].contains(&format!("'{value}'")) {
                 globals.insert(value.to_owned());
@@ -724,7 +725,7 @@ mod postgres_tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 68);
+        assert_eq!(migrations.len(), 78);
         assert_eq!(migrations[53].version, 54);
         assert_eq!(migrations[54].version, 55);
         assert_eq!(migrations[55].version, 56);
@@ -770,6 +771,38 @@ mod postgres_tests {
         }
         assert_eq!(migrations[67].version, 68);
         assert!(migrations[67].sql.as_str().contains("lead_link_checked_at"));
+        assert_eq!(migrations[68].version, 69);
+        let cloud_agents_migration = migrations[68].sql.as_str();
+        for table in [
+            "CREATE TABLE cloud_agents",
+            "CREATE TABLE cloud_agent_ops",
+            "CREATE TABLE cloud_starter_grants",
+        ] {
+            assert!(
+                cloud_agents_migration.contains(table),
+                "cloud agents migration must create {table}"
+            );
+        }
+        assert_eq!(migrations[69].version, 70);
+        assert!(migrations[69]
+            .sql
+            .as_str()
+            .contains("ADD COLUMN paid_allowed"));
+        assert_eq!(migrations[70].version, 71);
+        assert!(migrations[70]
+            .sql
+            .as_str()
+            .contains("ADD COLUMN free_route_until"));
+        assert_eq!(migrations[73].version, 74);
+        let whatsapp_numbers = migrations[73].sql.as_str();
+        assert!(whatsapp_numbers.contains("ADD UNIQUE (community_id, phone_number_id)"));
+        assert!(whatsapp_numbers.contains("ADD COLUMN connection_id UUID"));
+        assert!(
+            whatsapp_numbers.contains("ADD PRIMARY KEY (community_id, waba_id, name, language)")
+        );
+        let desired = include_str!("../../../../schema/schema.sql");
+        assert!(desired.contains("UNIQUE (community_id, phone_number_id)"));
+        assert!(desired.contains("PRIMARY KEY (community_id, waba_id, name, language)"));
         assert!(migrations[54]
             .sql
             .as_str()
@@ -1437,6 +1470,104 @@ mod postgres_tests {
             "SELECT attach_community_write_fence('business_proposal_conversion_claims')"
         ));
         assert!(desired_schema.contains("CREATE TABLE business_proposal_conversion_claims"));
+        assert_eq!(migrations[71].version, 72);
+        let ready_to_call = migrations[71].sql.as_str();
+        // The hand-set stage list is replaced, not appended to: the old check must go first.
+        assert!(ready_to_call.contains("DROP CONSTRAINT whatsapp_contacts_manual_stage_check"));
+        assert!(ready_to_call.contains("'ready_to_call'"));
+        for column in [
+            "call_brief_link",
+            "call_brief_note",
+            "call_assignee",
+            "call_brief_by",
+            "call_brief_at",
+        ] {
+            assert!(
+                ready_to_call.contains(&format!("ADD COLUMN {column} ")),
+                "{column}"
+            );
+        }
+        assert_eq!(migrations[72].version, 73);
+        assert_eq!(migrations[75].version, 76);
+        let number_caps = migrations[75].sql.as_str();
+        assert!(number_caps.contains("ADD COLUMN daily_new_chat_cap INTEGER"));
+        assert!(include_str!("../../../../schema/schema.sql")
+            .contains("daily_new_chat_cap INTEGER NOT NULL DEFAULT 30\n        CHECK"));
+        // 0078 is a data repair: contacts with no conversation lose the number that 0074
+        // gave every contact, and so do their waiting rows. It must not touch the schema.
+        assert_eq!(migrations[77].version, 78);
+        let free_unsent = normalize_sql(migrations[77].sql.as_str());
+        assert!(free_unsent.contains("update whatsapp_contacts"));
+        assert!(free_unsent.contains("update whatsapp_messages"));
+        assert!(free_unsent.contains("set connection_id = null"));
+        // A failed message never reached the person, so it does not make a conversation.
+        assert!(free_unsent
+            .contains("('sending', 'sent', 'delivered', 'read', 'unconfirmed', 'received')"));
+        // Only rows still waiting to go out are freed; attempted rows keep their number.
+        assert!(free_unsent.contains("('held', 'ready', 'queued', 'draft')"));
+        for schema_change in ["alter table", "create table", "create index", "drop "] {
+            assert!(!free_unsent.contains(schema_change), "{schema_change}");
+        }
+        assert_eq!(migrations[76].version, 77);
+        let design = migrations[76].sql.as_str();
+        // The hand-set stage list is replaced, not appended to: the old check must go first.
+        assert!(design.contains("DROP CONSTRAINT whatsapp_contacts_manual_stage_check"));
+        for stage in [
+            "'approved_for_design'",
+            "'design_ready'",
+            "'ready_to_show'",
+            "'shown'",
+        ] {
+            assert!(design.contains(stage), "{stage}");
+            assert!(desired_schema.contains(stage), "{stage}");
+        }
+        for column in [
+            "design_note",
+            "design_links",
+            "design_designer",
+            "design_requested_at",
+            "design_started_at",
+            "design_attempts",
+            "design_failed_reason",
+            "design_notified_at",
+            "design_mentions",
+            "design_canvas_url",
+            "design_ready_at",
+            "design_approved_at",
+            "design_approved_by",
+            "design_host_started_at",
+            "design_host_attempts",
+            "design_host_failed_reason",
+            "design_host_notified_at",
+            "design_host_mentions",
+            "design_site_url",
+            "design_hosted_at",
+            "design_notice",
+            "design_notice_tries",
+            "design_notice_at",
+        ] {
+            assert!(
+                design.contains(&format!("ADD COLUMN {column} ")),
+                "{column}"
+            );
+            assert!(
+                desired_schema.contains(&format!("    {column} ")),
+                "{column}"
+            );
+        }
+        assert_eq!(migrations[74].version, 75);
+        let drop_mac = migrations[74].sql.as_str();
+        assert!(drop_mac.contains("DROP TABLE cloud_mac_waits"));
+        for column in ["mac_online", "mac_hands_device_id", "mac_hands_device_name"] {
+            assert!(
+                drop_mac.contains(&format!("DROP COLUMN {column}")),
+                "{column}"
+            );
+        }
+        // The desired schema no longer has the table, the columns or the fence.
+        assert!(!desired_schema.contains("cloud_mac_waits"));
+        assert!(!desired_schema.contains("mac_hands_device_id"));
+        assert!(!desired_schema.contains("mac_online"));
     }
 
     #[test]
@@ -1976,6 +2107,8 @@ mod postgres_tests {
         }
         expected_fences.remove("product_feedback");
         expected_fences.remove("rate_limit_violations");
+        // Migration 0073 fenced `cloud_mac_waits`; migration 0075 dropped the table.
+        expected_fences.remove("cloud_mac_waits");
         let reconciliation_sql = std::fs::read_to_string(
             workspace_root.join("scripts/reconcile-schema-after-pgschema.sql"),
         )

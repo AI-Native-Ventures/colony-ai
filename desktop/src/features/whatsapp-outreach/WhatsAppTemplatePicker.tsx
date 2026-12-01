@@ -1,16 +1,28 @@
+import {
+  whatsappTemplateSendable,
+  type WhatsAppNumber,
+} from "./whatsappNumbers";
 import type { WhatsAppTemplate } from "./whatsappOutreachModels";
 
+/**
+ * Offers the templates approved on the number this chat sends from. With no number known for
+ * the chat, a template that is approved on at least one number that can send is offered.
+ */
 export function WhatsAppTemplatePicker({
+  contactNumberId = null,
+  numbers = [],
   onClose,
   onSelect,
   templates,
 }: {
+  contactNumberId?: string | null;
+  numbers?: readonly WhatsAppNumber[];
   onClose: () => void;
   onSelect: (template: WhatsAppTemplate) => void;
   templates: readonly WhatsAppTemplate[];
 }) {
-  const approved = templates.filter(
-    (template) => template.status.toLocaleUpperCase() === "APPROVED",
+  const approved = templates.filter((template) =>
+    whatsappTemplateSendable(template, numbers, contactNumberId),
   );
 
   return (

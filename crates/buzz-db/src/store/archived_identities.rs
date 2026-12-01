@@ -132,6 +132,125 @@ pub async fn list_archived(
         .map_err(crate::error::DbError::from)
 }
 
+/// Reason recorded on an agent that was archived because its owner is no
+/// longer in the company (removed, or left). Only rows carrying this reason are
+/// restored when the owner is added back, so an agent someone archived by hand
+/// stays archived.
+pub const OWNER_DEPARTED_REASON: &str = "owner no longer in company";
+
+/// Most agents handled for one owner in one pass. No real owner comes close;
+/// the bound keeps one removal's work finite. A full page means more may
+/// remain, and the caller says so instead of reporting success.
+pub const OWNER_AGENTS_PASS_LIMIT: i64 = 500;
+
+/// Archives the agents whose recorded owner is `owner_pubkey` (64-char hex) in
+/// one statement and returns the pubkeys it archived, oldest agent first.
+///
+/// `consent_path` is `"admin"` when an admin removed the owner and `"owner"`
+/// when the owner left by their own request.
+///
+/// Left alone: an agent that holds its own relay membership (an admin added it
+/// by name, so it does not come and go with its owner) and an agent that is
+/// already archived (its existing row, with its own reason, is kept). The
+/// second rule also means a repeat pass moves on to agents not yet archived.
+pub async fn archive_agents_of_owner(
+    pool: &PgPool,
+    community_id: CommunityId,
+    owner_pubkey: &str,
+    consent_path: &str,
+    actor: &str,
+    request_event_id: &str,
+    limit: i64,
+) -> Result<Vec<String>> {
+    let mut connection = crate::observability::acquire_writer(
+        pool,
+        crate::observability::WriterOperation::EventWrite,
+    )
+    .await?;
+    let rows = sqlx::query(
+        "INSERT INTO archived_identities \
+         (community_id, pubkey, consent_path, actor, reason, replaced_by, request_event_id) \
+         SELECT u.community_id, encode(u.pubkey, 'hex'), $7::text, $3::text, $4::text, \
+                NULL::text, $5::text \
+         FROM users u \
+         WHERE u.community_id = $1 \
+           AND u.agent_owner_pubkey = decode($2::text, 'hex') \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM relay_members m \
+               WHERE m.community_id = u.community_id \
+                 AND m.pubkey = encode(u.pubkey, 'hex')) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM archived_identities a \
+               WHERE a.community_id = u.community_id \
+                 AND a.pubkey = encode(u.pubkey, 'hex')) \
+         ORDER BY u.created_at, u.pubkey \
+         LIMIT $6 \
+         ON CONFLICT (community_id, pubkey) DO NOTHING \
+         RETURNING pubkey",
+    )
+    .bind(community_id.as_uuid())
+    .bind(owner_pubkey)
+    .bind(actor)
+    .bind(OWNER_DEPARTED_REASON)
+    .bind(request_event_id)
+    .bind(limit)
+    .bind(consent_path)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    rows.iter()
+        .map(|row| row.try_get::<String, _>("pubkey"))
+        .collect::<std::result::Result<Vec<_>, sqlx::Error>>()
+        .map_err(crate::error::DbError::from)
+}
+
+/// Restores, in one statement, the agents of `owner_pubkey` (64-char hex) that
+/// were archived because the owner was no longer in the company, and returns
+/// their pubkeys.
+///
+/// Only rows carrying [`OWNER_DEPARTED_REASON`] are deleted, so an agent
+/// archived for any other reason stays archived.
+pub async fn restore_agents_of_owner(
+    pool: &PgPool,
+    community_id: CommunityId,
+    owner_pubkey: &str,
+    limit: i64,
+) -> Result<Vec<String>> {
+    let mut connection = crate::observability::acquire_writer(
+        pool,
+        crate::observability::WriterOperation::EventWrite,
+    )
+    .await?;
+    let rows = sqlx::query(
+        "DELETE FROM archived_identities \
+         WHERE community_id = $1 \
+           AND reason = $3 \
+           AND pubkey IN ( \
+               SELECT a.pubkey \
+               FROM archived_identities a \
+               JOIN users u \
+                 ON u.community_id = a.community_id \
+                AND encode(u.pubkey, 'hex') = a.pubkey \
+               WHERE a.community_id = $1 \
+                 AND a.reason = $3 \
+                 AND u.agent_owner_pubkey = decode($2::text, 'hex') \
+               ORDER BY a.archived_at, a.pubkey \
+               LIMIT $4) \
+         RETURNING pubkey",
+    )
+    .bind(community_id.as_uuid())
+    .bind(owner_pubkey)
+    .bind(OWNER_DEPARTED_REASON)
+    .bind(limit)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    rows.iter()
+        .map(|row| row.try_get::<String, _>("pubkey"))
+        .collect::<std::result::Result<Vec<_>, sqlx::Error>>()
+        .map_err(crate::error::DbError::from)
+}
+
 fn row_to_archived_identity(
     row: sqlx::postgres::PgRow,
 ) -> std::result::Result<ArchivedIdentity, sqlx::Error> {
@@ -192,6 +311,42 @@ impl Db {
     #[datastore_span(name = "list_archived", system = "postgresql")]
     pub async fn list_archived(&self, community_id: CommunityId) -> Result<Vec<ArchivedIdentity>> {
         list_archived(&self.pool, community_id).await
+    }
+
+    /// Archives the agents owned by `owner_pubkey` and returns the pubkeys it
+    /// archived. See [`archive_agents_of_owner`].
+    #[datastore_span(name = "archive_agents_of_owner", system = "postgresql")]
+    pub async fn archive_agents_of_owner(
+        &self,
+        community_id: CommunityId,
+        owner_pubkey: &str,
+        consent_path: &str,
+        actor: &str,
+        request_event_id: &str,
+        limit: i64,
+    ) -> Result<Vec<String>> {
+        archive_agents_of_owner(
+            &self.pool,
+            community_id,
+            owner_pubkey,
+            consent_path,
+            actor,
+            request_event_id,
+            limit,
+        )
+        .await
+    }
+
+    /// Restores the agents of `owner_pubkey` that were archived because the
+    /// owner was removed. See [`restore_agents_of_owner`].
+    #[datastore_span(name = "restore_agents_of_owner", system = "postgresql")]
+    pub async fn restore_agents_of_owner(
+        &self,
+        community_id: CommunityId,
+        owner_pubkey: &str,
+        limit: i64,
+    ) -> Result<Vec<String>> {
+        restore_agents_of_owner(&self.pool, community_id, owner_pubkey, limit).await
     }
 }
 
@@ -286,5 +441,89 @@ mod postgres_tests {
         assert!(is_archived(&pool, community_b, pubkey)
             .await
             .expect("A unarchive must not affect B"));
+    }
+
+    /// Record a new agent owned by `owner` and return the agent's hex pubkey.
+    async fn seed_agent(pool: &PgPool, community: CommunityId, owner: &[u8]) -> String {
+        let agent = nostr::Keys::generate().public_key().to_bytes();
+        crate::user::ensure_user(pool, community, owner)
+            .await
+            .expect("ensure owner");
+        crate::user::ensure_user(pool, community, &agent)
+            .await
+            .expect("ensure agent");
+        assert!(crate::user::set_agent_owner(pool, community, &agent, owner)
+            .await
+            .expect("set agent owner"));
+        hex::encode(agent)
+    }
+
+    /// One pass archives at most `limit` agents and a repeat pass moves on to
+    /// the rest, so a bounded pass can never strand an agent behind the ones it
+    /// already archived. Restoring is bounded the same way, and both stay
+    /// inside one owner and one community.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn owner_agent_passes_are_bounded_resumable_and_scoped() {
+        let pool = setup_pool().await;
+        let community = make_community(&pool).await;
+        let other_community = make_community(&pool).await;
+        let owner = nostr::Keys::generate().public_key().to_bytes();
+        let other_owner = nostr::Keys::generate().public_key().to_bytes();
+        let owner_hex = hex::encode(owner);
+        let actor = "b".repeat(64);
+        let request = "c".repeat(64);
+
+        let mut owned = Vec::new();
+        for _ in 0..3 {
+            owned.push(seed_agent(&pool, community, &owner).await);
+        }
+        let others = seed_agent(&pool, community, &other_owner).await;
+        let elsewhere = seed_agent(&pool, other_community, &owner).await;
+
+        let first =
+            archive_agents_of_owner(&pool, community, &owner_hex, "admin", &actor, &request, 2)
+                .await
+                .expect("first pass");
+        assert_eq!(first.len(), 2, "a pass stops at its limit");
+        let second =
+            archive_agents_of_owner(&pool, community, &owner_hex, "admin", &actor, &request, 2)
+                .await
+                .expect("second pass");
+        assert_eq!(second.len(), 1, "a repeat pass archives the rest");
+        let third =
+            archive_agents_of_owner(&pool, community, &owner_hex, "admin", &actor, &request, 2)
+                .await
+                .expect("third pass");
+        assert!(third.is_empty(), "nothing is archived twice");
+
+        let mut archived: Vec<String> = first.into_iter().chain(second).collect();
+        archived.sort();
+        owned.sort();
+        assert_eq!(archived, owned, "exactly the owner's agents are archived");
+        assert!(!is_archived(&pool, community, &others)
+            .await
+            .expect("other owner's agent"));
+        assert!(!is_archived(&pool, other_community, &elsewhere)
+            .await
+            .expect("same owner, other community"));
+
+        let restored_first = restore_agents_of_owner(&pool, community, &owner_hex, 2)
+            .await
+            .expect("first restore");
+        assert_eq!(restored_first.len(), 2, "a restore stops at its limit");
+        let restored_second = restore_agents_of_owner(&pool, community, &owner_hex, 2)
+            .await
+            .expect("second restore");
+        assert_eq!(
+            restored_second.len(),
+            1,
+            "a repeat restore handles the rest"
+        );
+        for agent in &owned {
+            assert!(!is_archived(&pool, community, agent)
+                .await
+                .expect("restored agent"));
+        }
     }
 }

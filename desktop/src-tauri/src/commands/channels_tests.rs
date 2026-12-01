@@ -477,7 +477,7 @@ fn last_message_filter_covers_all_human_visible_activity_kinds() {
 }
 
 #[test]
-fn last_message_filters_stay_within_relay_channel_cap() {
+fn last_message_filters_stay_within_relay_filter_cap() {
     let filters: Vec<serde_json::Value> = (0..257)
         .map(|index| serde_json::json!({"#h": [format!("channel-{index}")]}))
         .collect();
@@ -486,7 +486,7 @@ fn last_message_filters_stay_within_relay_channel_cap() {
 
     assert_eq!(
         batches.iter().map(|batch| batch.len()).collect::<Vec<_>>(),
-        [128, 128, 1]
+        [vec![10; 25], vec![7]].concat()
     );
     assert_eq!(batches.concat(), filters);
 }

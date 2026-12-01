@@ -4,7 +4,7 @@ import {
   companyMapPartPosition,
   COMPANY_MAP_LAYOUT,
 } from "@/features/cofounder/companyMapLayout";
-import { FUNCTION_DETAILS } from "@/features/cofounder/functions";
+import { COMPANY_MAP_JOBS } from "@/features/cofounder/functions";
 
 export function CompanyMapHoverBridge({
   functionId,
@@ -17,12 +17,14 @@ export function CompanyMapHoverBridge({
   onLeave: () => void;
   onClick: () => void;
 }) {
+  // A part with no jobs has no arm to keep open between it and its jobs.
+  if (COMPANY_MAP_JOBS[functionId].length === 0) return null;
   const part = companyMapPartPosition(functionId);
   const partSide =
     COMPANY_MAP_LAYOUT.parts.find(
       (position) => position.functionId === functionId,
     )?.side ?? 1;
-  const positions = FUNCTION_DETAILS[functionId].subFunctions.map((name) =>
+  const positions = COMPANY_MAP_JOBS[functionId].map((name) =>
     companyMapJobPosition(functionId, name),
   );
   const firstY = positions[0]?.y ?? part.y;

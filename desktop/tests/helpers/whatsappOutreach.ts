@@ -7,6 +7,10 @@ import realTemplateSeed from "../fixtures/whatsapp/wa-templates.json" with {
 
 import { installMockBridge } from "./bridge";
 import {
+  installWhatsAppNumbersMock,
+  type WhatsAppNumbersMockOptions,
+} from "./whatsappNumbersMock";
+import {
   REFERENCE_AGENTS,
   REFERENCE_CHANNEL_IDS,
   REFERENCE_PROSPECT_IDS,
@@ -50,6 +54,31 @@ export const OAKLEAF_WA_ID = "27655551175";
 export const QUIET_OWL_WA_ID = "27684441106";
 export const QUEUED_LEAD_WA_ID = "27794441101";
 const E2E_SELF_PUBKEY = "deadbeef".repeat(8);
+/** A second person who can be given a call (an admin), beside the signed-in owner. */
+export const E2E_CALL_CLOSER_PUBKEY = "c0ffee11".repeat(8);
+export const E2E_CALL_CLOSER_NAME = "Zaina Ramadhani";
+/** The agent that designs in the design pipeline specs. */
+export const E2E_DESIGNER_PUBKEY = "d3516e51".repeat(8);
+export const E2E_DESIGNER_NAME = "Designer";
+/** A second agent in Outreach, so the picker has a real choice. */
+export const E2E_OTHER_DESIGNER_PUBKEY = "0ddc0de5".repeat(8);
+export const E2E_OTHER_DESIGNER_NAME = "Sketcher";
+/** Company agents on this Mac for the out-of-the-box designer proofs. */
+export const E2E_BRAND_HEAD_PUBKEY = "b2a4d0e1".repeat(8);
+export const E2E_BRAND_HEAD_NAME = "Head of Brand";
+export const E2E_CODEX_AGENT_PUBKEY = "c0dec0de".repeat(8);
+export const E2E_CODEX_AGENT_NAME = "Codex helper";
+export const E2E_CANVAS_URL =
+  "https://claude.ai/artifact/3kFW6r8q6B3i8ZeK7DT25F";
+export const E2E_SITE_URL = "https://red-fern.signalstory.co.za";
+export const WAITING_DESIGN_WA_ID = "27711110001";
+export const DESIGNING_WA_ID = "27711110002";
+export const FAILED_DESIGN_WA_ID = "27711110003";
+export const READY_DESIGN_WA_ID = "27711110004";
+export const HOSTING_DESIGN_WA_ID = "27711110005";
+export const HOST_FAILED_DESIGN_WA_ID = "27711110006";
+export const ONLINE_DESIGN_WA_ID = "27711110007";
+export const SHOWN_DESIGN_WA_ID = "27711110008";
 
 function deskCustomerRecordMock() {
   const companyRelaySecret = generateSecretKey();
@@ -85,7 +114,7 @@ function deskCustomerRecordMock() {
 }
 
 export type WhatsAppProofTheme = "light" | "dark";
-type WhatsAppMockActor = {
+export type WhatsAppMockActor = {
   businessName?: string;
   connected?: boolean;
   relayRole?: "owner" | "admin" | "member" | null;
@@ -94,6 +123,26 @@ type WhatsAppMockActor = {
   workspaceName?: string;
   /** Seed the approved desk states without changing legacy inbox fixtures. */
   deskFixture?: boolean;
+  /**
+   * Seed leads in the design pipeline. `core` is one lead each in Approved for Design, Design
+   * Ready, Ready to Show and Shown. `all` also holds every status line of the flow.
+   */
+  designFixture?: "core" | "all";
+  /** No agent is in the Outreach channel, so nobody can be picked to design. */
+  noDesigners?: boolean;
+  /**
+   * The company's own agents on this Mac: a Head of Brand (Claude, not in Outreach), a Codex
+   * helper (not in Outreach) and Sketcher (Claude, already in Outreach). Replaces the Outreach
+   * designers list, which then holds only Sketcher. The relay accepts the Head of Brand as a
+   * designer once an agent has been added to the Outreach channel.
+   */
+  designAgents?: boolean;
+  /** This many extra contacts in Contacted, so the Pipeline is proved with a long column. */
+  bulkContacted?: number;
+  /** Every mock relay call (query and command) waits this long, like a real round trip. */
+  relayLatencyMs?: number;
+  /** The relay refuses every stage move with this message. */
+  rejectContactMoves?: string;
   /** Seed owner-only outreach safety and unknown-send recovery states. */
   outreachSafetyFixture?: boolean;
   /** Make optional safety queries behave like an older relay that has no endpoint. */
@@ -108,8 +157,19 @@ type WhatsAppMockActor = {
   paymentFailedCount?: number;
   /** Seed Meta's recipient engagement refusal (131049) and its delayed-retry affordance. */
   engagementLimit?: boolean;
+  /**
+   * Sending is held by Meta's RED quality rating, with this many messages waiting. Nothing
+   * the owner can press lifts it. Also seeds undelivered messages and a long batch note on
+   * the queued contact, the way a real busy desk looks.
+   */
+  qualityStop?: number;
   /** Make the relay refuse a manual owner pause command. */
   rejectSendingPause?: boolean;
+  /**
+   * Several WhatsApp numbers (see whatsappNumbersMock.ts). Left out, the company keeps the one
+   * number every older fixture has, exactly as a relay from before several numbers answers.
+   */
+  numbers?: WhatsAppNumbersMockOptions;
   /** Safe normalized plan usage for AI plan reserve UI tests. */
   aiPlanUsage?: AiPlanUsage[];
   /** Initial local preference for AI plan reserve UI tests. */
@@ -756,6 +816,216 @@ const deskFollowUpRows = [
   },
 ];
 
+function designContact(
+  waId: string,
+  name: string,
+  leadKey: keyof typeof REFERENCE_PROSPECT_IDS,
+  stage: string,
+  designBrief: Record<string, unknown> | null,
+) {
+  return {
+    waId,
+    e164: `+${waId}`,
+    displayName: name,
+    profileName: name,
+    businessName: name,
+    website: null,
+    label: null,
+    leadId: REFERENCE_PROSPECT_IDS[leadKey],
+    ownerPubkey: null,
+    threadRootEventId: `e2e-whatsapp-thread-${waId}`,
+    lastInboundAt: "2026-11-27T10:00:00+02:00",
+    lastContactedAt: "2026-11-26T09:00:00+02:00",
+    lastOutboundState: "read",
+    lastReplyAt: "2026-11-27T10:00:00+02:00",
+    stage,
+    stageSetBy: "deadbeef".repeat(8),
+    stageChangedAt: "2026-11-28T10:00:00+02:00",
+    windowOpen: false,
+    windowClosesAt: null,
+    optedOut: false,
+    paused: false,
+    pauseReason: null,
+    unanswered: false,
+    awaitingApproval: false,
+    designBrief,
+  };
+}
+
+function designBriefFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    note: "No website. Busy Facebook page, 4.8 stars on Google.",
+    links: ["https://facebook.com/redfernguesthouse"],
+    designer: E2E_DESIGNER_PUBKEY,
+    requestedAt: 1_795_000_000,
+    startedAt: null,
+    attempts: 0,
+    failedReason: null,
+    canvasUrl: null,
+    readyAt: null,
+    approvedAt: null,
+    approvedBy: null,
+    hostStartedAt: null,
+    hostAttempts: 0,
+    hostFailedReason: null,
+    siteUrl: null,
+    hostedAt: null,
+    ...overrides,
+  };
+}
+
+function designAgentsMock() {
+  const personaId = "persona-head-of-brand";
+  return {
+    personas: [
+      {
+        id: personaId,
+        displayName: "Head of Brand",
+        systemPrompt: "You are Head of Brand.",
+        runtime: "claude",
+      },
+    ],
+    managedAgents: [
+      {
+        pubkey: E2E_BRAND_HEAD_PUBKEY,
+        name: E2E_BRAND_HEAD_NAME,
+        personaId,
+        runtime: "claude",
+        agentCommand: "claude-agent-acp",
+        status: "running" as const,
+      },
+      {
+        pubkey: E2E_CODEX_AGENT_PUBKEY,
+        name: E2E_CODEX_AGENT_NAME,
+        runtime: "codex",
+        agentCommand: "codex-acp",
+        status: "running" as const,
+      },
+      {
+        pubkey: E2E_OTHER_DESIGNER_PUBKEY,
+        name: E2E_OTHER_DESIGNER_NAME,
+        runtime: "claude",
+        agentCommand: "claude-agent-acp",
+        status: "running" as const,
+      },
+    ],
+  };
+}
+
+/** `count` contacts in Contacted, linked to the reference leads so each one resolves a business. */
+function bulkContactedFixture(count: number) {
+  const leadKeys = Object.keys(
+    REFERENCE_PROSPECT_IDS,
+  ) as (keyof typeof REFERENCE_PROSPECT_IDS)[];
+  return Array.from({ length: count }, (_, index) => ({
+    ...designContact(
+      `2779${String(index).padStart(6, "0")}`,
+      `Bulk Lodge ${index + 1}`,
+      leadKeys[index % leadKeys.length],
+      "contacted",
+      null,
+    ),
+    lastInboundAt: null,
+    lastReplyAt: null,
+    unanswered: false,
+  }));
+}
+
+const designCoreContacts = [
+  designContact(
+    WAITING_DESIGN_WA_ID,
+    "Red Fern Guesthouse",
+    "red-fern-guesthouse",
+    "approved_for_design",
+    designBriefFixture(),
+  ),
+  designContact(
+    READY_DESIGN_WA_ID,
+    "Richmond Avenue B&B",
+    "richmond-avenue-bnb",
+    "design_ready",
+    designBriefFixture({
+      startedAt: null,
+      attempts: 1,
+      canvasUrl: E2E_CANVAS_URL,
+      readyAt: 1_795_000_900,
+    }),
+  ),
+  designContact(
+    ONLINE_DESIGN_WA_ID,
+    "Saxonwold Guest Lodge",
+    "saxonwold-guest-lodge",
+    "ready_to_show",
+    designBriefFixture({
+      canvasUrl: E2E_CANVAS_URL,
+      readyAt: 1_795_000_900,
+      approvedAt: 1_795_001_000,
+      approvedBy: "deadbeef".repeat(8),
+      siteUrl: E2E_SITE_URL,
+      hostedAt: 1_795_001_500,
+    }),
+  ),
+  designContact(
+    SHOWN_DESIGN_WA_ID,
+    "Houghton View Rooms",
+    "houghton-view-rooms",
+    "shown",
+    designBriefFixture({
+      canvasUrl: E2E_CANVAS_URL,
+      approvedAt: 1_795_001_000,
+      siteUrl: "https://houghton-view.signalstory.co.za",
+      hostedAt: 1_795_001_500,
+    }),
+  ),
+];
+
+const designExtraContacts = [
+  designContact(
+    DESIGNING_WA_ID,
+    "Garden Gate Rooms",
+    "garden-gate-rooms",
+    "approved_for_design",
+    designBriefFixture({ startedAt: 1_795_000_100, attempts: 1 }),
+  ),
+  designContact(
+    FAILED_DESIGN_WA_ID,
+    "Emmarentia Gardens",
+    "emmarentia-gardens",
+    "approved_for_design",
+    designBriefFixture({
+      startedAt: null,
+      attempts: 1,
+      failedReason: "Design was not available",
+    }),
+  ),
+  designContact(
+    HOSTING_DESIGN_WA_ID,
+    "Parkview Guest Rooms",
+    "parkview-guest-rooms",
+    "design_ready",
+    designBriefFixture({
+      canvasUrl: E2E_CANVAS_URL,
+      approvedAt: 1_795_001_000,
+      approvedBy: "deadbeef".repeat(8),
+      hostStartedAt: 1_795_001_100,
+      hostAttempts: 1,
+    }),
+  ),
+  designContact(
+    HOST_FAILED_DESIGN_WA_ID,
+    "Milpark House",
+    "milpark-house",
+    "design_ready",
+    designBriefFixture({
+      canvasUrl: E2E_CANVAS_URL,
+      approvedAt: 1_795_001_000,
+      approvedBy: "deadbeef".repeat(8),
+      hostAttempts: 1,
+      hostFailedReason: "Site name is taken",
+    }),
+  ),
+];
+
 const deskPipelineAdditionalContacts = [
   {
     waId: "27794441101",
@@ -1050,15 +1320,6 @@ export async function installWhatsAppMockBridge(
   theme: WhatsAppProofTheme = "light",
   actor: WhatsAppMockActor = {},
 ) {
-  const canManageContacts = canManageWhatsAppContact({
-    role: actor.relayRole ?? "owner",
-    isOutreachMember: actor.outreachChannelMember !== false,
-    isManagedAgent: actor.profileIsAgent ?? false,
-    ownerPubkey: actor.profileOwnerPubkey ?? null,
-  });
-  const canManageSafety =
-    (actor.relayRole ?? "owner") === "owner" ||
-    (actor.relayRole ?? "owner") === "admin";
   await page.emulateMedia({ colorScheme: theme });
   await installMockBridge(page, {
     referenceWorkspace: true,
@@ -1072,6 +1333,7 @@ export async function installWhatsAppMockBridge(
     aiPlanUsage: actor.aiPlanUsage,
     aiPlanReservePreference: actor.aiPlanReservePreference,
     ...(actor.deskFixture ? deskCustomerRecordMock() : {}),
+    ...(actor.designAgents ? designAgentsMock() : {}),
     colony3Extras: {
       profiles: [
         {
@@ -1123,11 +1385,35 @@ export async function installWhatsAppMockBridge(
     theme,
     actor.businessName ?? actor.workspaceName,
   );
+  await installWhatsAppRelayMock(page, actor);
+}
+
+/**
+ * Only the WhatsApp relay mock (`window.__BUZZ_E2E_WHATSAPP__`), without the mock bridge around it.
+ * A spec that builds its own shell, such as the map view, installs the bridge itself and then calls
+ * this to answer the WhatsApp queries.
+ */
+export async function installWhatsAppRelayMock(
+  page: Page,
+  actor: WhatsAppMockActor = {},
+) {
+  const canManageContacts = canManageWhatsAppContact({
+    role: actor.relayRole ?? "owner",
+    isOutreachMember: actor.outreachChannelMember !== false,
+    isManagedAgent: actor.profileIsAgent ?? false,
+    ownerPubkey: actor.profileOwnerPubkey ?? null,
+  });
+  const canManageSafety =
+    (actor.relayRole ?? "owner") === "owner" ||
+    (actor.relayRole ?? "owner") === "admin";
   await page.addInitScript(
     (seed) => {
       const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
       const {
         selfPubkey,
+        callClosers,
+        designers,
+        designerCandidates,
         canManageContacts,
         canManageSafety,
         activeLeadIds,
@@ -1148,12 +1434,17 @@ export async function installWhatsAppMockBridge(
         deskFirstBatchRows,
         deskFollowUpRows,
         deskPipelineAdditionalContacts,
+        designContacts,
         templates: templateSeed,
         initiallyConnected,
         paymentRetryCount,
         paymentFailedCount,
+        qualityStop,
         engagementLimit,
         rejectSendingPause,
+        bulkContacts,
+        relayLatencyMs,
+        rejectContactMoves,
         ...baseSeed
       } = seed;
       const state = Object.assign(clone(baseSeed), {
@@ -1554,7 +1845,9 @@ export async function installWhatsAppMockBridge(
           stage: "queued",
           stageSetBy: "auto",
           stageChangedAt: "2026-10-29T10:52:00+02:00",
-          queuedFrom: "Batch: Message 12 guesthouses in Melville",
+          queuedFrom: qualityStop
+            ? "Batch: Campaign Unmessaged new-site 1/2. New-site offer, part 1 of 2. No website, social link only, dead domain, error or parked page. Never-messaged SA mobiles, website template only, no posts. Left out: already messaged or in WhatsApp contacts, landlines/VoIP, no phone, Kenya numbers, repeats."
+            : "Batch: Message 12 guesthouses in Melville",
           outreachStatus: "queued",
           unanswered: true,
           awaitingApproval: false,
@@ -1579,6 +1872,12 @@ export async function installWhatsAppMockBridge(
         state.threads[contact.waId] = { contact: clone(contact), messages: [] };
       }
       for (const contact of deskContacts) {
+        state.threads[contact.waId] = { contact: clone(contact), messages: [] };
+      }
+      // Leads in the design pipeline come last so they never shift the older fixtures.
+      for (const contact of bulkContacts) state.contacts.push(contact);
+      for (const contact of designContacts) {
+        state.contacts.push(clone(contact));
         state.threads[contact.waId] = { contact: clone(contact), messages: [] };
       }
       if (deskFixture) {
@@ -1852,6 +2151,29 @@ export async function installWhatsAppMockBridge(
           state.threads[planeTreeWaId].contact = clone(failureContact);
         }
       }
+      if (qualityStop && qualityStop > 0) {
+        Object.assign(state.status, {
+          sendingPaused: true,
+          pauseReason: "Quality rating is RED. Sending stopped.",
+          sendHealth: {
+            code: "quality_red",
+            message:
+              "Meta's rating follows how people reacted to your messages over the last 7 days. Blocks and reports lower it.",
+            banner: `WhatsApp is not sending. Meta rates this number's quality as low (RED). Nothing was lost: ${qualityStop} messages are waiting. Sending starts again by itself when the rating improves.`,
+            fixSteps: [
+              "Open WhatsApp Manager, then Phone numbers, to see the rating.",
+              "The rating is checked regularly, and this stop lifts by itself when it leaves RED.",
+            ],
+            fixUrl:
+              "https://business.facebook.com/latest/whatsapp_manager/phone_numbers",
+            at: null,
+            paused: true,
+            resumeRequestedAt: null,
+            waitingCount: 0,
+          },
+          healthSummary: { notDeliveredByMeta: 31 },
+        });
+      }
       if (engagementLimit) {
         Object.assign(state.status, {
           healthSummary: { notDeliveredByMeta: 12 },
@@ -1898,7 +2220,22 @@ export async function installWhatsAppMockBridge(
         __BUZZ_E2E_WHATSAPP_STATE__?: typeof state;
       };
       globalWindow.__BUZZ_E2E_WHATSAPP_STATE__ = state;
+      // The agents in the Outreach channel. A candidate agent joins once the app has added an
+      // agent to the channel (`add_channel_members`), as the relay would list it.
+      const outreachAgents = () => {
+        const log =
+          (window as Window & { __BUZZ_E2E_COMMANDS__?: string[] })
+            .__BUZZ_E2E_COMMANDS__ ?? [];
+        return log.includes("add_channel_members")
+          ? [...designers, ...designerCandidates]
+          : designers;
+      };
       window.__BUZZ_E2E_WHATSAPP__ = async (request) => {
+        if (relayLatencyMs > 0) {
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, relayLatencyMs),
+          );
+        }
         if (request.action === "post") {
           if (request.path === "/api/whatsapp/connect") {
             state.connectCalls += 1;
@@ -1929,6 +2266,10 @@ export async function installWhatsAppMockBridge(
               };
             case "contacts":
               return { contacts: clone(state.contacts) };
+            case "call_closers":
+              return { closers: clone(callClosers) };
+            case "designers":
+              return { designers: clone(outreachAgents()) };
             case "suppressions":
               if (outreachSafetyUnsupported) return {};
               return {
@@ -1997,6 +2338,13 @@ export async function installWhatsAppMockBridge(
           rejectSendingPause
         ) {
           throw new Error("The relay refused the sending pause.");
+        }
+        if (
+          kind === 47052 &&
+          rejectContactMoves &&
+          typeof body.stage === "string"
+        ) {
+          throw new Error(rejectContactMoves);
         }
         state.commands.push({ kind, body: clone(body) });
         if (kind === 47053) {
@@ -2182,6 +2530,11 @@ export async function installWhatsAppMockBridge(
               "contacted",
               "replied",
               "wants_call",
+              "approved_for_design",
+              "design_ready",
+              "ready_to_show",
+              "shown",
+              "ready_to_call",
               "call_booked",
               "quote_sent",
               "client",
@@ -2211,10 +2564,121 @@ export async function installWhatsAppMockBridge(
             ) {
               return { message: "invalid WhatsApp contact label" };
             }
+            // The call brief rides with the stage: a value sets, null clears, absent leaves.
+            const briefChange =
+              typeof body.callBrief === "object" && body.callBrief !== null
+                ? (body.callBrief as Record<string, unknown>)
+                : null;
+            if (
+              briefChange &&
+              typeof briefChange.assignee === "string" &&
+              !callClosers.some(
+                (closer) => closer.pubkey === briefChange.assignee,
+              )
+            ) {
+              return {
+                message:
+                  "callBrief.assignee must be a person who can open Outreach",
+              };
+            }
+            // The design brief rides with the move to Approved for Design, in one request.
+            const designChange =
+              typeof body.designBrief === "object" && body.designBrief !== null
+                ? (body.designBrief as Record<string, unknown>)
+                : null;
+            if (body.stage === "approved_for_design" && !designChange) {
+              return { message: "approved_for_design needs a designBrief" };
+            }
+            if (designChange) {
+              if (
+                typeof designChange.designer !== "string" ||
+                !outreachAgents().some(
+                  (agent) => agent.pubkey === designChange.designer,
+                )
+              ) {
+                return {
+                  message:
+                    "designBrief.designer must be an agent in the Outreach channel",
+                };
+              }
+              if (
+                !Array.isArray(designChange.links) ||
+                designChange.links.length > 8
+              ) {
+                return { message: "designBrief.links takes at most 8 links" };
+              }
+            }
+            const priorDesign = (
+              contact as { designBrief?: Record<string, unknown> | null }
+            ).designBrief;
+            if (body.designApprove === true) {
+              if (
+                contact.stage !== "design_ready" ||
+                !priorDesign?.designer ||
+                !priorDesign?.canvasUrl
+              ) {
+                return {
+                  message: "design_approve needs a design that is ready",
+                };
+              }
+              if (priorDesign.approvedAt && !priorDesign.hostFailedReason) {
+                return { message: "this design is already approved" };
+              }
+              Object.assign(priorDesign, {
+                approvedAt: Math.floor(Date.now() / 1000),
+                approvedBy: selfPubkey,
+                hostStartedAt: null,
+                hostFailedReason: null,
+              });
+            }
             if (typeof body.stage === "string") {
               contact.stage = body.stage;
               contact.stageSetBy = selfPubkey;
               contact.stageChangedAt = new Date().toISOString();
+            }
+            if (designChange) {
+              // A new brief replaces the old one and starts the run again.
+              Object.assign(contact, {
+                designBrief: {
+                  note: designChange.note ?? null,
+                  links: designChange.links,
+                  designer: designChange.designer,
+                  requestedAt: Math.floor(Date.now() / 1000),
+                  startedAt: null,
+                  attempts: 0,
+                  failedReason: null,
+                  canvasUrl: null,
+                  readyAt: null,
+                  approvedAt: null,
+                  approvedBy: null,
+                  hostStartedAt: null,
+                  hostAttempts: 0,
+                  hostFailedReason: null,
+                  siteUrl: null,
+                  hostedAt: null,
+                },
+              });
+            }
+            if (briefChange) {
+              const stored = (
+                contact as { callBrief?: Record<string, unknown> | null }
+              ).callBrief;
+              const next: Record<string, unknown> = {
+                link: stored?.link ?? null,
+                note: stored?.note ?? null,
+                assigneePubkey: stored?.assigneePubkey ?? null,
+                updatedBy: selfPubkey,
+                updatedAt: new Date().toISOString(),
+              };
+              if ("link" in briefChange) next.link = briefChange.link;
+              if ("note" in briefChange) next.note = briefChange.note;
+              if ("assignee" in briefChange) {
+                next.assigneePubkey = briefChange.assignee;
+              }
+              Object.assign(contact, {
+                callBrief:
+                  next.link || next.note || next.assigneePubkey ? next : null,
+              });
             }
             if (body.label === null || typeof body.label === "string") {
               contact.label = body.label;
@@ -2315,6 +2779,51 @@ export async function installWhatsAppMockBridge(
       ...fixture,
       initiallyConnected: actor.connected,
       selfPubkey: E2E_SELF_PUBKEY,
+      designerCandidates: actor.designAgents
+        ? [
+            {
+              pubkey: E2E_BRAND_HEAD_PUBKEY,
+              role: "agent",
+              name: E2E_BRAND_HEAD_NAME,
+            },
+          ]
+        : [],
+      designers: actor.noDesigners
+        ? []
+        : actor.designAgents
+          ? [
+              {
+                pubkey: E2E_OTHER_DESIGNER_PUBKEY,
+                role: "agent",
+                name: E2E_OTHER_DESIGNER_NAME,
+              },
+            ]
+          : [
+              {
+                pubkey: E2E_DESIGNER_PUBKEY,
+                role: "agent",
+                name: E2E_DESIGNER_NAME,
+              },
+              {
+                pubkey: E2E_OTHER_DESIGNER_PUBKEY,
+                role: "agent",
+                name: E2E_OTHER_DESIGNER_NAME,
+              },
+            ],
+      designContacts:
+        actor.designFixture === "all"
+          ? [...designCoreContacts, ...designExtraContacts]
+          : actor.designFixture === "core"
+            ? designCoreContacts
+            : [],
+      callClosers: [
+        { pubkey: E2E_SELF_PUBKEY, role: "owner", name: "Basheer Phiri" },
+        {
+          pubkey: E2E_CALL_CLOSER_PUBKEY,
+          role: "admin",
+          name: E2E_CALL_CLOSER_NAME,
+        },
+      ],
       canManageContacts,
       canManageSafety,
       activeLeadIds: Object.values(REFERENCE_PROSPECT_IDS),
@@ -2341,11 +2850,17 @@ export async function installWhatsAppMockBridge(
       deskFollowUpRows,
       deskPipelineAdditionalContacts,
       paymentRetryCount: actor.paymentRetryCount ?? 0,
+      qualityStop: actor.qualityStop ?? 0,
       paymentFailedCount: actor.paymentFailedCount,
       engagementLimit: actor.engagementLimit === true,
       rejectSendingPause: actor.rejectSendingPause === true,
+      bulkContacts: bulkContactedFixture(actor.bulkContacted ?? 0),
+      relayLatencyMs: actor.relayLatencyMs ?? 0,
+      rejectContactMoves: actor.rejectContactMoves ?? "",
     },
   );
+  // Registered after the relay mock above, so it can wrap what that mock answers.
+  if (actor.numbers) await installWhatsAppNumbersMock(page, actor.numbers);
 }
 
 export async function gotoWhatsAppScreen(

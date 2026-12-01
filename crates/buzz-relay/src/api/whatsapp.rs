@@ -5,7 +5,7 @@
 //! admins and the Outreach channel, so reads are filtered by role instead of fanned out.
 //! Contract: `docs/whatsapp-outreach.md`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::{
@@ -26,14 +26,16 @@ use buzz_db::whatsapp::{
 use super::{api_error, api_error_with_code, gifs, internal_error};
 use crate::state::AppState;
 use crate::whatsapp::connect::{self, ConnectError};
+use crate::whatsapp::design;
 use crate::whatsapp::desk;
 use crate::whatsapp::inbound::process_payload;
+use crate::whatsapp::numbers;
 use crate::whatsapp::policy::{
     contact_label, e164, failure_can_retry, failure_summary_for_code, is_contact_engagement_limit,
     next_window_start, normalize_wa_id, retry_scope_for_error_code, verify_signature,
     verify_token_matches, window_closes_at, window_open, MAX_WEBHOOK_BODY_BYTES,
 };
-use crate::whatsapp::{access_for, Access};
+use crate::whatsapp::{access_for, queue, Access};
 
 /// Route of the connect endpoint.
 pub(crate) const CONNECT_PATH: &str = "/api/whatsapp/connect";
@@ -41,6 +43,12 @@ pub(crate) const CONNECT_PATH: &str = "/api/whatsapp/connect";
 pub(crate) const DISCONNECT_PATH: &str = "/api/whatsapp/disconnect";
 /// Route of the read endpoint.
 pub(crate) const QUERY_PATH: &str = "/api/whatsapp/query";
+/// Route that lists the numbers Meta shows for a WhatsApp account.
+pub(crate) const NUMBERS_AVAILABLE_PATH: &str = "/api/whatsapp/numbers/available";
+/// Route that adds numbers of one WhatsApp account.
+pub(crate) const NUMBERS_ADD_PATH: &str = "/api/whatsapp/numbers/add";
+/// Route that removes one number.
+pub(crate) const NUMBERS_REMOVE_PATH: &str = "/api/whatsapp/numbers/remove";
 
 const DEFAULT_LIST_LIMIT: i64 = 50;
 /// Most contacts one `contacts` page returns, however large a `limit` is asked for.
@@ -52,6 +60,14 @@ const SIGNATURE_HEADER: &str = "x-hub-signature-256";
 /// A desktop that knows the `queued` contact-stage enum sends this marker on every query.
 /// Its absence means the relay must project the legacy-safe `none` stage.
 pub(crate) const QUEUED_STAGE_CAPABILITY: &str = "whatsapp-outreach-stage-queued";
+/// A client that knows the `ready_to_call` stage sends this marker. Without it the relay
+/// answers `wants_call` for such a contact, which every installed desktop can show.
+pub(crate) const READY_TO_CALL_STAGE_CAPABILITY: &str = "whatsapp-outreach-stage-ready-to-call";
+/// A client that knows the four design stages (`approved_for_design`, `design_ready`,
+/// `ready_to_show`, `shown`) sends this marker. Without it the relay answers `wants_call`.
+pub(crate) const DESIGN_STAGE_CAPABILITY: &str = "whatsapp-outreach-stage-design";
+/// Most people one `call_closers` answer lists.
+const MAX_CALL_CLOSERS: i64 = 200;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -69,7 +85,11 @@ fn connect_error(error: ConnectError) -> (StatusCode, Json<Value>) {
         ConnectError::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
         ConnectError::Invalid(_) => StatusCode::BAD_REQUEST,
         ConnectError::AlreadyConnected => StatusCode::CONFLICT,
-        ConnectError::TokenRejected | ConnectError::GraphUnavailable => StatusCode::BAD_GATEWAY,
+        // Not 404: the desktop reads a 404 from `numbers/available` as "this relay is too old".
+        ConnectError::TokenRejected
+        | ConnectError::GraphUnavailable
+        | ConnectError::WabaNotVisible => StatusCode::BAD_GATEWAY,
+        ConnectError::NumberNotFound => StatusCode::NOT_FOUND,
         ConnectError::Internal(reason) => {
             tracing::error!("whatsapp connect failed: {reason}");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -137,6 +157,116 @@ pub async fn disconnect_number(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct AvailableRequest {
+    #[serde(default)]
+    waba_id: Option<String>,
+    /// Several accounts in one call. `wabaId` still works and may be combined with it.
+    #[serde(default)]
+    waba_ids: Vec<String>,
+    #[serde(default)]
+    access_token: Option<String>,
+}
+
+/// `POST /api/whatsapp/numbers/available`: owner or admin lists the numbers Meta shows for a
+/// WhatsApp account, or for every account that already has a number in Colony.
+pub async fn available_numbers(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    let (tenant, pubkey) =
+        gifs::authenticate(&state, &headers, NUMBERS_AVAILABLE_PATH, &body).await?;
+    require_owner_admin(&state, &tenant, &pubkey).await?;
+    // An empty body is the same as `{}`: list every connected account.
+    let request: AvailableRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        AvailableRequest {
+            waba_id: None,
+            waba_ids: Vec::new(),
+            access_token: None,
+        }
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid WhatsApp numbers JSON"))?
+    };
+    let input = numbers::validate_available_input(
+        request.waba_id.as_deref(),
+        &request.waba_ids,
+        request.access_token.as_deref(),
+    )
+    .map_err(connect_error)?;
+    let accounts = numbers::available_numbers(&state, &tenant, input)
+        .await
+        .map_err(connect_error)?;
+    Ok(Json(accounts))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddNumbersRequest {
+    waba_id: String,
+    phone_number_ids: Vec<String>,
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    app_secret: Option<String>,
+}
+
+/// `POST /api/whatsapp/numbers/add`: owner or admin adds numbers of one WhatsApp account.
+pub async fn add_numbers(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    let (tenant, pubkey) = gifs::authenticate(&state, &headers, NUMBERS_ADD_PATH, &body).await?;
+    require_owner_admin(&state, &tenant, &pubkey).await?;
+    let request: AddNumbersRequest = serde_json::from_slice(&body)
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid WhatsApp add-numbers JSON"))?;
+    let input = numbers::validate_add_input(
+        &request.waba_id,
+        &request.phone_number_ids,
+        request.access_token.as_deref(),
+        request.app_secret.as_deref(),
+    )
+    .map_err(connect_error)?;
+    let results = numbers::add_numbers(&state, &tenant, &pubkey, input)
+        .await
+        .map_err(connect_error)?;
+    tracing::info!(community = %tenant.community(), "whatsapp numbers added");
+    Ok(Json(results))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveNumberRequest {
+    connection_id: String,
+}
+
+/// `POST /api/whatsapp/numbers/remove`: owner or admin removes one number. The company's other
+/// numbers, and the message history, are left alone.
+pub async fn remove_number(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    let (tenant, pubkey) = gifs::authenticate(&state, &headers, NUMBERS_REMOVE_PATH, &body).await?;
+    require_owner_admin(&state, &tenant, &pubkey).await?;
+    let request: RemoveNumberRequest = serde_json::from_slice(&body).map_err(|_| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid WhatsApp remove-number JSON",
+        )
+    })?;
+    let connection_id = Uuid::parse_str(request.connection_id.trim())
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "connectionId must be a UUID"))?;
+    let status = numbers::remove_number(&state, &tenant, connection_id)
+        .await
+        .map_err(connect_error)?;
+    tracing::info!(community = %tenant.community(), "whatsapp number removed");
+    Ok(Json(status))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct QueryRequest {
     what: String,
     #[serde(default)]
@@ -149,6 +279,9 @@ struct QueryRequest {
     wa_id: Option<String>,
     #[serde(default)]
     limit: Option<i64>,
+    /// `templates` only: the number whose account's templates to return.
+    #[serde(default)]
+    connection_id: Option<String>,
     /// `contacts` only: the `nextCursor` of the previous page. Absent means the first page.
     #[serde(default)]
     before: Option<String>,
@@ -179,11 +312,20 @@ struct SafetyCheckIdentity {
     value: String,
 }
 
-fn supports_queued_stage(request: &QueryRequest) -> bool {
-    request
-        .capabilities
-        .iter()
-        .any(|capability| capability == QUEUED_STAGE_CAPABILITY)
+/// The later stage names this caller said it can read. Each marker is independent, so an
+/// installed desktop that only knows `queued` keeps getting exactly what it got before.
+fn stage_support(request: &QueryRequest) -> desk::StageSupport {
+    let advertised = |marker: &str| {
+        request
+            .capabilities
+            .iter()
+            .any(|capability| capability == marker)
+    };
+    desk::StageSupport {
+        queued: advertised(QUEUED_STAGE_CAPABILITY),
+        ready_to_call: advertised(READY_TO_CALL_STAGE_CAPABILITY),
+        design: advertised(DESIGN_STAGE_CAPABILITY),
+    }
 }
 
 fn normalize_suppression_identity(
@@ -316,13 +458,58 @@ fn with_business_stop(mut view: Value, business_stop: Option<&WhatsappBusinessSt
     view
 }
 
+/// The display number of each of the company's numbers, by connection id.
+async fn number_labels(
+    state: &Arc<AppState>,
+    community: buzz_core::tenant::CommunityId,
+) -> Result<HashMap<Uuid, Option<String>>, (StatusCode, Json<Value>)> {
+    let connections = state
+        .db
+        .whatsapp_list_connections(community)
+        .await
+        .map_err(|error| internal_error(&format!("whatsapp query: {error}")))?;
+    Ok(connections
+        .into_iter()
+        .map(|connection| (connection.id, connection.display_phone_number))
+        .collect())
+}
+
+/// Additive: the number a contact talks to. `numberId` is its connection id and `fromNumber` the
+/// number as people see it; both are `null` for a contact with no number (or whose number was
+/// removed). Older apps ignore both.
+fn with_number(
+    mut view: Value,
+    contact: &WhatsappContact,
+    numbers: &HashMap<Uuid, Option<String>>,
+) -> Value {
+    let number = contact
+        .connection_id
+        .and_then(|id| numbers.get(&id).map(|display| (id, display)));
+    if let Some(object) = view.as_object_mut() {
+        object.insert(
+            "numberId".to_string(),
+            number
+                .map(|(id, _)| json!(id.to_string()))
+                .unwrap_or(Value::Null),
+        );
+        object.insert(
+            "fromNumber".to_string(),
+            number
+                .and_then(|(_, display)| display.clone())
+                .map(Value::from)
+                .unwrap_or(Value::Null),
+        );
+    }
+    view
+}
+
 /// Add the Outreach desk fields (stage, label, business ...) to a contact view. Additive:
 /// older apps ignore them; `displayName` is the owner's label when one is set.
 fn with_desk(
     mut view: Value,
     contact: &WhatsappContact,
     desk: &desk::DeskData,
-    supports_queued_stage: bool,
+    support: desk::StageSupport,
 ) -> Value {
     let facts = desk.facts.get(&contact.wa_id).cloned().unwrap_or_default();
     let lead_id = contact.lead_id.as_deref();
@@ -331,7 +518,7 @@ fn with_desk(
         &facts,
         lead_id.and_then(|id| desk.leads.get(id)),
         lead_id.and_then(|id| desk.records.get(id)),
-        supports_queued_stage,
+        support,
     );
     if let Some(object) = view.as_object_mut() {
         object.extend(fields);
@@ -356,7 +543,7 @@ fn client_state(state: &str) -> &str {
 
 /// When an approved (`ready`) row is expected to go out, so the app can say so. A row the
 /// owner released with `send_now` reports that moment; any other new chat waits for the next
-/// send window (the pacing gap and the daily cap can still delay it a little); a row that is
+/// send window (cap-aware pacing and the daily cap can still delay it); a row that is
 /// not a new chat goes out at the next sender pass. `None` for every other state.
 fn sends_at(message: &WhatsappMessage, now: chrono::DateTime<Utc>) -> Option<String> {
     if message.state != "ready" {
@@ -460,7 +647,7 @@ pub(crate) async fn contacts_view(
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     // Non-HTTP callers do not carry desktop capability markers. Keep their projection safe for
     // a strict older parser rather than assuming the current desktop is installed everywhere.
-    contacts_view_for_capability(state, community, contacts, now, false).await
+    contacts_view_for_capability(state, community, contacts, now, desk::StageSupport::LEGACY).await
 }
 
 /// Contact view with an explicit wire-compatibility projection. HTTP callers use this rather
@@ -470,7 +657,7 @@ async fn contacts_view_for_capability(
     community: buzz_core::tenant::CommunityId,
     contacts: &[WhatsappContact],
     now: chrono::DateTime<Utc>,
-    supports_queued_stage: bool,
+    support: desk::StageSupport,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     let ids: Vec<String> = contacts.iter().map(|c| c.wa_id.clone()).collect();
     let flags = state
@@ -486,16 +673,24 @@ async fn contacts_view_for_capability(
     let desk = desk::load(state, community, contacts)
         .await
         .map_err(|reason| internal_error(&reason))?;
+    let numbers = number_labels(state, community).await?;
     Ok(json!({
         "contacts": contacts
             .iter()
             .map(|c| {
                 let flags = flags.get(&c.wa_id).copied().unwrap_or_default();
-                with_desk(
-                    with_business_stop(contact_view(c, now, &flags), business_stops.get(&c.wa_id)),
+                with_number(
+                    with_desk(
+                        with_business_stop(
+                            contact_view(c, now, &flags),
+                            business_stops.get(&c.wa_id),
+                        ),
+                        c,
+                        &desk,
+                        support,
+                    ),
                     c,
-                    &desk,
-                    supports_queued_stage,
+                    &numbers,
                 )
             })
             .collect::<Vec<_>>(),
@@ -536,7 +731,7 @@ pub(crate) async fn contacts_page_view(
     before: Option<&str>,
     counts: bool,
     now: chrono::DateTime<Utc>,
-    supports_queued_stage: bool,
+    support: desk::StageSupport,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     let cursor = before
         .map(|raw| {
@@ -561,13 +756,11 @@ pub(crate) async fn contacts_page_view(
         .last()
         .filter(|_| more)
         .map(|last| encode_contact_cursor(&last.cursor()));
-    let mut view =
-        contacts_view_for_capability(state, community, &contacts, now, supports_queued_stage)
-            .await?;
+    let mut view = contacts_view_for_capability(state, community, &contacts, now, support).await?;
     if let Some(object) = view.as_object_mut() {
         object.insert("nextCursor".to_owned(), json!(next_cursor));
         if counts {
-            let counted = desk::stage_counts(state, community, supports_queued_stage)
+            let counted = desk::stage_counts(state, community, support)
                 .await
                 .map_err(|reason| internal_error(&reason))?;
             object.extend(counted.fields());
@@ -588,7 +781,16 @@ pub(crate) async fn thread_view(
     now: chrono::DateTime<Utc>,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     // See `contacts_view`: callers without a capability marker must get legacy-safe stages.
-    thread_view_for_capability(state, community, wa_id, limit, include_held, now, false).await
+    thread_view_for_capability(
+        state,
+        community,
+        wa_id,
+        limit,
+        include_held,
+        now,
+        desk::StageSupport::LEGACY,
+    )
+    .await
 }
 
 /// Thread view with the caller's explicitly advertised enum support.
@@ -599,7 +801,7 @@ pub(crate) async fn thread_view_for_capability(
     limit: i64,
     include_held: bool,
     now: chrono::DateTime<Utc>,
-    supports_queued_stage: bool,
+    support: desk::StageSupport,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     let db_error = |error: buzz_db::DbError| internal_error(&format!("whatsapp query: {error}"));
     let contact = state
@@ -648,15 +850,20 @@ pub(crate) async fn thread_view_for_capability(
             .unwrap_or_default();
         crate::api::media::media_base_url_for_tenant(&state.config.relay_url, &host)
     };
+    let numbers = number_labels(state, community).await?;
     Ok(json!({
-        "contact": with_desk(
-            with_business_stop(
-                contact_view(&contact, now, &flags),
-                business_stops.get(&contact.wa_id),
+        "contact": with_number(
+            with_desk(
+                with_business_stop(
+                    contact_view(&contact, now, &flags),
+                    business_stops.get(&contact.wa_id),
+                ),
+                &contact,
+                &desk,
+                support,
             ),
             &contact,
-            &desk,
-            supports_queued_stage,
+            &numbers,
         ),
         "messages": messages
             .iter()
@@ -702,8 +909,83 @@ fn batch_view(batch: &WhatsappBatch, rows: &[WhatsappMessage]) -> Value {
     })
 }
 
+/// The `call_closers` answer: the people a lead can be given to for its call. `name` is `null`
+/// while the person has no profile name.
+fn call_closers_view(closers: &[buzz_db::whatsapp::CallCloser]) -> Value {
+    json!({
+        "closers": closers
+            .iter()
+            .map(|closer| {
+                json!({
+                    "pubkey": closer.pubkey,
+                    "role": closer.role,
+                    "name": closer
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty()),
+                })
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+
 fn limit_of(request: &QueryRequest) -> i64 {
     request.limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, 200)
+}
+
+/// The `templates` answer. With a number: exactly its account's templates, each with its own
+/// status, category, language and title. Without one: the merged list (one entry per name and
+/// language) with, on each entry, the numbers that have it and what Meta says there.
+pub(crate) async fn templates_view(
+    state: &Arc<AppState>,
+    community: buzz_core::tenant::CommunityId,
+    connection_id: Option<&str>,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let db_error = |error: buzz_db::DbError| internal_error(&format!("whatsapp query: {error}"));
+    if let Some(raw) = connection_id {
+        let connection_id = Uuid::parse_str(raw.trim())
+            .map_err(|_| api_error(StatusCode::BAD_REQUEST, "connectionId must be a UUID"))?;
+        let connection = state
+            .db
+            .whatsapp_get_connection_by_id(community, connection_id)
+            .await
+            .map_err(db_error)?
+            .ok_or_else(|| {
+                api_error_with_code(
+                    StatusCode::NOT_FOUND,
+                    &ConnectError::NumberNotFound.message(),
+                    ConnectError::NumberNotFound.code(),
+                )
+            })?;
+        let templates = state
+            .db
+            .whatsapp_list_templates_for_waba(community, &connection.waba_id)
+            .await
+            .map_err(db_error)?;
+        return Ok(json!({
+            "connectionId": connection.id.to_string(),
+            "templates": templates.iter().map(template_view).collect::<Vec<_>>(),
+        }));
+    }
+    let templates = state
+        .db
+        .whatsapp_list_templates(community)
+        .await
+        .map_err(db_error)?;
+    let rows = state
+        .db
+        .whatsapp_list_template_statuses(community)
+        .await
+        .map_err(db_error)?;
+    let connections = state
+        .db
+        .whatsapp_list_connections(community)
+        .await
+        .map_err(db_error)?;
+    Ok(json!({
+        "templates": connect::merged_templates_json(&templates, &rows, &connections),
+    }))
 }
 
 /// `POST /api/whatsapp/query`: role filtered reads. See the contract for each `what`.
@@ -721,7 +1003,7 @@ pub async fn query(
     let community = tenant.community();
     let db_error = |error: buzz_db::DbError| internal_error(&format!("whatsapp query: {error}"));
     let now = Utc::now();
-    let queued_stage_supported = supports_queued_stage(&request);
+    let support = stage_support(&request);
 
     let private = |access: Access| -> Result<(), (StatusCode, Json<Value>)> {
         if access.can_read_private() {
@@ -768,13 +1050,8 @@ pub async fn query(
                         )
                     })?;
             }
-            let templates = state
-                .db
-                .whatsapp_list_templates(community)
-                .await
-                .map_err(db_error)?;
             Ok(Json(
-                json!({ "templates": templates.iter().map(template_view).collect::<Vec<_>>() }),
+                templates_view(&state, community, request.connection_id.as_deref()).await?,
             ))
         }
         "batches" => {
@@ -836,6 +1113,83 @@ pub async fn query(
             detail["rows"] = Value::Array(row_views);
             detail["counts"] = row_counts(&rows);
             Ok(Json(detail))
+        }
+        "call_closers" => {
+            private(access)?;
+            let settings = state
+                .db
+                .whatsapp_ensure_settings(community)
+                .await
+                .map_err(db_error)?;
+            let closers = state
+                .db
+                .whatsapp_list_call_closers(
+                    community,
+                    settings.outreach_channel_id,
+                    MAX_CALL_CLOSERS,
+                )
+                .await
+                .map_err(db_error)?;
+            Ok(Json(call_closers_view(&closers)))
+        }
+        "designers" => {
+            private(access)?;
+            let settings = state
+                .db
+                .whatsapp_ensure_settings(community)
+                .await
+                .map_err(db_error)?;
+            let designers = state
+                .db
+                .whatsapp_list_designers(
+                    community,
+                    settings.outreach_channel_id,
+                    design::MAX_DESIGNERS,
+                )
+                .await
+                .map_err(db_error)?;
+            Ok(Json(design::designers_view(&designers)))
+        }
+        // `design next` and `design host-next` claim the oldest waiting contact of the caller
+        // and return it in the same step, so the claim and the answer cannot come apart. Only
+        // the designer a contact was given to ever gets it.
+        "design_next" | "design_host_next" => {
+            private(access)?;
+            let kind = if request.what == "design_next" {
+                design::ClaimKind::Design
+            } else {
+                design::ClaimKind::Host
+            };
+            design::claim_next(&state, &tenant, &pubkey, kind, now)
+                .await
+                .map(Json)
+                .map_err(|error| match error {
+                    design::DesignError::Invalid(reason) => {
+                        api_error(StatusCode::BAD_REQUEST, &reason)
+                    }
+                    design::DesignError::Restricted(reason) => {
+                        api_error(StatusCode::FORBIDDEN, &reason)
+                    }
+                    design::DesignError::Internal(reason) => internal_error(&reason),
+                })
+        }
+        "queue" => {
+            private(access)?;
+            let batch_id = match request.batch_id.as_deref() {
+                Some(raw) => Some(Uuid::parse_str(raw.trim()).map_err(|_| {
+                    api_error(StatusCode::BAD_REQUEST, "batchId must be a UUID")
+                })?),
+                None => None,
+            };
+            let rows = queue::load(&state, community, batch_id)
+                .await
+                .map_err(|error| match error {
+                    queue::LoadError::TooLarge => {
+                        api_error(StatusCode::BAD_REQUEST, queue::TOO_LARGE)
+                    }
+                    queue::LoadError::Internal(reason) => internal_error(&reason),
+                })?;
+            Ok(Json(queue::summary_view(&rows)))
         }
         "drafts" => {
             private(access)?;
@@ -940,7 +1294,7 @@ pub async fn query(
                     request.before.as_deref(),
                     request.counts,
                     now,
-                    queued_stage_supported,
+                    support,
                 )
                 .await?,
             ))
@@ -958,7 +1312,7 @@ pub async fn query(
                     community,
                     &contacts,
                     now,
-                    queued_stage_supported,
+                    support,
                 )
                 .await?,
             ))
@@ -978,14 +1332,14 @@ pub async fn query(
                     limit_of(&request),
                     request.include_held,
                     now,
-                    queued_stage_supported,
+                    support,
                 )
                 .await?,
             ))
         }
         _ => Err(api_error(
             StatusCode::BAD_REQUEST,
-            "unknown query: use status, templates, batches, batch, drafts, safety_check, suppressions, unknown_sends, contacts, inbox or thread",
+            "unknown query: use status, templates, batches, batch, queue, drafts, safety_check, suppressions, unknown_sends, contacts, inbox or thread",
         )),
     }
 }
@@ -1117,14 +1471,88 @@ mod tests {
             "what": "contacts"
         }))
         .expect("legacy query parses");
-        assert!(!supports_queued_stage(&legacy));
+        assert_eq!(stage_support(&legacy), desk::StageSupport::LEGACY);
 
         let current: QueryRequest = serde_json::from_value(serde_json::json!({
             "what": "contacts",
             "capabilities": [QUEUED_STAGE_CAPABILITY]
         }))
         .expect("current query parses");
-        assert!(supports_queued_stage(&current));
+        assert!(stage_support(&current).queued);
+    }
+
+    #[test]
+    fn ready_to_call_is_only_named_to_a_caller_that_asked_for_it() {
+        // GUARD: desktops from v3.0.38 through v3.0.78 send the `queued` marker alone and show
+        // an unfamiliar stage as "Not contacted". Knowing `queued` must not imply knowing
+        // `ready_to_call`. This is the request seam that feeds the contact, inbox, thread and
+        // count projections.
+        let queued_only: QueryRequest = serde_json::from_value(serde_json::json!({
+            "what": "contacts",
+            "capabilities": [QUEUED_STAGE_CAPABILITY]
+        }))
+        .expect("query parses");
+        assert_eq!(
+            stage_support(&queued_only),
+            desk::StageSupport {
+                queued: true,
+                ready_to_call: false,
+                design: false,
+            }
+        );
+
+        let current: QueryRequest = serde_json::from_value(serde_json::json!({
+            "what": "contacts",
+            "capabilities": [
+                QUEUED_STAGE_CAPABILITY,
+                READY_TO_CALL_STAGE_CAPABILITY,
+                DESIGN_STAGE_CAPABILITY
+            ]
+        }))
+        .expect("query parses");
+        assert_eq!(stage_support(&current), desk::StageSupport::CURRENT);
+
+        // An agent's CLI names only the stage it needs.
+        let cli: QueryRequest = serde_json::from_value(serde_json::json!({
+            "what": "contacts",
+            "capabilities": [READY_TO_CALL_STAGE_CAPABILITY]
+        }))
+        .expect("query parses");
+        assert_eq!(
+            stage_support(&cli),
+            desk::StageSupport {
+                queued: false,
+                ready_to_call: true,
+                design: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_design_stages_are_only_named_to_a_caller_that_asked_for_them() {
+        // GUARD (R11): knowing `queued` and `ready_to_call` must not imply knowing the design
+        // stages. The marker is the request seam that feeds the contact, inbox, thread and
+        // count projections.
+        assert_eq!(DESIGN_STAGE_CAPABILITY, "whatsapp-outreach-stage-design");
+        let earlier: QueryRequest = serde_json::from_value(serde_json::json!({
+            "what": "contacts",
+            "capabilities": [QUEUED_STAGE_CAPABILITY, READY_TO_CALL_STAGE_CAPABILITY]
+        }))
+        .expect("query parses");
+        assert!(!stage_support(&earlier).design);
+        let design_only: QueryRequest = serde_json::from_value(serde_json::json!({
+            "what": "contacts",
+            "capabilities": [DESIGN_STAGE_CAPABILITY]
+        }))
+        .expect("query parses");
+        assert_eq!(
+            stage_support(&design_only),
+            desk::StageSupport {
+                queued: false,
+                ready_to_call: false,
+                design: true,
+            }
+        );
     }
 
     #[test]
@@ -1242,6 +1670,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: Utc::now(),
+            connection_id: None,
         };
         let view = contact_view(&contact, Utc::now(), &OutreachFlags::default());
         assert_eq!(view["displayName"], "+27821234567");
@@ -1342,6 +1771,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: Utc::now(),
+            connection_id: None,
         };
         let waiting = OutreachFlags {
             awaiting_approval: true,
@@ -1388,6 +1818,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: Utc::now(),
+            connection_id: None,
         };
         let view = contact_view(&contact, Utc::now(), &OutreachFlags::default());
         assert_eq!(view["e164"], "+27821234567");
@@ -1413,6 +1844,7 @@ mod tests {
             pause_reason: None,
             retry_after: None,
             created_at: Utc::now(),
+            connection_id: None,
         };
         let stop = WhatsappBusinessStop {
             business_id: "business-1".into(),
@@ -1552,5 +1984,67 @@ mod tests {
         assert_eq!(view["latitude"], -26.2);
         assert_eq!(view["name"], "Guest House");
         assert!(view["url"].is_null());
+    }
+
+    #[test]
+    fn number_refusals_map_to_statuses_the_desktop_can_tell_apart() {
+        // GUARD: the desktop reads a 404 from `numbers/available` as "this relay is too old", so
+        // an account Meta refuses to show must never answer 404.
+        let (status, Json(body)) = connect_error(ConnectError::WabaNotVisible);
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["code"], "whatsapp_waba_not_visible");
+        assert!(body["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("system user")));
+        let (status, Json(body)) = connect_error(ConnectError::NumberNotFound);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], "whatsapp_number_not_found");
+        // The first number's connect keeps its old answer.
+        let (status, Json(body)) = connect_error(ConnectError::AlreadyConnected);
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "whatsapp_already_connected");
+    }
+
+    #[test]
+    fn a_contact_view_names_the_number_it_talks_to() {
+        let number = Uuid::new_v4();
+        let mut numbers = HashMap::new();
+        numbers.insert(number, Some("+27 61 534 0627".to_string()));
+        let mut contact = WhatsappContact {
+            wa_id: "27821234567".to_owned(),
+            display_name: "Thabo".to_owned(),
+            lead_id: None,
+            owner_pubkey: None,
+            thread_root_event_id: None,
+            last_inbound_at: None,
+            last_outbound_at: None,
+            outbound_since_inbound: 0,
+            opted_out_at: None,
+            opt_out_reason: None,
+            paused_at: None,
+            pause_reason: None,
+            retry_after: None,
+            created_at: Utc::now(),
+            connection_id: Some(number),
+        };
+        let view = with_number(json!({}), &contact, &numbers);
+        assert_eq!(view["numberId"], number.to_string());
+        assert_eq!(view["fromNumber"], "+27 61 534 0627");
+        // No number, or a number that was removed, reads as null for both.
+        contact.connection_id = None;
+        let view = with_number(json!({}), &contact, &numbers);
+        assert_eq!(view["numberId"], Value::Null);
+        assert_eq!(view["fromNumber"], Value::Null);
+        contact.connection_id = Some(Uuid::new_v4());
+        let view = with_number(json!({}), &contact, &numbers);
+        assert_eq!(view["numberId"], Value::Null);
+        assert_eq!(view["fromNumber"], Value::Null);
+        // A number with no display name yet still has an id.
+        let mut unnamed = HashMap::new();
+        unnamed.insert(number, None);
+        contact.connection_id = Some(number);
+        let view = with_number(json!({}), &contact, &unnamed);
+        assert_eq!(view["numberId"], number.to_string());
+        assert_eq!(view["fromNumber"], Value::Null);
     }
 }

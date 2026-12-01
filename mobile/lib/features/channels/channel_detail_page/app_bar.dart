@@ -207,7 +207,13 @@ class _DmAppBarTitle extends ConsumerWidget {
                 .watch(agentMentionPubkeysProvider(channel.id))
                 .contains(otherPubkey)) ||
         profile?.ownerPubkey != null;
-    final subtitle = isAgent ? 'Direct message · AI agent' : 'Direct message';
+    final placement = isAgent && otherPubkey != null
+        ? ref.watch(agentPlacementProvider(otherPubkey)).asData?.value
+        : null;
+    final cloudStatus = agentHeaderStatus(placement);
+    final subtitle =
+        cloudStatus ??
+        (isAgent ? 'Direct message · AI agent' : 'Direct message');
     final tokens = context.mobileTokens;
     final typography = context.mobileTypography;
 
@@ -239,6 +245,8 @@ class _DmAppBarTitle extends ConsumerWidget {
         Text(
           subtitle,
           key: const ValueKey('dm-header-subtitle'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: typography.identityDetails.copyWith(color: tokens.muted),
         ),
       ],

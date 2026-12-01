@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import { waitForAnimations } from "../helpers/animations";
 import {
   openAgentProfilePanel,
-  openAgentsDirectoryView,
+  openCreateAgentDialog,
 } from "../helpers/agentWorkspace";
 import { installMockBridge, TEST_IDENTITIES } from "../helpers/bridge";
 import { selectSettingsSection } from "../helpers/settings";
@@ -35,8 +35,7 @@ async function openAiDefaultsSettings(page: import("@playwright/test").Page) {
  */
 async function openCreateDialog(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await openAgentsDirectoryView(page);
-  await page.getByTestId("agent-add-button").click();
+  await openCreateAgentDialog(page);
   await page.locator("#persona-display-name").fill("Test Agent");
 }
 
@@ -803,8 +802,7 @@ test.describe("global agent config screenshots", () => {
     await installMockBridge(page);
 
     await page.goto("/");
-    await openAgentsDirectoryView(page);
-    await page.getByTestId("agent-add-button").click();
+    await openCreateAgentDialog(page);
 
     await expect(page.getByTestId("persona-dialog-submit")).toBeDisabled({
       timeout: 10_000,
@@ -939,7 +937,6 @@ test.describe("global agent config screenshots", () => {
 
     // Agents route → profile panel deep link → Edit quick action.
     await page.goto("/");
-    await openAgentsDirectoryView(page);
     await openAgentProfilePanel(page, TEST_IDENTITIES.tyler.pubkey);
     await page.getByTestId("user-profile-edit-agent").click();
 
@@ -1023,7 +1020,6 @@ test.describe("global agent config screenshots", () => {
 
     // Agents route → profile panel deep link → Edit quick action.
     await page.goto("/");
-    await openAgentsDirectoryView(page);
     await openAgentProfilePanel(page, TEST_IDENTITIES.tyler.pubkey);
     await page.getByTestId("user-profile-edit-agent").click();
 

@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 // ⌘K / Ctrl+K behaviour around the composer:
 // - With composer text selected → open the link-edit dialog (the shortcut the
@@ -14,7 +15,7 @@ import { installMockBridge } from "../helpers/bridge";
 
 async function openGeneral(page: Page) {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 }
 

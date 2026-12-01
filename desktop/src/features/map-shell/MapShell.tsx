@@ -1,25 +1,17 @@
 import * as React from "react";
 import { useLocation } from "@tanstack/react-router";
-import { ChevronDown, LogOut, Menu, Power, Search } from "lucide-react";
+import { ChevronDown, LogOut, Menu, Search } from "lucide-react";
 import { toast } from "sonner";
 
 import { mapShellTrailForPath } from "@/app/topBarBreadcrumbs";
 import { mapCanvasTrailForHref } from "@/app/mapCanvasTrail";
-import {
-  companyMapWindowJobForRoute,
-  type CompanyMapOperationsWindowJob,
-  type CompanyMapWindowJob,
-} from "@/features/cofounder/companyMapJobRoutes";
-import { operationsMapWorkflows } from "@/features/cofounder/companyMapOperations";
+import { companyMapWindowJobForRoute } from "@/features/cofounder/companyMapJobRoutes";
 import { FUNCTION_DETAILS } from "@/features/cofounder/functions";
 import { useNeedsYouSummary } from "@/features/cofounder/needsYouSummary";
-import { usePlaybooksQuery } from "@/features/cofounder/playbookHooks";
 import {
   setCompanyMapOpenPart,
   useCompanyMapOpenPart,
 } from "@/features/cofounder/companyMapOpenPart";
-import { WorkspaceMark } from "@/features/communities/ui/WorkspaceMark";
-import { WorkspaceSwitcherMenu } from "@/features/communities/ui/WorkspaceSwitcherMenu";
 import type { Community } from "@/features/communities/types";
 import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
 import { ProfilePopover } from "@/features/profile/ui/ProfilePopover";
@@ -54,6 +46,15 @@ import {
   ChatsMenu,
   ChatsMenuContent,
 } from "./ChatsMenu";
+import { HeadingPlusButton } from "./ChatMenuParts";
+import type { ChannelRowActions } from "./ChatRowMenu";
+import { MapShellUpdateButton } from "./MapShellUpdateButton";
+import { useCommunityUnread } from "@/features/communities/useCommunityUnread";
+import {
+  OTHER_WORKSPACES_UNREAD_LABEL,
+  otherUnreadWorkspaceIds,
+} from "@/features/communities/workspaceUnread";
+import { MapWorkspaceSwitcher } from "./MapWorkspaceSwitcher";
 import "./MapShell.css";
 
 type MapShellProps = {
@@ -62,8 +63,6 @@ type MapShellProps = {
   currentChannelId: string | null;
   currentPubkey?: string;
   fallbackDisplayName?: string;
-  homeBadgeCount: number;
-  onActivity: () => void;
   onBrowseChannels: () => void;
   onClients: () => void;
   onCopyWorkspaceLink: () => void;
@@ -72,6 +71,8 @@ type MapShellProps = {
   onCreateWorkspace: () => void;
   onGoHome: () => void;
   onInvitePeople: () => void;
+  /** The "+" beside Chats opens the new-message page. */
+  onNewMessage: () => void;
   onJoinWorkspace: () => void;
   onOpenChannel: (channelId: string) => void;
   onOpenResult: (hit: SearchHit, query: string) => void;
@@ -79,8 +80,11 @@ type MapShellProps = {
   onOpenSettings: (section?: SettingsSection) => void;
   onOpenUser?: (user: UserSearchResult) => void | Promise<void>;
   onOpenWhatsAppContact: (channelId: string, waId: string) => void;
+  /** Take a direct chat out of the person's chats; resolves `false` when it failed. */
+  onRemoveChat?: (channelId: string) => Promise<boolean>;
   onOpenWorkspaceSettings: () => void;
-  onPower: () => void;
+  /** Mute, star and read state of channels and chats. */
+  rowActions: ChannelRowActions;
   onSendFeedback?: () => void;
   onSetPresenceStatus: (status: PresenceStatus) => void;
   onSetUserStatus: (status: UserStatusInput) => void;
@@ -97,12 +101,6 @@ type MapShellProps = {
   unreadChannelCounts: ReadonlyMap<string, number>;
   workspaces: Community[];
 };
-
-function isOperationsMapWindowJob(
-  job: CompanyMapWindowJob | null,
-): job is CompanyMapOperationsWindowJob {
-  return job !== null && "kind" in job;
-}
 
 function MapMark({ activePart }: { activePart?: string }) {
   const partFill = (part: string, inactiveToken: string) =>
@@ -157,23 +155,6 @@ function MapMark({ activePart }: { activePart?: string }) {
   );
 }
 
-function ActivityBellIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="2.1"
-      viewBox="0 0 24 24"
-    >
-      <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" />
-      <path d="M10 20.5a2 2 0 0 0 4 0" />
-    </svg>
-  );
-}
-
 function NeedYouButton({
   count,
   onClick,
@@ -206,7 +187,6 @@ function AccountMenu({
   currentPubkey,
   fallbackDisplayName,
   onOpenSettings,
-  onPower,
   onSendFeedback,
   onSetPresenceStatus,
   onSetUserStatus,
@@ -220,7 +200,6 @@ function AccountMenu({
   | "currentPubkey"
   | "fallbackDisplayName"
   | "onOpenSettings"
-  | "onPower"
   | "onSendFeedback"
   | "onSetPresenceStatus"
   | "onSetUserStatus"
@@ -266,19 +245,6 @@ function AccountMenu({
   }, []);
   const extraMenuItems = (
     <>
-      <button
-        className="pm-row"
-        data-testid="map-shell-power"
-        onClick={() => {
-          setOpen(false);
-          window.requestAnimationFrame(onPower);
-        }}
-        role="menuitem"
-        type="button"
-      >
-        <Power className="size-[1.125rem]" />
-        <span className="pm-row-label">Power</span>
-      </button>
       <button
         className="pm-row"
         data-testid="map-shell-signout"
@@ -347,8 +313,6 @@ export function MapShell({
   currentChannelId,
   currentPubkey,
   fallbackDisplayName,
-  homeBadgeCount,
-  onActivity,
   onBrowseChannels,
   onClients,
   onCopyWorkspaceLink,
@@ -364,8 +328,9 @@ export function MapShell({
   onOpenSettings,
   onOpenUser,
   onOpenWhatsAppContact,
+  onRemoveChat,
+  rowActions,
   onOpenWorkspaceSettings,
-  onPower,
   onSendFeedback,
   onSetPresenceStatus,
   onSetUserStatus,
@@ -373,6 +338,7 @@ export function MapShell({
   onSwitchWorkspace,
   onTeam,
   onNeedsYou,
+  onNewMessage,
   presenceStatus,
   isPresencePending,
   profile,
@@ -399,46 +365,30 @@ export function MapShell({
       location.pathname,
       location.search as Record<string, unknown>,
     );
-  const operationsMapWindowJob = isOperationsMapWindowJob(mapWindowJob)
-    ? mapWindowJob
-    : null;
-  const playbooksQuery = usePlaybooksQuery(Boolean(operationsMapWindowJob));
-  const operationsWorkflows = React.useMemo(
-    () =>
-      operationsMapWorkflows({
-        jobs: playbooksQuery.data?.jobs ?? [],
-        playbooks: playbooksQuery.data?.playbooks ?? [],
-      }),
-    [playbooksQuery.data],
+  // A profile panel docked over the map is a screen of its own: the bar shows
+  // the Map button and a crumb, and Map closes the panel.
+  const profileOpen =
+    mapHomeRoute &&
+    typeof (location.search as Record<string, unknown>).profile === "string" &&
+    (location.search as Record<string, unknown>).profile !== "";
+  const isHome = mapHomeRoute && openMapPart === null && !profileOpen;
+  // One observer for the other workspaces, above the home / not-home switch,
+  // so every screen shares one state and one poll loop.
+  const { unreadByCommunity } = useCommunityUnread(
+    workspaces,
+    activeWorkspace?.id ?? null,
   );
-  const mapWorkflow = operationsMapWindowJob?.playbookId
-    ? (operationsWorkflows.find(
-        (workflow) => workflow.playbookId === operationsMapWindowJob.playbookId,
-      ) ?? null)
-    : null;
-  const isHome = mapHomeRoute && openMapPart === null;
+  const otherUnreadIds = otherUnreadWorkspaceIds(
+    workspaces,
+    activeWorkspace?.id ?? null,
+    unreadByCommunity,
+  );
+  const otherHasUnread = otherUnreadIds.size > 0;
   const activeChannel = channels.find(
     (channel) => channel.id === currentChannelId,
   );
-  const trail = operationsMapWindowJob
-    ? {
-        part: "Operations",
-        workflow:
-          mapWorkflow?.title ??
-          (operationsMapWindowJob.kind === "add-workflow"
-            ? "New workflow"
-            : "Workflow"),
-        ...(operationsMapWindowJob.kind === "step"
-          ? {
-              step:
-                mapWorkflow?.steps.find(
-                  (step) => step.stepId === operationsMapWindowJob.stepId,
-                )?.title ?? "Step",
-            }
-          : operationsMapWindowJob.kind === "add-step"
-            ? { step: "Add a step" }
-            : {}),
-      }
+  const trail = profileOpen
+    ? { screen: "Profile" }
     : mapWindowJob
       ? {
           part: FUNCTION_DETAILS[mapWindowJob.functionId].name,
@@ -453,14 +403,11 @@ export function MapShell({
             channelName: activeChannel?.name,
           });
   const activePart = trail && "part" in trail ? trail.part : undefined;
-  const workspaceName = activeWorkspace?.name ?? "No workspace";
-  const workspaceInitial =
-    workspaceName.trim().slice(0, 1).toUpperCase() || "C";
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const handleMapClick = React.useCallback(() => {
     setCompanyMapOpenPart(null);
-    if (!mapHomeRoute) onGoHome();
-  }, [mapHomeRoute, onGoHome]);
+    if (!mapHomeRoute || profileOpen) onGoHome();
+  }, [mapHomeRoute, onGoHome, profileOpen]);
   const profileMenu = (
     <AccountMenu
       currentPubkey={currentPubkey}
@@ -468,7 +415,6 @@ export function MapShell({
       isPresencePending={isPresencePending}
       onClearUserStatus={onClearUserStatus}
       onOpenSettings={onOpenSettings}
-      onPower={onPower}
       onSendFeedback={onSendFeedback}
       onSetPresenceStatus={onSetPresenceStatus}
       onSetUserStatus={onSetUserStatus}
@@ -486,6 +432,10 @@ export function MapShell({
     unreadChannelCounts,
     onOpenChannel,
     onOpenWhatsAppContact,
+    onRemoveChat,
+    onBrowseChannels,
+    onNewMessage,
+    rowActions,
   };
 
   return (
@@ -496,7 +446,7 @@ export function MapShell({
     >
       <div className="map-shell-left">
         {isHome ? (
-          <WorkspaceSwitcherMenu
+          <MapWorkspaceSwitcher
             activeWorkspace={activeWorkspace}
             onCopyWorkspaceLink={onCopyWorkspaceLink}
             onCreateWorkspace={onCreateWorkspace}
@@ -504,49 +454,13 @@ export function MapShell({
             onJoinWorkspace={onJoinWorkspace}
             onOpenWorkspaceSettings={onOpenWorkspaceSettings}
             onSwitchWorkspace={onSwitchWorkspace}
-            renderTrigger={({ open }) => (
-              <button
-                aria-expanded={open}
-                aria-haspopup="dialog"
-                aria-label={`Switch workspace, current workspace ${workspaceName}`}
-                className="map-shell-company-trigger"
-                data-testid="map-shell-company"
-                type="button"
-              >
-                <WorkspaceMark
-                  className="map-shell-company-mark"
-                  communityIconFit="contain"
-                  communityId={activeWorkspace?.id}
-                  dataTestId="map-shell-company-mark"
-                  fallbackContent={<span>{workspaceInitial}</span>}
-                  imageFit="contain"
-                  name={workspaceName}
-                  relayUrl={activeWorkspace?.relayUrl}
-                />
-                <span className="map-shell-company-name">{workspaceName}</span>
-              </button>
-            )}
-            renderWorkspaceMark={(workspace) => (
-              <WorkspaceMark
-                className="map-shell-workspace-choice-mark"
-                communityIconFit="contain"
-                communityId={workspace.id}
-                fallbackContent={
-                  <span>
-                    {workspace.name.trim().slice(0, 1).toUpperCase() || "C"}
-                  </span>
-                }
-                imageFit="contain"
-                name={workspace.name}
-                relayUrl={workspace.relayUrl}
-              />
-            )}
+            unreadWorkspaceIds={otherUnreadIds}
             workspaces={workspaces}
           />
         ) : (
           <>
             <button
-              aria-label="Company map"
+              aria-label={`Company map${otherHasUnread ? `, ${OTHER_WORKSPACES_UNREAD_LABEL}` : ""}`}
               className="map-shell-map-button"
               data-testid="map-shell-map-button"
               onClick={handleMapClick}
@@ -555,6 +469,12 @@ export function MapShell({
               <MapMark activePart={activePart} />
               <span>Map</span>
               <ChevronDown aria-hidden="true" className="size-3.5" />
+              {otherHasUnread ? (
+                <span
+                  className="map-shell-unread-dot map-shell-unread-dot-map"
+                  data-testid="map-shell-map-unread-dot"
+                />
+              ) : null}
             </button>
             {trail ? (
               <nav
@@ -562,33 +482,7 @@ export function MapShell({
                 className="map-shell-trail"
                 data-testid="map-shell-trail"
               >
-                {"part" in trail && "workflow" in trail ? (
-                  <>
-                    <span className="map-shell-trail-part">{trail.part}</span>
-                    <span
-                      aria-hidden="true"
-                      className="map-shell-trail-separator"
-                    >
-                      /
-                    </span>
-                    <span className="map-shell-trail-job">
-                      {trail.workflow}
-                    </span>
-                    {trail.step ? (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          className="map-shell-trail-separator"
-                        >
-                          /
-                        </span>
-                        <span className="map-shell-trail-job">
-                          {trail.step}
-                        </span>
-                      </>
-                    ) : null}
-                  </>
-                ) : "part" in trail ? (
+                {"part" in trail ? (
                   <>
                     <span className="map-shell-trail-part">{trail.part}</span>
                     <span
@@ -644,22 +538,12 @@ export function MapShell({
             variant="icon"
           />
         </div>
-        <button
-          aria-label="Activity"
-          className="map-shell-icon-button"
-          data-testid="map-shell-activity"
-          onClick={onActivity}
-          type="button"
-        >
-          <ActivityBellIcon />
-          {homeBadgeCount > 0 ? (
-            <span aria-hidden="true" className="map-shell-bell-dot" />
-          ) : null}
-        </button>
+        <MapShellUpdateButton />
         <NeedYouButton count={needsYouTotal} onClick={onNeedsYou} />
         {profileMenu}
       </div>
       <div className="map-shell-mobile-actions">
+        <MapShellUpdateButton />
         <NeedYouButton count={needsYouTotal} onClick={onNeedsYou} />
         <button
           aria-expanded={mobileMenuOpen}
@@ -705,15 +589,6 @@ export function MapShell({
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  onActivity();
-                }}
-                type="button"
-              >
-                Activity
-              </button>
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
                   onOpenSearch();
                 }}
                 type="button"
@@ -725,12 +600,23 @@ export function MapShell({
                 Search
               </button>
             </nav>
-            <h2 className="map-shell-group-heading">Channels</h2>
+            <div className="map-shell-group-heading-row">
+              <h2 className="map-shell-group-heading">Channels</h2>
+              <HeadingPlusButton
+                label="Browse channels"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onBrowseChannels();
+                }}
+                testId="map-shell-channels-plus"
+              />
+            </div>
             <div className="map-shell-mobile-channels">
               <ChannelsMenuContent
                 channels={channels}
                 currentPubkey={currentPubkey}
                 hideDefaultGroupHeading
+                rowActions={rowActions}
                 onOpenChannel={(channelId) => {
                   setMobileMenuOpen(false);
                   onOpenChannel(channelId);
@@ -739,10 +625,21 @@ export function MapShell({
                 unreadChannelIds={unreadChannelIds}
               />
             </div>
-            <h2 className="map-shell-group-heading">Chats</h2>
+            <div className="map-shell-group-heading-row">
+              <h2 className="map-shell-group-heading">Chats</h2>
+              <HeadingPlusButton
+                label="New message"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onNewMessage();
+                }}
+                testId="map-shell-chats-plus"
+              />
+            </div>
             <div className="map-shell-mobile-chats">
               <ChatsMenuContent
                 {...chatProps}
+                onNewMessage={undefined}
                 onOpenChannel={(channelId) => {
                   setMobileMenuOpen(false);
                   onOpenChannel(channelId);

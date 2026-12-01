@@ -93,7 +93,14 @@ const NEST_AGENTS_VERSION: u32 = 8;
 /// Version 24 adds the Lists, campaigns and templates section (`colony lists`,
 /// `colony campaigns`, `colony whatsapp templates get`, `batch create --list`).
 /// Version 26 makes Open Design the default visual workflow for every runtime.
-const NEST_SKILL_VERSION: u32 = 26;
+/// Version 27 adds taking approved WhatsApp messages out of the queue
+/// (`colony whatsapp queue`, `queue remove`), only on the owner's word.
+/// Version 28 adds handing a lead over for its call (`colony whatsapp stage
+/// <number> ready_to_call`, `colony whatsapp closers`): only a person gets a call.
+/// Version 29 adds the Website design section (`colony whatsapp design next`, `host-next`).
+/// Version 30 puts the whole design and hosting workflow in it (self-check, research, real
+/// photos, one fluid page, static site from the canvas, `~/.colony/site-host.json`).
+const NEST_SKILL_VERSION: u32 = 30;
 
 /// Prefix of the line that opens the managed section of AGENTS.md. Agents read
 /// this line, so it carries the product name.
@@ -1071,3 +1078,5 @@ mod tests;
 mod visual_work_skill_tests;
 #[cfg(test)]
 mod web_task_rules_tests;
+#[cfg(test)]
+mod website_design_skill_tests;

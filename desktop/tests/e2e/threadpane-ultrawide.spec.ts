@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { TEST_IDENTITIES, installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 // Ultrawide viewport: 3440px is a common 21:9 monitor width.
 const ULTRAWIDE = { width: 3440, height: 1440 };
@@ -63,7 +64,7 @@ async function emitMockReply(
 
 async function openThread(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForMockLiveSubscription(page, "general");
 

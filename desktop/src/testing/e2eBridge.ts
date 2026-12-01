@@ -23,6 +23,8 @@ import {
   KIND_COFOUNDER_LEAD_HEAD,
   KIND_COMPANY_JOB_ACTION,
   KIND_COMPANY_JOB_HEAD,
+  KIND_AGENT_PLACEMENT_ACTION,
+  KIND_AGENT_PLACEMENT_HEAD,
 } from "@/shared/constants/kinds";
 import {
   KIND_COMPANY_ACCESS_ACTION,
@@ -277,6 +279,8 @@ export type MockManagedAgentSeed = {
   relayUrl?: string;
   pubkey: string;
   name: string;
+  /** Who owns the agent's profile. Defaults to the default mock identity. */
+  ownerPubkey?: string;
   about?: string | null;
   avatarUrl?: string | null;
   /** Generate a shipped coloured ant when a fixture does not supply an image. */
@@ -439,6 +443,25 @@ export type MockCofounderLeadStatus = {
   attempts: number;
   since: number;
   updatedAt: number;
+};
+
+/** One relay-signed placement head (kind 30682) of the cloud agents fixture. */
+export type MockAgentPlacement = {
+  agent: string;
+  owner: string;
+  home: "mac" | "cloud";
+  generation: number;
+  cloudReady: boolean;
+  configVersion?: number;
+  cloudModel?: string | null;
+  status?:
+    | "asleep"
+    | "waking"
+    | "working"
+    | "failed"
+    | "outOfCredit"
+    | "notCloudReady"
+    | null;
 };
 
 export type MockCompanyFunctionHead = {
@@ -757,6 +780,8 @@ type E2eConfig = {
     referenceWorkspaceOutreachBoard?: boolean;
     /** Seed durable outreach-status examples for list-status interaction tests. */
     referenceWorkspaceOutreachStatusBoard?: boolean;
+    /** Seed isolated Lists examples for the messaged-count proof. */
+    referenceWorkspaceListMessaged?: boolean;
     /** Use the approved Sales and Outreach sidebar for outreach UI boards. */
     referenceWorkspaceOutreachSidebar?: boolean;
     /** Limit global people search to explicitly seeded board identities. */
@@ -902,7 +927,6 @@ type E2eConfig = {
     updateManagedAgentDelayMs?: number;
     /** Channel records used only to reproduce frozen visual reference data. */
     visualChannels?: VisualChannelSeed[];
-    agentUsageSeries?: import("@/shared/api/tauriArchive").AgentUsageSeries;
     agentSubscriptionUsage?:
       | import("@/shared/api/tauriArchive").AgentSubscriptionUsage
       | null;
@@ -1023,6 +1047,9 @@ type E2eConfig = {
     /** Reject `clear_pending_navigation_deep_links` with this message. */
     clearPendingNavigationDeepLinksError?: string;
     openDmDelayMs?: number;
+    /** Reject `open_dm` with this message, as a relay that cannot start a
+     *  direct chat does in the real app. */
+    openDmError?: string;
     sendMessageDelayMs?: number;
     /** Delay (ms) for `start_managed_agent` so e2e tests can switch the
      *  community mid-startup and observe the fail-closed scope check.
@@ -1199,6 +1226,13 @@ type E2eConfig = {
     /** Reject company work tracking action publishes in order, then accept them. */
     companyWorkTrackingActionErrors?: string[];
     oaOwnerIsMe?: boolean;
+    /**
+     * What the read-only observer (other workspaces' unread) finds, keyed by
+     * relay URL: one channel the user belongs to, and whether it holds an
+     * unread mention. Only the observer's own history requests are answered
+     * from this; the app's own sockets are unaffected.
+     */
+    observedWorkspaces?: Record<string, { channelId: string; unread: boolean }>;
     /** Whether the mock relay advertises NIP-43 membership support. Defaults to false. */
     relayRequiresMembership?: boolean;
     /** NIP-11 extensions exposed by the mock relay to capability-gated UI. */
@@ -1213,6 +1247,10 @@ type E2eConfig = {
     }>;
     /** Relay-signed co-founder heads used by the co-founder UI E2E fixture. */
     cofounderSettings?: MockCofounderSettings;
+    /** Reject successive co-founder settings reads in order, then answer. */
+    cofounderSettingsReadErrors?: string[];
+    /** Hold successive co-founder settings reads for this long (ms), then answer. */
+    cofounderSettingsReadDelaysMs?: number[];
     /** Relay-signed kind 30680 wake status used by Scout setup E2E coverage. */
     companyLeadStatus?: MockCofounderLeadStatus | null;
     companyFunctionHeads?: MockCompanyFunctionHead[];
@@ -1383,6 +1421,16 @@ type E2eConfig = {
     };
     /** Native credits flag; default OFF in browser fixtures too. */
     colonyCreditsGatewayEnabled?: boolean;
+    /** Relay-signed agent placement heads (kind 30682); flips mutate them. */
+    agentPlacements?: MockAgentPlacement[];
+    /** What the relay says about cloud agents; absent means switched off. */
+    cloudCapabilities?: {
+      enabled: boolean;
+      allowed: boolean;
+      maxPerAccount: number;
+      models: string[];
+      defaultModel: string | null;
+    };
     /** Explicit owner-only agent-access capability; independent of baked defaults. */
     ownerOnlyAccessBuild?: boolean;
     /** File-layer config returned by runtime id. */
@@ -1942,6 +1990,8 @@ type MockFilter = {
 type MockSocket = {
   handler: WsHandler;
   subscriptions: Map<string, MockSubscription>;
+  /** The relay URL the socket was opened for. */
+  url?: string;
 };
 
 const REFERENCE_BUSINESS_COMMAND_KINDS = new Set([
@@ -2276,6 +2326,8 @@ declare global {
     __BUZZ_E2E_UNSUPPORTED_PROJECT_ANNOUNCEMENTS__?: boolean;
     /** Project event kinds accepted once but reported as failed to test lost acknowledgements. */
     __BUZZ_E2E_FAIL_PROJECT_EVENT_ACK_KINDS__?: number[];
+    /** Makes the next request to hide a direct chat fail, once. */
+    __BUZZ_E2E_FAIL_HIDE_DM_ONCE__?: boolean;
     /** Reject business commands once to exercise conflict and permission UI. */
     __BUZZ_E2E_REJECT_BUSINESS_RECORD_EVENTS__?: Array<{
       kind: number;
@@ -3703,7 +3755,10 @@ function resetMockManagedAgents(config?: E2eConfig) {
       avatar_url: mockManagedAgentAvatarUrl(seed),
       about: seed.about ?? null,
       nip05_handle: null,
-      owner_pubkey: MOCK_IDENTITY_PUBKEY,
+      // The default identity owns it unless the spec says who does. A spec that signs in as
+      // somebody else must say so, or it sees its own employee labelled as another
+      // person's ("Mina (Morgan)").
+      owner_pubkey: seed.ownerPubkey ?? MOCK_IDENTITY_PUBKEY,
       is_agent: true,
       has_profile_event: true,
     });
@@ -6077,7 +6132,9 @@ function applyReferenceWorkspace(config: E2eConfig): void {
   }
   const withoutSales = config.mock?.referenceWorkspaceWithoutSales === true;
   const whatsappGuesthouses = config.mock?.whatsappGuesthouses === true;
-  const outreachBoard = config.mock?.referenceWorkspaceOutreachBoard === true;
+  const listMessaged = config.mock?.referenceWorkspaceListMessaged === true;
+  const outreachBoard =
+    config.mock?.referenceWorkspaceOutreachBoard === true || listMessaged;
   const outreachMentionBoard =
     config.mock?.referenceWorkspaceOutreachMentionBoard === true;
   const outreachSidebar =
@@ -6237,9 +6294,10 @@ function applyReferenceWorkspace(config: E2eConfig): void {
     for (const event of referenceSalesRecordEvents(self, communityId, {
       longLeadNames: config.mock?.referenceWorkspaceLongLeadNames === true,
       whatsappGuesthouses: config.mock?.whatsappGuesthouses === true,
-      outreachBoard: config.mock?.referenceWorkspaceOutreachBoard === true,
+      outreachBoard,
       outreachStatusBoard:
         config.mock?.referenceWorkspaceOutreachStatusBoard === true,
+      listMessaged,
       outreachMentionBoard:
         config.mock?.referenceWorkspaceOutreachMentionBoard === true,
       restaurantsBoard:
@@ -7296,6 +7354,128 @@ function filterMockCofounderHeads(filter: MockFilter): RelayEvent[] {
     .slice(0, filter.limit ?? 20);
 }
 
+function mockPlacementHead(placement: MockAgentPlacement): RelayEvent {
+  return createSignedMockCompanyHead(
+    KIND_AGENT_PLACEMENT_HEAD,
+    {
+      schema: 1,
+      agent: placement.agent,
+      owner: placement.owner,
+      home: placement.home,
+      generation: placement.generation,
+      cloudReady: placement.cloudReady,
+      configVersion: placement.configVersion ?? 1,
+      cloudModel: placement.cloudModel ?? null,
+      status:
+        placement.home === "cloud"
+          ? (placement.status ?? "asleep")
+          : placement.status === "notCloudReady"
+            ? "notCloudReady"
+            : null,
+      updatedAt: Math.floor(Date.now() / 1000),
+    },
+    placement.agent,
+  );
+}
+
+function filterMockAgentPlacements(filter: MockFilter): RelayEvent[] {
+  const placements = getConfig()?.mock?.agentPlacements ?? [];
+  const authors = filter.authors?.map((author) => author.toLowerCase());
+  const dTags = filter["#d"];
+  return placements
+    .map(mockPlacementHead)
+    .filter((event) => !authors || authors.includes(event.pubkey.toLowerCase()))
+    .filter(
+      (event) =>
+        !dTags ||
+        event.tags.some((tag) => tag[0] === "d" && dTags.includes(tag[1])),
+    )
+    .slice(0, filter.limit ?? 20);
+}
+
+/**
+ * The relay's placement broker, as far as the desktop can tell: owner only,
+ * compare-and-swap on the generation, the beta cap on cloud agents, and
+ * `notCloudReady` for an agent with no uploaded key. A flip mutates the mock
+ * head so the next read shows it.
+ */
+function acceptMockAgentPlacementAction(
+  socket: MockSocket,
+  event: RelayEvent,
+  config: E2eConfig | undefined,
+) {
+  const reject = (message: string) =>
+    sendWsText(socket.handler, ["OK", event.id, false, message]);
+  const mock = config?.mock;
+  if (!mock || !verifyEvent(event)) {
+    reject("invalid: placement action signature or mock relay is invalid.");
+    return;
+  }
+  let action: {
+    agent?: string;
+    op?: string;
+    home?: string;
+    expectedGeneration?: number;
+    cloudModel?: string | null;
+  };
+  try {
+    action = JSON.parse(event.content) as typeof action;
+  } catch {
+    reject("invalid: placement action is not JSON.");
+    return;
+  }
+  mock.agentPlacements ??= [];
+  const placements = mock.agentPlacements;
+  const current = placements.find(
+    (placement) => placement.agent === action.agent?.toLowerCase(),
+  );
+  if (!current) {
+    reject("invalid: unknown agent.");
+    return;
+  }
+  if (current.owner.toLowerCase() !== event.pubkey.toLowerCase()) {
+    reject("restricted: only the agent's owner can move it.");
+    return;
+  }
+  if (action.expectedGeneration !== current.generation) {
+    reject("rejected: generation_conflict");
+    return;
+  }
+  if (action.op === "retryWake") {
+    current.status = "waking";
+    current.generation += 1;
+  } else if (action.op === "setCloudModel") {
+    current.cloudModel = action.cloudModel ?? null;
+    current.generation += 1;
+  } else if (action.op === "setHome" && action.home === "cloud") {
+    if (!current.cloudReady) {
+      current.status = "notCloudReady";
+      sendWsText(socket.handler, ["OK", event.id, true, ""]);
+      return;
+    }
+    const max = mock.cloudCapabilities?.maxPerAccount ?? 2;
+    const inCloud = placements.filter(
+      (placement) =>
+        placement.owner === current.owner && placement.home === "cloud",
+    ).length;
+    if (inCloud >= max) {
+      reject(`rejected: cloud_limit:${max}`);
+      return;
+    }
+    current.home = "cloud";
+    current.status = "asleep";
+    current.generation += 1;
+  } else if (action.op === "setHome" && action.home === "mac") {
+    current.home = "mac";
+    current.status = null;
+    current.generation += 1;
+  } else {
+    reject("invalid: placement action has an unsupported shape.");
+    return;
+  }
+  sendWsText(socket.handler, ["OK", event.id, true, ""]);
+}
+
 function filterMockCompanyLeadStatus(filter: MockFilter): RelayEvent[] {
   const status = getConfig()?.mock?.companyLeadStatus;
   if (!status) return [];
@@ -7585,6 +7765,11 @@ function acceptMockCompanyAccessAction(
     return;
   }
   if (!mock.companyAccessRecords) mock.companyAccessRecords = [];
+  const slotHireError = mockSlotHireActionError(event, mock);
+  if (slotHireError) {
+    reject(slotHireError);
+    return;
+  }
   const error = applyMockAccessAction(
     mock.companyAccessRecords,
     event.content,
@@ -7597,6 +7782,77 @@ function acceptMockCompanyAccessAction(
     return;
   }
   sendWsText(socket.handler, ["OK", event.id, true, ""]);
+}
+
+/** Mirrors the relay checks that need both access and hire-head mock state. */
+function mockSlotHireActionError(
+  event: RelayEvent,
+  mock: NonNullable<E2eConfig["mock"]>,
+): string | null {
+  let action: {
+    op?: unknown;
+    hireId?: unknown;
+    function?: unknown;
+  };
+  try {
+    action = JSON.parse(event.content) as {
+      op?: unknown;
+      hireId?: unknown;
+      function?: unknown;
+    };
+  } catch {
+    return null;
+  }
+  if (action.op !== "slot_hire_set") return null;
+  if (
+    typeof action.hireId !== "string" ||
+    typeof action.function !== "string"
+  ) {
+    return "invalid: slot_hire_set needs hireId and function.";
+  }
+  if (
+    !["sales", "operations", "customer_success", "finance", "brand"].includes(
+      action.function,
+    )
+  ) {
+    return "invalid: slot_hire_set needs hireId and function.";
+  }
+  const current = filterMockCompanyHireHeads({
+    kinds: [KIND_HIRE_HEAD],
+    "#d": [`company:hire:${action.hireId.toLowerCase()}`],
+    limit: 2,
+  })[0];
+  if (!current) return "conflict: that hire does not exist";
+  let head: { status?: unknown; proposedByPubkey?: unknown };
+  try {
+    head = JSON.parse(current.content) as {
+      status?: unknown;
+      proposedByPubkey?: unknown;
+    };
+  } catch {
+    return "invalid: current hire head is malformed";
+  }
+  const isAdmin =
+    mock.relayRole === undefined ||
+    mock.relayRole === "owner" ||
+    mock.relayRole === "admin";
+  if (
+    !isAdmin &&
+    (typeof head.proposedByPubkey !== "string" ||
+      head.proposedByPubkey.toLowerCase() !== event.pubkey.toLowerCase())
+  ) {
+    return "restricted: only the owner, an admin or the proposer of the hire can choose its slot";
+  }
+  if (head.status !== "proposed" && head.status !== "awaiting_founder") {
+    return "conflict: the slot can only be chosen while the hire is waiting for a decision";
+  }
+  const occupied = mock.companyFunctionHeads?.find(
+    (candidate) => candidate.function === action.function,
+  );
+  if (occupied?.state === "filled") {
+    return "conflict: that slot already has a lead; clear it before hiring into it";
+  }
+  return null;
 }
 
 function filterMockCompanyFunctionHeads(filter: MockFilter): RelayEvent[] {
@@ -10762,13 +11018,19 @@ function acceptMockHireAction(
       head.status = "hired";
       head.introductionEventId = action.introductionEventId;
     } else if (action.action === "deny") {
-      if (status !== "proposed" && status !== "awaiting_founder") {
+      if (
+        status !== "proposed" &&
+        status !== "awaiting_founder" &&
+        status !== "approved"
+      ) {
         reject("conflict: hire cannot be denied in its current state");
         return;
       }
       head.status = "denied";
       if (typeof action.reason === "string") head.denialReason = action.reason;
       delete head.founderApprovalReason;
+      delete head.employeePubkey;
+      delete head.introductionEventId;
     } else {
       reject("invalid: hire action type is unsupported");
       return;
@@ -11186,12 +11448,10 @@ function acceptMockToolPermissionAction(
   sendWsText(socket.handler, ["OK", event.id, true, ""]);
 }
 
-function emitMockHistory(
-  socket: MockSocket,
-  subId: string,
+function mockHistoryEvents(
   channelIds: string[],
   filter: MockFilter,
-) {
+): RelayEvent[] {
   const events = channelIds
     .flatMap((channelId) => [
       ...getMockMessageStore(channelId),
@@ -11252,9 +11512,26 @@ function emitMockHistory(
       (left, right) =>
         left.created_at - right.created_at || left.id.localeCompare(right.id),
     );
+  return events;
+}
+
+function emitMockHistory(
+  socket: MockSocket,
+  subId: string,
+  requests: ReadonlyArray<{ channelIds: string[]; filter: MockFilter }>,
+) {
+  const events = new Map<string, RelayEvent>();
+  for (const { channelIds, filter } of requests) {
+    for (const event of mockHistoryEvents(channelIds, filter)) {
+      events.set(event.id, event);
+    }
+  }
 
   const emit = () => {
-    for (const event of events) {
+    for (const event of [...events.values()].sort(
+      (left, right) =>
+        left.created_at - right.created_at || left.id.localeCompare(right.id),
+    )) {
       sendWsText(socket.handler, ["EVENT", subId, event]);
     }
     sendWsText(socket.handler, ["EOSE", subId]);
@@ -16938,6 +17215,7 @@ async function handleOpenDm(
   if (delayMs > 0) {
     await new Promise((resolve) => window.setTimeout(resolve, delayMs));
   }
+  if (config?.mock?.openDmError) throw new Error(config.mock.openDmError);
   // After the injected delay, like the real command's post-await check: a
   // caller-captured tenant scope and signer identity must still match the
   // active community/identity.
@@ -17035,6 +17313,10 @@ async function handleHideDm(
   args: { channelId: string },
   config: E2eConfig | undefined,
 ) {
+  if (window.__BUZZ_E2E_FAIL_HIDE_DM_ONCE__) {
+    window.__BUZZ_E2E_FAIL_HIDE_DM_ONCE__ = false;
+    throw new Error("The relay did not hide the chat.");
+  }
   const identity = getIdentity(config);
   if (!identity) {
     const index = mockChannels.findIndex(
@@ -20648,7 +20930,7 @@ async function connectRealSocket(args: { url?: string; onMessage: unknown }) {
   });
 }
 
-async function connectMockSocket(args: { onMessage: unknown }) {
+async function connectMockSocket(args: { onMessage: unknown; url?: string }) {
   relayWebsocketConnectAttemptStarts.push(Date.now());
   if (mockWebsocketUnavailable) {
     throw new Error("mock relay unavailable");
@@ -20668,6 +20950,7 @@ async function connectMockSocket(args: { onMessage: unknown }) {
   mockSockets.set(wsId, {
     handler,
     subscriptions: new Map(),
+    url: args.url,
   });
 
   if (getConfig()?.mock?.websocketAuthBeforeConnectResolves) {
@@ -20702,6 +20985,44 @@ async function sendToRealSocket(args: {
   if (args.message?.type === "Text") {
     socket.send(args.message.data ?? "");
   }
+}
+
+/** The relay's answers to the read-only observer's queries for one workspace. */
+function observedWorkspaceEvents(
+  filter: MockFilter,
+  observed: { channelId: string; unread: boolean },
+): RelayEvent[] {
+  const other = "b".repeat(64);
+  if (filter.kinds?.includes(39002)) {
+    return [
+      createMockEvent(39002, "", [
+        ["d", observed.channelId],
+        ["p", MOCK_IDENTITY_PUBKEY],
+      ]),
+    ];
+  }
+  if (filter.kinds?.includes(39000)) {
+    return [
+      createMockEvent(39000, "", [
+        ["d", observed.channelId],
+        ["name", "general"],
+      ]),
+    ];
+  }
+  if (observed.unread && filter["#h"]?.includes(observed.channelId)) {
+    return [
+      createMockEvent(
+        KIND_STREAM_MESSAGE,
+        "hello from the other workspace",
+        [
+          ["h", observed.channelId],
+          ["p", MOCK_IDENTITY_PUBKEY],
+        ],
+        other,
+      ),
+    ];
+  }
+  return [];
 }
 
 function sendToMockSocket(args: {
@@ -20805,6 +21126,18 @@ function sendToMockSocket(args: {
     }
 
     const filter = rest[1] as MockFilter;
+    const observed =
+      subId.startsWith("observer-history-") && socket.url
+        ? getConfig()?.mock?.observedWorkspaces?.[socket.url]
+        : undefined;
+    if (observed) {
+      for (const event of observedWorkspaceEvents(filter, observed)) {
+        sendWsText(socket.handler, ["EVENT", subId, event]);
+      }
+      sendWsText(socket.handler, ["EOSE", subId]);
+      return;
+    }
+
     if (filter.kinds?.includes(13534)) {
       sendWsText(socket.handler, [
         "EVENT",
@@ -21023,7 +21356,26 @@ function sendToMockSocket(args: {
     }
 
     if (filter.kinds?.includes(KIND_COFOUNDER_HEAD)) {
-      for (const event of filterMockCofounderHeads(filter)) {
+      const readError = getConfig()?.mock?.cofounderSettingsReadErrors?.shift();
+      const readDelayMs =
+        getConfig()?.mock?.cofounderSettingsReadDelaysMs?.shift() ?? 0;
+      const answer = () => {
+        if (readError) {
+          sendWsText(socket.handler, ["CLOSED", subId, readError]);
+          return;
+        }
+        for (const event of filterMockCofounderHeads(filter)) {
+          sendWsText(socket.handler, ["EVENT", subId, event]);
+        }
+        sendWsText(socket.handler, ["EOSE", subId]);
+      };
+      if (readDelayMs > 0) window.setTimeout(answer, readDelayMs);
+      else answer();
+      return;
+    }
+
+    if (filter.kinds?.includes(KIND_AGENT_PLACEMENT_HEAD)) {
+      for (const event of filterMockAgentPlacements(filter)) {
         sendWsText(socket.handler, ["EVENT", subId, event]);
       }
       sendWsText(socket.handler, ["EOSE", subId]);
@@ -21274,14 +21626,21 @@ function sendToMockSocket(args: {
           sendWsText(socket.handler, ["CLOSED", subId, readError]);
           return;
         }
-        emitMockHistory(socket, subId, channelIds, filter);
+        emitMockHistory(socket, subId, [{ channelIds, filter }]);
       };
       if (readDelayMs > 0) window.setTimeout(answer, readDelayMs);
       else answer();
       return;
     }
 
-    emitMockHistory(socket, subId, channelIds, filter);
+    emitMockHistory(
+      socket,
+      subId,
+      filters.map((historyFilter) => ({
+        channelIds: historyFilter["#h"] ?? [],
+        filter: historyFilter,
+      })),
+    );
     return;
   }
 
@@ -21384,6 +21743,10 @@ function sendToMockSocket(args: {
 
     if (event.kind === KIND_MEMBER_POSITION_ACTION) {
       acceptMockMemberPositionAction(socket, event, getConfig());
+      return;
+    }
+    if (event.kind === KIND_AGENT_PLACEMENT_ACTION) {
+      acceptMockAgentPlacementAction(socket, event, getConfig());
       return;
     }
     if (event.kind === KIND_COFOUNDER_ACTION) {
@@ -25733,6 +26096,20 @@ export function maybeInstallE2eTauriMocks() {
         return (config?.mock?.bakedBuildEnv ?? []).map((entry) => entry.key);
       case "colony_credits_gateway_enabled":
         return config?.mock?.colonyCreditsGatewayEnabled ?? false;
+      case "set_placement_cache":
+        return null;
+      case "get_cloud_capabilities":
+        return (
+          config?.mock?.cloudCapabilities ?? {
+            enabled: false,
+            allowed: false,
+            maxPerAccount: 0,
+            models: [],
+            defaultModel: null,
+          }
+        );
+      case "upload_cloud_bundle":
+        return { result: "unchanged" };
       case "agent_access_owner_only":
         return config?.mock?.ownerOnlyAccessBuild ?? false;
       case "update_managed_agent":
@@ -26727,24 +27104,6 @@ export function maybeInstallE2eTauriMocks() {
         // `serialized_response_matches_the_typescript_contract`.
         return { channels: results };
       }
-      case "get_agent_usage_series":
-        return (
-          config?.mock?.agentUsageSeries ?? {
-            collectionEnabled: true,
-            buckets: [],
-            agents: [],
-            coverage: {
-              firstArchivedAt: null,
-              lastArchivedAt: null,
-              firstReportedAt: null,
-              lastReportedAt: null,
-              reportCount: 0,
-              invalidReportCount: 0,
-              hasUnknownUsage: false,
-            },
-            hasArchivedEvidence: null,
-          }
-        );
       case "get_agent_subscription_usage":
         return (
           config?.mock?.agentSubscriptionUsage ?? {

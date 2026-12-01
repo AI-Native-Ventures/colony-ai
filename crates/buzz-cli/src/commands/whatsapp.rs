@@ -82,6 +82,26 @@ pub async fn dispatch(cmd: crate::WhatsappCmd, client: &BuzzClient) -> Result<()
             .await
         }
         WhatsappCmd::Batch(sub) => dispatch_batch(sub, client).await,
+        WhatsappCmd::Queue { batch, cmd: None } => {
+            query(client, queue_query(batch.as_deref())?).await
+        }
+        WhatsappCmd::Queue {
+            cmd:
+                Some(crate::WhatsappQueueCmd::Remove {
+                    keep,
+                    remove,
+                    all,
+                    batch,
+                }),
+            ..
+        } => {
+            publish(
+                client,
+                KIND_WHATSAPP_BATCH_DECISION,
+                queue_removal_content(&keep, &remove, all, batch.as_deref())?,
+            )
+            .await
+        }
         WhatsappCmd::Send {
             contact,
             thread,
@@ -119,23 +139,62 @@ pub async fn dispatch(cmd: crate::WhatsappCmd, client: &BuzzClient) -> Result<()
         WhatsappCmd::Safety(sub) => dispatch_safety(sub, client).await,
         WhatsappCmd::UnknownSend(sub) => dispatch_unknown_send(sub, client).await,
         WhatsappCmd::Contacts { limit } => {
-            query(client, json!({ "what": "contacts", "limit": limit })).await
+            query(
+                client,
+                json!({ "what": "contacts", "limit": limit, "capabilities": STAGE_CAPABILITIES }),
+            )
+            .await
         }
         WhatsappCmd::Inbox { limit } => {
-            query(client, json!({ "what": "inbox", "limit": limit })).await
+            query(
+                client,
+                json!({ "what": "inbox", "limit": limit, "capabilities": STAGE_CAPABILITIES }),
+            )
+            .await
         }
         WhatsappCmd::Thread { contact, limit } => {
             query(
                 client,
-                json!({ "what": "thread", "waId": contact, "limit": limit }),
+                json!({
+                    "what": "thread",
+                    "waId": contact,
+                    "limit": limit,
+                    "capabilities": STAGE_CAPABILITIES,
+                }),
             )
             .await
         }
-        WhatsappCmd::Stage { wa_id, stage } => {
+        WhatsappCmd::Closers => query(client, json!({ "what": "call_closers" })).await,
+        WhatsappCmd::Designers => query(client, json!({ "what": "designers" })).await,
+        WhatsappCmd::Design(sub) => dispatch_design(sub, client).await,
+        WhatsappCmd::Stage {
+            wa_id,
+            stage,
+            link,
+            note,
+            assign,
+            designer,
+        } => {
+            // A designer given by name is looked up first, so the relay always gets a pubkey.
+            let wants_design =
+                WhatsappStage::parse_manual(&stage) == Some(WhatsappStage::ApprovedForDesign);
+            let designer_key = match (designer.as_deref(), wants_design) {
+                (Some(raw), true) => Some(resolve_designer(client, raw).await?),
+                _ => None,
+            };
             publish(
                 client,
                 KIND_WHATSAPP_CONTACT_UPDATE,
-                contact_stage_content(&wa_id, &stage)?,
+                contact_stage_content(
+                    &wa_id,
+                    &stage,
+                    StageArgs {
+                        links: &link,
+                        note: note.as_deref(),
+                        assign: assign.as_deref(),
+                        designer: designer_key.as_deref().or(designer.as_deref()),
+                    },
+                )?,
             )
             .await
         }
@@ -491,18 +550,280 @@ pub(crate) fn unknown_send_recovery_content(
     }))
 }
 
-/// `47052` content that sets a contact's stage.
-fn contact_stage_content(wa_id: &str, stage: &str) -> Result<Value, CliError> {
+/// The stage names this CLI reads beyond the first desk release. The relay answers an older
+/// name to a caller that does not ask: without these markers a lead in `ready_to_call` or in the
+/// design pipeline reads back as `wants_call`, right after an agent moved it.
+const STAGE_CAPABILITIES: [&str; 2] = [
+    "whatsapp-outreach-stage-ready-to-call",
+    "whatsapp-outreach-stage-design",
+];
+
+/// Most links a design brief carries.
+const MAX_DESIGN_LINKS: usize = 8;
+/// Longest failure reason the relay accepts, in characters.
+const MAX_DESIGN_REASON_CHARS: usize = 500;
+
+/// What goes with a stage move. Every part is optional.
+#[derive(Clone, Copy, Debug, Default)]
+struct StageArgs<'a> {
+    /// Where the prepared work is (`ready_to_call`, once), or the addresses of the business on
+    /// the web (`approved_for_design`, up to eight).
+    links: &'a [String],
+    /// What the person who calls needs to know, or what the owner found about the business.
+    note: Option<&'a str>,
+    /// Hex pubkey of the person who will make the call.
+    assign: Option<&'a str>,
+    /// Hex pubkey of the agent that makes the design.
+    designer: Option<&'a str>,
+}
+
+/// `47052` content that sets a contact's stage, with the call brief or the design brief when
+/// any part is given. The stage and the brief travel in one command, so the relay stores both
+/// or neither.
+fn contact_stage_content(wa_id: &str, stage: &str, args: StageArgs<'_>) -> Result<Value, CliError> {
     let wa_id = wa_id.trim();
     if wa_id.is_empty() {
         return Err(CliError::Usage("give the contact's phone number".into()));
     }
     let Some(stage) = WhatsappStage::parse_manual(stage) else {
         return Err(CliError::Usage(
-            "stage must be contacted, replied, wants_call, call_booked, quote_sent, client or no_thanks".into(),
+            "stage must be contacted, replied, wants_call, approved_for_design, design_ready, ready_to_show, shown, ready_to_call, call_booked, quote_sent, client or no_thanks".into(),
         ));
     };
-    Ok(json!({ "v": 1, "waId": wa_id, "stage": stage.as_str() }))
+    let mut content = json!({ "v": 1, "waId": wa_id, "stage": stage.as_str() });
+    if stage == WhatsappStage::ApprovedForDesign {
+        content["designBrief"] = design_brief_content(args)?;
+        return Ok(content);
+    }
+    if args.designer.is_some() {
+        return Err(CliError::Usage(
+            "--designer only goes with approved_for_design".into(),
+        ));
+    }
+    if args.links.len() > 1 {
+        return Err(CliError::Usage("give --link once".into()));
+    }
+    let mut call_brief = serde_json::Map::new();
+    for (field, flag, value) in [
+        ("link", "--link", args.links.first().map(String::as_str)),
+        ("note", "--note", args.note),
+        ("assignee", "--assign", args.assign),
+    ] {
+        let Some(value) = value else { continue };
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(CliError::Usage(format!("{flag} is empty")));
+        }
+        call_brief.insert(field.to_owned(), json!(value));
+    }
+    if !call_brief.is_empty() {
+        content["callBrief"] = Value::Object(call_brief);
+    }
+    Ok(content)
+}
+
+/// The design brief of a move to `approved_for_design`: the designer, the note and the links.
+fn design_brief_content(args: StageArgs<'_>) -> Result<Value, CliError> {
+    if args.assign.is_some() {
+        return Err(CliError::Usage(
+            "--assign is for ready_to_call; use --designer to say who makes the design".into(),
+        ));
+    }
+    let designer = args.designer.map(str::trim).unwrap_or_default();
+    if designer.is_empty() {
+        return Err(CliError::Usage(
+            "approved_for_design needs --designer <pubkey or name>: see colony whatsapp designers"
+                .into(),
+        ));
+    }
+    if args.links.len() > MAX_DESIGN_LINKS {
+        return Err(CliError::Usage(format!(
+            "give at most {MAX_DESIGN_LINKS} --link addresses"
+        )));
+    }
+    let mut links = Vec::with_capacity(args.links.len());
+    for link in args.links {
+        let link = link.trim();
+        if link.is_empty() {
+            return Err(CliError::Usage("--link is empty".into()));
+        }
+        links.push(link.to_owned());
+    }
+    let mut brief = json!({ "designer": designer, "links": links });
+    if let Some(note) = args.note {
+        let note = note.trim();
+        if note.is_empty() {
+            return Err(CliError::Usage("--note is empty".into()));
+        }
+        brief["note"] = json!(note);
+    }
+    Ok(brief)
+}
+
+/// `true` for a 64 character hex string.
+fn is_hex_pubkey(raw: &str) -> bool {
+    raw.len() == 64 && raw.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Pick the designer a name or key stands for from a `designers` answer. A hex pubkey is used
+/// as given; a name must match exactly one agent (ignoring case).
+fn pick_designer(answer: &str, wanted: &str) -> Result<String, CliError> {
+    let wanted = wanted.trim();
+    if is_hex_pubkey(wanted) {
+        return Ok(wanted.to_ascii_lowercase());
+    }
+    let parsed: Value = serde_json::from_str(answer)
+        .map_err(|error| CliError::Other(format!("designers answer was not JSON: {error}")))?;
+    let designers = parsed
+        .get("designers")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CliError::Other("designers answer has no list".into()))?;
+    if designers.is_empty() {
+        return Err(CliError::Usage(
+            "no agent is in the Outreach channel: add one to design".into(),
+        ));
+    }
+    let matches: Vec<&str> = designers
+        .iter()
+        .filter(|designer| {
+            designer
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case(wanted))
+        })
+        .filter_map(|designer| designer.get("pubkey").and_then(Value::as_str))
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok((*one).to_owned()),
+        [] => Err(CliError::Usage(format!(
+            "no agent called {wanted} in Outreach: run colony whatsapp designers"
+        ))),
+        _ => Err(CliError::Usage(format!(
+            "more than one agent is called {wanted}: use the pubkey from colony whatsapp designers"
+        ))),
+    }
+}
+
+/// The pubkey of the designer a name or key stands for.
+async fn resolve_designer(client: &BuzzClient, wanted: &str) -> Result<String, CliError> {
+    if is_hex_pubkey(wanted.trim()) {
+        return pick_designer("", wanted);
+    }
+    let answer = client
+        .post_json_authed(QUERY_PATH, &json!({ "what": "designers" }))
+        .await?;
+    pick_designer(&answer, wanted)
+}
+
+async fn dispatch_design(
+    cmd: crate::WhatsappDesignCmd,
+    client: &BuzzClient,
+) -> Result<(), CliError> {
+    use crate::WhatsappDesignCmd;
+    match cmd {
+        WhatsappDesignCmd::Next => query(client, json!({ "what": "design_next" })).await,
+        WhatsappDesignCmd::HostNext => query(client, json!({ "what": "design_host_next" })).await,
+        WhatsappDesignCmd::Ready { contact, canvas } => {
+            publish(
+                client,
+                KIND_WHATSAPP_CONTACT_UPDATE,
+                design_step_content(&contact, "designReady", "canvasUrl", &canvas)?,
+            )
+            .await
+        }
+        WhatsappDesignCmd::Failed { contact, reason } => {
+            publish(
+                client,
+                KIND_WHATSAPP_CONTACT_UPDATE,
+                design_reason_content(&contact, "designFailed", &reason)?,
+            )
+            .await
+        }
+        WhatsappDesignCmd::Hosted { contact, site } => {
+            publish(
+                client,
+                KIND_WHATSAPP_CONTACT_UPDATE,
+                design_step_content(&contact, "designHosted", "siteUrl", &site)?,
+            )
+            .await
+        }
+        WhatsappDesignCmd::HostFailed { contact, reason } => {
+            publish(
+                client,
+                KIND_WHATSAPP_CONTACT_UPDATE,
+                design_reason_content(&contact, "designHostFailed", &reason)?,
+            )
+            .await
+        }
+        WhatsappDesignCmd::Approve { contact } => {
+            publish(
+                client,
+                KIND_WHATSAPP_CONTACT_UPDATE,
+                design_approve_content(&contact)?,
+            )
+            .await
+        }
+    }
+}
+
+/// The phone number of a design step, checked.
+fn design_contact(contact: &str) -> Result<&str, CliError> {
+    let contact = contact.trim();
+    if contact.is_empty() {
+        return Err(CliError::Usage("give the contact's phone number".into()));
+    }
+    Ok(contact)
+}
+
+/// `47052` content for a design step that carries one address (`designReady`,
+/// `designHosted`): `{ "v": 1, "waId": .., <step>: { <field>: <value> } }`.
+fn design_step_content(
+    contact: &str,
+    step: &str,
+    field: &str,
+    value: &str,
+) -> Result<Value, CliError> {
+    let contact = design_contact(contact)?;
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(CliError::Usage(format!(
+            "give the address after {}",
+            if field == "canvasUrl" {
+                "--canvas"
+            } else {
+                "--site"
+            }
+        )));
+    }
+    let mut content = json!({ "v": 1, "waId": contact });
+    let mut inner = serde_json::Map::new();
+    inner.insert(field.to_owned(), json!(value));
+    content[step] = Value::Object(inner);
+    Ok(content)
+}
+
+/// `47052` content for a design step that carries a reason (`designFailed`,
+/// `designHostFailed`).
+fn design_reason_content(contact: &str, step: &str, reason: &str) -> Result<Value, CliError> {
+    let contact = design_contact(contact)?;
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    if reason.is_empty() {
+        return Err(CliError::Usage("--reason is empty".into()));
+    }
+    if reason.chars().count() > MAX_DESIGN_REASON_CHARS {
+        return Err(CliError::Usage(format!(
+            "--reason is longer than {MAX_DESIGN_REASON_CHARS} characters"
+        )));
+    }
+    let mut content = json!({ "v": 1, "waId": contact });
+    content[step] = json!({ "reason": reason });
+    Ok(content)
+}
+
+/// `47052` content that approves a finished design for hosting (owner or admin).
+fn design_approve_content(contact: &str) -> Result<Value, CliError> {
+    let contact = design_contact(contact)?;
+    Ok(json!({ "v": 1, "waId": contact, "designApprove": true }))
 }
 
 /// `47052` content that sets or clears a contact's name.
@@ -784,6 +1105,54 @@ pub(crate) fn decision_content(
         "dropRows": drop_rows,
         "editRows": edits,
     }))
+}
+
+/// The read that shows what waits in the approved queue, per industry.
+pub(crate) fn queue_query(batch: Option<&str>) -> Result<Value, CliError> {
+    let mut body = json!({ "what": "queue" });
+    if let Some(batch) = batch {
+        let batch_id = Uuid::parse_str(batch.trim())
+            .map_err(|_| CliError::Usage("--batch must be a UUID".into()))?;
+        body["batchId"] = json!(batch_id.to_string());
+    }
+    Ok(body)
+}
+
+/// The `47049` content that takes waiting messages out of the approved queue. Exactly one of
+/// `--keep`, `--remove` or `--all` names them; the relay refuses a name that matches nothing.
+pub(crate) fn queue_removal_content(
+    keep: &[String],
+    remove: &[String],
+    all: bool,
+    batch: Option<&str>,
+) -> Result<Value, CliError> {
+    let given = usize::from(!keep.is_empty()) + usize::from(!remove.is_empty()) + usize::from(all);
+    if given != 1 {
+        return Err(CliError::Usage(
+            "give exactly one of --keep, --remove or --all".into(),
+        ));
+    }
+    if keep.iter().chain(remove).any(|name| name.trim().is_empty()) {
+        return Err(CliError::Usage(
+            "an industry name cannot be empty; use the names `whatsapp queue` shows".into(),
+        ));
+    }
+    let mut content = json!({ "v": 1, "decision": "remove_queued" });
+    if !keep.is_empty() {
+        content["keep"] = json!(keep);
+    }
+    if !remove.is_empty() {
+        content["remove"] = json!(remove);
+    }
+    if all {
+        content["all"] = json!(true);
+    }
+    if let Some(batch) = batch {
+        let batch_id = Uuid::parse_str(batch.trim())
+            .map_err(|_| CliError::Usage("--batch must be a UUID".into()))?;
+        content["batchId"] = json!(batch_id.to_string());
+    }
+    Ok(content)
 }
 
 /// The `47049` content that decides one agent draft.
@@ -1209,16 +1578,71 @@ mod tests {
 
     #[test]
     fn stage_and_rename_commands_match_the_contract() {
-        let stage = contact_stage_content(" +27821234567 ", "call_booked").expect("stage");
+        let none = StageArgs::default();
+        let stage = contact_stage_content(" +27821234567 ", "call_booked", none).expect("stage");
         assert_eq!(
             stage,
             json!({"v": 1, "waId": "+27821234567", "stage": "call_booked"})
         );
         // Facts cannot be set, and neither can a word that is not a stage.
         for bad in ["queued", "stopped", "not_on_whatsapp", "won", ""] {
-            assert!(contact_stage_content("+27821234567", bad).is_err(), "{bad}");
+            assert!(
+                contact_stage_content("+27821234567", bad, none).is_err(),
+                "{bad}"
+            );
         }
-        assert!(contact_stage_content("  ", "client").is_err());
+        assert!(contact_stage_content("  ", "client", none).is_err());
+        // A lead handed over for its call carries its brief in the same command; only the
+        // parts that were given are sent, so the others stay as they are.
+        let key = "ab".repeat(32);
+        let ready = contact_stage_content(
+            "+27821234567",
+            "ready_to_call",
+            StageArgs {
+                links: &[" https://preview.example/acme ".to_owned()],
+                note: None,
+                assign: Some(&key),
+                designer: None,
+            },
+        )
+        .expect("ready to call");
+        assert_eq!(
+            ready,
+            json!({
+                "v": 1,
+                "waId": "+27821234567",
+                "stage": "ready_to_call",
+                "callBrief": {"link": "https://preview.example/acme", "assignee": key},
+            })
+        );
+        let blank = StageArgs {
+            note: Some("   "),
+            ..none
+        };
+        assert!(contact_stage_content("+27821234567", "ready_to_call", blank).is_err());
+        // --link is one address for a call; two are refused instead of one being dropped.
+        let two = [
+            "https://preview.example/a".to_owned(),
+            "https://preview.example/b".to_owned(),
+        ];
+        let doubled = StageArgs {
+            links: &two,
+            ..none
+        };
+        assert!(contact_stage_content("+27821234567", "ready_to_call", doubled).is_err());
+        // --designer belongs to the design stage only.
+        let stray = StageArgs {
+            designer: Some(&key),
+            ..none
+        };
+        assert!(contact_stage_content("+27821234567", "ready_to_call", stray).is_err());
+        // The design stages can be set by hand; the old names stay.
+        for stage in ["design_ready", "ready_to_show", "shown"] {
+            assert_eq!(
+                contact_stage_content("+27821234567", stage, none).expect(stage),
+                json!({"v": 1, "waId": "+27821234567", "stage": stage})
+            );
+        }
         let rename =
             contact_rename_content("+27821234567", Some(" Plane Tree "), false).expect("n");
         assert_eq!(
@@ -1230,6 +1654,198 @@ mod tests {
         assert!(clear.as_object().expect("object").contains_key("label"));
         assert!(contact_rename_content("+27821234567", None, false).is_err());
         assert!(contact_rename_content("+27821234567", Some("  "), false).is_err());
+    }
+
+    #[test]
+    fn approved_for_design_carries_its_brief_in_the_same_command() {
+        let key = "cd".repeat(32);
+        let links = [
+            " https://facebook.com/acme ".to_owned(),
+            "https://instagram.com/acme".to_owned(),
+        ];
+        let content = contact_stage_content(
+            " +27821234567 ",
+            "approved_for_design",
+            StageArgs {
+                links: &links,
+                note: Some("  Open since 1998  "),
+                assign: None,
+                designer: Some(&key),
+            },
+        )
+        .expect("design request");
+        assert_eq!(
+            content,
+            json!({
+                "v": 1,
+                "waId": "+27821234567",
+                "stage": "approved_for_design",
+                "designBrief": {
+                    "designer": key,
+                    "links": ["https://facebook.com/acme", "https://instagram.com/acme"],
+                    "note": "Open since 1998",
+                },
+            })
+        );
+        // Note and links are optional; the designer is not.
+        let bare = contact_stage_content(
+            "+27821234567",
+            "approved_for_design",
+            StageArgs {
+                designer: Some(&key),
+                ..StageArgs::default()
+            },
+        )
+        .expect("bare request");
+        assert_eq!(
+            bare["designBrief"],
+            json!({"designer": key, "links": Vec::<String>::new()})
+        );
+        assert!(
+            contact_stage_content("+27821234567", "approved_for_design", StageArgs::default())
+                .is_err()
+        );
+        // A call is given to a person, a design to an agent: --assign is refused here.
+        assert!(contact_stage_content(
+            "+27821234567",
+            "approved_for_design",
+            StageArgs {
+                designer: Some(&key),
+                assign: Some(&key),
+                ..StageArgs::default()
+            }
+        )
+        .is_err());
+        // At most eight links, none blank, and a blank note is refused.
+        let nine: Vec<String> = (0..9).map(|n| format!("https://example.com/{n}")).collect();
+        let eight = &nine[..8];
+        assert!(contact_stage_content(
+            "+27821234567",
+            "approved_for_design",
+            StageArgs {
+                links: eight,
+                designer: Some(&key),
+                ..StageArgs::default()
+            }
+        )
+        .is_ok());
+        for bad in [
+            StageArgs {
+                links: &nine,
+                designer: Some(&key),
+                ..StageArgs::default()
+            },
+            StageArgs {
+                links: &["  ".to_owned()],
+                designer: Some(&key),
+                ..StageArgs::default()
+            },
+            StageArgs {
+                note: Some("  "),
+                designer: Some(&key),
+                ..StageArgs::default()
+            },
+        ] {
+            assert!(
+                contact_stage_content("+27821234567", "approved_for_design", bad).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_design_steps_match_the_relay_contract() {
+        assert_eq!(
+            design_step_content(
+                " +27821234567 ",
+                "designReady",
+                "canvasUrl",
+                " https://claude.ai/artifact/abc "
+            )
+            .expect("ready"),
+            json!({"v": 1, "waId": "+27821234567", "designReady": {"canvasUrl": "https://claude.ai/artifact/abc"}})
+        );
+        assert_eq!(
+            design_step_content(
+                "+27821234567",
+                "designHosted",
+                "siteUrl",
+                "https://acme.signalstory.co.za"
+            )
+            .expect("hosted"),
+            json!({"v": 1, "waId": "+27821234567", "designHosted": {"siteUrl": "https://acme.signalstory.co.za"}})
+        );
+        assert_eq!(
+            design_reason_content(
+                "+27821234567",
+                "designFailed",
+                "  Design  is\nnot available "
+            )
+            .expect("failed"),
+            json!({"v": 1, "waId": "+27821234567", "designFailed": {"reason": "Design is not available"}})
+        );
+        assert_eq!(
+            design_reason_content("+27821234567", "designHostFailed", "No DNS")
+                .expect("host failed"),
+            json!({"v": 1, "waId": "+27821234567", "designHostFailed": {"reason": "No DNS"}})
+        );
+        assert_eq!(
+            design_approve_content("+27821234567").expect("approve"),
+            json!({"v": 1, "waId": "+27821234567", "designApprove": true})
+        );
+        // Input errors are usage errors (exit code 1), never a request to the relay.
+        assert!(design_step_content(
+            "  ",
+            "designReady",
+            "canvasUrl",
+            "https://claude.ai/artifact/a"
+        )
+        .is_err());
+        assert!(design_step_content("+27821234567", "designReady", "canvasUrl", "  ").is_err());
+        assert!(design_step_content("+27821234567", "designHosted", "siteUrl", "").is_err());
+        assert!(design_reason_content("+27821234567", "designFailed", "   ").is_err());
+        assert!(design_reason_content("+27821234567", "designFailed", &"x".repeat(501)).is_err());
+        assert!(design_reason_content("+27821234567", "designFailed", &"x".repeat(500)).is_ok());
+        assert!(design_approve_content(" ").is_err());
+        for error in [
+            design_step_content("", "designReady", "canvasUrl", "x").expect_err("usage"),
+            design_reason_content("+27821234567", "designFailed", "").expect_err("usage"),
+        ] {
+            assert_eq!(
+                crate::error::exit_code(&error),
+                1,
+                "an input error exits with 1"
+            );
+        }
+    }
+
+    #[test]
+    fn a_designer_is_a_key_or_exactly_one_agent_name() {
+        let key = "ab".repeat(32);
+        let answer = json!({"designers": [
+            {"pubkey": key, "role": "agent", "name": "Dana"},
+            {"pubkey": "cd".repeat(32), "role": "agent", "name": "Rex"},
+            {"pubkey": "ef".repeat(32), "role": "agent", "name": "rex"},
+            {"pubkey": "12".repeat(32), "role": "agent", "name": null},
+        ]})
+        .to_string();
+        // A hex key is used as given (lower-cased), a name is matched ignoring case.
+        assert_eq!(
+            pick_designer(&answer, &key.to_uppercase()).expect("key"),
+            key
+        );
+        assert_eq!(pick_designer(&answer, " dana ").expect("name"), key);
+        // Two agents with the same name, or none by that name, are usage errors.
+        for bad in ["Rex", "Nobody"] {
+            let error = pick_designer(&answer, bad).expect_err(bad);
+            assert_eq!(crate::error::exit_code(&error), 1, "{bad}");
+        }
+        let empty = json!({"designers": []}).to_string();
+        assert!(pick_designer(&empty, "Dana")
+            .expect_err("empty")
+            .to_string()
+            .contains("no agent is in the Outreach channel"));
+        assert!(pick_designer("not json", "Dana").is_err());
     }
 
     #[test]
@@ -1384,6 +2000,45 @@ mod tests {
         assert!(Uuid::parse_str(content["batchId"].as_str().expect("id")).is_ok());
         assert!(batch_content(" ", "en", vec![], &[], None, None, None).is_err());
         assert!(batch_content("intro", "en", vec![], &[], None, None, Some("bad")).is_err());
+    }
+
+    #[test]
+    fn queue_commands_match_the_contract() {
+        let batch = "8f2c1f3a-6f0e-4a57-9a0e-2b7c3d4e5f60";
+        assert_eq!(
+            queue_query(None).expect("query"),
+            json!({ "what": "queue" })
+        );
+        assert_eq!(
+            queue_query(Some(batch)).expect("query"),
+            json!({ "what": "queue", "batchId": batch })
+        );
+        assert!(queue_query(Some("not-a-uuid")).is_err());
+
+        let furniture = vec!["Furniture".to_string(), "Locksmith Businesses".to_string()];
+        assert_eq!(
+            queue_removal_content(&furniture, &[], false, None).expect("keep"),
+            json!({ "v": 1, "decision": "remove_queued", "keep": furniture })
+        );
+        assert_eq!(
+            queue_removal_content(&[], &furniture, false, Some(batch)).expect("remove"),
+            json!({
+                "v": 1,
+                "decision": "remove_queued",
+                "remove": furniture,
+                "batchId": batch,
+            })
+        );
+        assert_eq!(
+            queue_removal_content(&[], &[], true, None).expect("all"),
+            json!({ "v": 1, "decision": "remove_queued", "all": true })
+        );
+        // GUARD: the exactly-one rule. Nothing named must never reach the relay as "everything".
+        assert!(queue_removal_content(&[], &[], false, None).is_err());
+        assert!(queue_removal_content(&furniture, &furniture, false, None).is_err());
+        assert!(queue_removal_content(&furniture, &[], true, None).is_err());
+        assert!(queue_removal_content(&[" ".to_string()], &[], false, None).is_err());
+        assert!(queue_removal_content(&[], &[], true, Some("not-a-uuid")).is_err());
     }
 
     #[test]

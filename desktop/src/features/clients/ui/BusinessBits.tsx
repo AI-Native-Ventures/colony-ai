@@ -105,25 +105,6 @@ export function WarningIcon(props: IconProps) {
     </Svg>
   );
 }
-
-export function ListIcon(props: IconProps) {
-  return (
-    <Svg size={16} strokeWidth={2.2} {...props}>
-      <path d="M8 6.5h12M8 12h12M8 17.5h12M4 6.5h.5M4 12h.5M4 17.5h.5" />
-    </Svg>
-  );
-}
-
-export function BoardIcon(props: IconProps) {
-  return (
-    <Svg size={16} strokeWidth={2.2} {...props}>
-      <rect height="15" rx="1.5" width="5" x="3.5" y="4.5" />
-      <rect height="10" rx="1.5" width="5" x="9.5" y="4.5" />
-      <rect height="12.5" rx="1.5" width="5" x="15.5" y="4.5" />
-    </Svg>
-  );
-}
-
 const AVATAR_CLASS = {
   16: "size-[calc(16*var(--b3u))] text-[calc(1*var(--colony-px))] text-transparent",
   24: "size-[calc(24*var(--b3u))] text-[calc(10*var(--colony-px))]",
