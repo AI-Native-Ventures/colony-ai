@@ -172,10 +172,8 @@ pub(super) async fn handle(
         return Err(error);
     }
 
-    let current_job_name = if matches!(
-        action.action,
-        JobActionKind::Assign | JobActionKind::Clear
-    ) {
+    let current_job_name = if matches!(action.action, JobActionKind::Assign | JobActionKind::Clear)
+    {
         current_stored
             .as_ref()
             .map(|stored| {
@@ -410,8 +408,8 @@ async fn ensure_own_job_capacity(
             continue;
         }
         let tag = buzz_core::company_records::hire_d_tag(intent.hire_id);
-        let Some(stored) = super::company_hires::current_hire_head(state, community_id, &tag)
-            .await?
+        let Some(stored) =
+            super::company_hires::current_hire_head(state, community_id, &tag).await?
         else {
             continue;
         };
@@ -896,14 +894,9 @@ pub(crate) async fn clear_job_assignments_for_removed_member(
         .map_err(|error| {
             IngestError::Rejected(format!("restricted: community writes are fenced: {error}"))
         })?;
-    let job_heads = clear_job_assignments_by_in_tx(
-        &mut tx,
-        state,
-        community_id,
-        assignee,
-        actor_pubkey,
-    )
-    .await?;
+    let job_heads =
+        clear_job_assignments_by_in_tx(&mut tx, state, community_id, assignee, actor_pubkey)
+            .await?;
     tx.commit().await.map_err(internal)?;
     for job in &job_heads {
         super::event::dispatch_persistent_event(

@@ -2259,16 +2259,11 @@ pub(crate) async fn remove_leaving_member(
         buzz_db::relay_members::RemoveResult::Removed => {}
         buzz_db::relay_members::RemoveResult::NotFound => {
             crate::handlers::company_jobs::clear_job_assignments_for_removed_member(
-                tenant,
-                state,
-                sender_hex,
-                sender_hex,
+                tenant, state, sender_hex, sender_hex,
             )
             .await?;
-            crate::handlers::company_functions::reconcile_function_slots(
-                tenant, state, sender_hex,
-            )
-            .await?;
+            crate::handlers::company_functions::reconcile_function_slots(tenant, state, sender_hex)
+                .await?;
             return Err(IngestError::Rejected(
                 "invalid: you are not a relay member".into(),
             ));
@@ -2303,10 +2298,7 @@ pub(crate) async fn remove_leaving_member(
     .await;
 
     crate::handlers::company_jobs::clear_job_assignments_for_removed_member(
-        tenant,
-        state,
-        sender_hex,
-        sender_hex,
+        tenant, state, sender_hex, sender_hex,
     )
     .await?;
 

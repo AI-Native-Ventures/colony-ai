@@ -238,7 +238,9 @@ async fn write_job(
 }
 
 fn sign_raw_job_action(keys: &Keys, action: &JobAction) -> Event {
-    let d_tag = action.d_tag().expect("the test job action has a coordinate");
+    let d_tag = action
+        .d_tag()
+        .expect("the test job action has a coordinate");
     EventBuilder::new(
         Kind::Custom(KIND_COMPANY_JOB_ACTION as u16),
         serde_json::to_string(action).expect("serialize test job action"),
@@ -505,11 +507,7 @@ async fn post_employee_introduction(fixture: &Fixture, channel_id: Uuid, content
     introduction
 }
 
-async fn post_hire_introduction(
-    fixture: &Fixture,
-    employee: &Keys,
-    content: &str,
-) -> Event {
+async fn post_hire_introduction(fixture: &Fixture, employee: &Keys, content: &str) -> Event {
     let introduction = EventBuilder::new(Kind::Custom(KIND_STREAM_MESSAGE as u16), content)
         .tags([Tag::parse(["h", fixture.channel_id.to_string().as_str()]).expect("h tag")])
         .sign_with_keys(employee)
@@ -547,9 +545,14 @@ async fn create_own_agent_hire(fixture: &Fixture) -> OwnAgentOperationsActions {
         .expect("build the desktop own-agent job intent")
         .sign_with_keys(&fixture.owner)
         .expect("sign the desktop own-agent job intent");
-    let set = handle(&fixture.tenant, &fixture.state, intent, auth(&fixture.owner))
-        .await
-        .expect("record the desktop own-agent job intent");
+    let set = handle(
+        &fixture.tenant,
+        &fixture.state,
+        intent,
+        auth(&fixture.owner),
+    )
+    .await
+    .expect("record the desktop own-agent job intent");
     assert!(set.accepted);
     actions
 }
@@ -561,11 +564,7 @@ async fn finish_own_agent_hire(
 ) -> Result<IngestResult, IngestError> {
     let hire_id = actions.create.hire_id;
     actions.approve.expected_head_event_id = Some(hire_head_id(fixture, hire_id).await);
-    submit_hire(
-        fixture,
-        sign_hire_action(&fixture.owner, &actions.approve),
-    )
-    .await?;
+    submit_hire(fixture, sign_hire_action(&fixture.owner, &actions.approve)).await?;
 
     actions.attach_employee.expected_head_event_id = Some(hire_head_id(fixture, hire_id).await);
     actions.attach_employee.employee_pubkey = Some(employee.public_key().to_hex());
@@ -584,11 +583,7 @@ async fn finish_own_agent_hire(
     actions.complete.expected_head_event_id = Some(hire_head_id(fixture, hire_id).await);
     actions.complete.employee_pubkey = Some(employee.public_key().to_hex());
     actions.complete.introduction_event_id = Some(introduction.id.to_hex());
-    submit_hire(
-        fixture,
-        sign_hire_action(&fixture.owner, &actions.complete),
-    )
-    .await
+    submit_hire(fixture, sign_hire_action(&fixture.owner, &actions.complete)).await
 }
 
 async fn create_hire(fixture: &Fixture, hire_id: Uuid) {
@@ -951,13 +946,9 @@ async fn owner_completes_the_desktop_own_agent_job_sequence() {
 
     let hire_id = actions.create.hire_id;
     let employee_pubkey = fixture.employee.public_key().to_hex();
-    let hired = assert_prebuilt_hire_head(
-        &fixture,
-        hire_id,
-        HireStatus::Hired,
-        Some(&employee_pubkey),
-    )
-    .await;
+    let hired =
+        assert_prebuilt_hire_head(&fixture, hire_id, HireStatus::Hired, Some(&employee_pubkey))
+            .await;
     assert_eq!(hired.proposal.title, "Designer");
     let assignment = current_job_head(
         &fixture.state,
@@ -970,7 +961,10 @@ async fn owner_completes_the_desktop_own_agent_job_sequence() {
     .expect("completing the hire assigned its job");
     assert_eq!(assignment.state, JobState::Filled);
     assert_eq!(assignment.job_name.as_deref(), Some("Designer"));
-    assert_eq!(assignment.assignee_pubkey.as_deref(), Some(employee_pubkey.as_str()));
+    assert_eq!(
+        assignment.assignee_pubkey.as_deref(),
+        Some(employee_pubkey.as_str())
+    );
 }
 
 #[tokio::test]
@@ -995,13 +989,15 @@ async fn only_the_owner_can_create_an_own_agent_job() {
         .expect("sign the administrator own-agent action");
 
     assert_eq!(
-        rejection(handle(
-            &fixture.tenant,
-            &fixture.state,
-            event,
-            auth(&fixture.replacement),
-        )
-        .await),
+        rejection(
+            handle(
+                &fixture.tenant,
+                &fixture.state,
+                event,
+                auth(&fixture.replacement),
+            )
+            .await
+        ),
         "restricted: only the owner can create an own-agent job"
     );
 }
@@ -1072,8 +1068,10 @@ async fn an_eleventh_own_agent_job_in_one_department_is_rejected() {
         .expect("build the eleventh own-agent job intent")
         .sign_with_keys(&fixture.owner)
         .expect("sign the eleventh own-agent job intent");
-    assert!(rejection(handle(&fixture.tenant, &fixture.state, event, auth(&fixture.owner)).await)
-        .contains("this part already has 10 own-agent jobs"));
+    assert!(
+        rejection(handle(&fixture.tenant, &fixture.state, event, auth(&fixture.owner)).await)
+            .contains("this part already has 10 own-agent jobs")
+    );
 }
 
 #[tokio::test]
@@ -1113,7 +1111,10 @@ async fn an_own_agent_job_refuses_an_employee_owned_by_another_member() {
     )
     .await
     .expect("read the own-agent job after rejected completion");
-    assert!(current.is_none(), "the rejected completion writes no job head");
+    assert!(
+        current.is_none(),
+        "the rejected completion writes no job head"
+    );
 }
 
 #[tokio::test]
@@ -1164,12 +1165,7 @@ async fn removing_an_own_agent_member_clears_its_job_assignment() {
     fixture
         .state
         .db
-        .add_relay_member(
-            fixture.tenant.community(),
-            &employee_pubkey,
-            "member",
-            None,
-        )
+        .add_relay_member(fixture.tenant.community(), &employee_pubkey, "member", None)
         .await
         .expect("add the own agent as a relay member");
 

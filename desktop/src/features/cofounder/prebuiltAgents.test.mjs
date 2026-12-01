@@ -42,7 +42,10 @@ test("each prebuilt agent stores every approved instruction", () => {
   for (const agent of PREBUILT_AGENTS) {
     const instructions = buildPrebuiltAgentInstructions(agent);
     assert.match(instructions, new RegExp(escaped(agent.name)));
-    assert.match(instructions, new RegExp(agent.part));
+    assert.match(
+      instructions,
+      new RegExp(escaped(agent.part.replaceAll("_", " ")), "i"),
+    );
     for (const line of [...agent.does, ...agent.asks, agent.firstMove]) {
       assert.ok(instructions.includes(line), `${agent.id}: ${line}`);
     }

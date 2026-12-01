@@ -430,15 +430,11 @@ async fn execute_relay_admin_command(
                     )
                     .await
                     .map_err(|error| format!("job assignments could not be cleared: {error:?}"))?;
-                    super::company_functions::reconcile_function_slots(
-                        tenant,
-                        state,
-                        &sender_hex,
-                    )
-                    .await
-                    .map_err(|error| {
-                        format!("function and job records could not be reconciled: {error:?}")
-                    })?;
+                    super::company_functions::reconcile_function_slots(tenant, state, &sender_hex)
+                        .await
+                        .map_err(|error| {
+                            format!("function and job records could not be reconciled: {error:?}")
+                        })?;
                     match archive_agents_of_departed_member(
                         tenant,
                         state,

@@ -158,7 +158,7 @@ export function HireHeadChooserDialog({
                   <Button
                     className="h-auto w-full justify-between py-3 text-left"
                     data-testid={`hire-chooser-job-${jobId}`}
-                    disabled={Boolean(assignment)}
+                    disabled={Boolean(assignment) || !agent.available}
                     onClick={() =>
                       onChooseSpecialist(selectedDepartment, agent, jobId)
                     }
@@ -167,7 +167,11 @@ export function HireHeadChooserDialog({
                   >
                     <span>{agent.job}</span>
                     <span className="text-xs font-normal text-muted-foreground">
-                      {assignment ? `${memberName(assignee)} hired` : "Hire"}
+                      {assignment
+                        ? `${memberName(assignee)} hired`
+                        : agent.available
+                          ? "Hire"
+                          : agent.unavailableReason || "Not available yet"}
                     </span>
                   </Button>
                 </li>

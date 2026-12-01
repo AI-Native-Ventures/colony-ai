@@ -369,9 +369,8 @@ pub(crate) async fn is_registered_employee_owned_by(
         .get_agent_channel_policy(community_id, &pubkey.to_bytes())
         .await
         .map_err(internal)?;
-    Ok(identity.is_some_and(|(_, owner)| {
-        owner.as_deref() == Some(owner_pubkey.to_bytes().as_slice())
-    }))
+    Ok(identity
+        .is_some_and(|(_, owner)| owner.as_deref() == Some(owner_pubkey.to_bytes().as_slice())))
 }
 
 /// A relay-signed member head prepared while holding the community tree lock.

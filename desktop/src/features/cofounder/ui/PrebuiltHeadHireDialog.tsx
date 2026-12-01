@@ -57,10 +57,7 @@ import {
   prebuiltHeadForFunction,
 } from "../prebuiltAgents";
 import type { PrebuiltAgent } from "../prebuiltAgents";
-import {
-  findRecoverablePrebuiltHire,
-  isPrebuiltHeadHireForFunction,
-} from "../prebuiltHireRecovery";
+import { isPrebuiltHeadHireForFunction } from "../prebuiltHireRecovery";
 import { materializePersonaAndReadHireHead } from "../prebuiltHireParallel";
 import {
   claimPrebuiltHireRun,
@@ -86,15 +83,12 @@ import { prebuiltAgentAvatarDataUrl } from "../prebuiltAgentAvatar";
 import {
   companyJobHeadsQueryKey,
   fetchCompanyJobHireIntent,
-  fetchCompanyJobHireIntents,
   useJobAssignmentCapability,
   usePublishCompanyJobAction,
 } from "../jobAssignments";
 import {
   clearPrebuiltHireStartup,
   clearPrebuiltHireProgress,
-  readPrebuiltHireChoice,
-  readPrebuiltHireProgress,
   writePrebuiltHireCompletion,
   writePrebuiltHireChoice,
   writePrebuiltHireProgress,
@@ -107,6 +101,10 @@ import type {
 } from "../prebuiltHireStorage";
 import { PrebuiltHeadHireDialogForm } from "./PrebuiltHeadHireDialogForm";
 import { sameProposal } from "./prebuiltHireDialogHelpers";
+import {
+  type ChoiceDraft,
+  usePrebuiltHireRecovery,
+} from "./usePrebuiltHireRecovery";
 import { ownAgentDraftIsReady } from "../ownAgentJobs";
 import type { OwnAgentDraft } from "../ownAgentJobs";
 
@@ -115,13 +113,6 @@ type ModelChoice = {
   providerId: string;
   modelId: string;
   label: string;
-};
-
-type ChoiceDraft = {
-  runtimeId: string;
-  providerId: string;
-  modelId: string;
-  effortLevel: string;
 };
 
 type HireRecoveryState =
@@ -351,234 +342,40 @@ export function PrebuiltHeadHireDialog({
     [effortOptions],
   );
 
-  React.useEffect(() => {
-    if (!open || !communityId || !functionId) return;
-    const savedProgress = readPrebuiltHireProgress(
-      communityId,
-      functionId,
-      jobId,
-    );
-    const savedChoice = readPrebuiltHireChoice(communityId) ?? null;
-    const preferredChoice = savedProgress?.choice ?? savedChoice;
-    setProgress(savedProgress);
-    // Saved browser state is only a recovery hint. Keep the action disabled
-    // until its current relay head and local employee state are checked.
-    setRecoveryState("checking");
-    setHasSavedChoice(savedChoice !== null);
-    setChoice(
-      preferredChoice
-        ? {
-            runtimeId: preferredChoice.runtimeId,
-            providerId: preferredChoice.providerId,
-            modelId: preferredChoice.modelId,
-            effortLevel: preferredChoice.effortLevel ?? "",
-          }
-        : EMPTY_CHOICE,
-    );
-    setChannelId(
-      savedProgress?.introductionChannelId ?? defaultChannelId ?? "",
-    );
-    setFailure(null);
-  }, [communityId, defaultChannelId, functionId, jobId, open]);
-
-  React.useEffect(() => {
-    if (
-      !open ||
-      !communityId ||
-      !functionId ||
-      !agent ||
-      progress ||
-      recoveryState !== "checking"
-    ) {
-      return;
-    }
-    if ((!isJobHire && accessQuery.isPending) || managedAgentsQuery.isPending) {
-      return;
-    }
-    if ((!isJobHire && accessQuery.isError) || managedAgentsQuery.isError) {
-      setRecoveryState("failed");
-      setFailure(
-        "Colony could not check for an unfinished hire, so it will not start another one. Close this and try again.",
-      );
-      return;
-    }
-    let cancelled = false;
-    const recover = async () => {
-      try {
-        let recoveredHead: CompanyHireHeadRecord | null = null;
-        if (isJobHire && jobId) {
-          const intents = await fetchCompanyJobHireIntents();
-          for (const intent of intents) {
-            if (intent.functionId !== functionId || intent.jobId !== jobId) {
-              continue;
-            }
-            const candidate = await fetchCurrentCompanyHireHead(intent.hireId);
-            if (
-              sameProposal(candidate, intent.hireId, agent) &&
-              candidate?.head.status !== "denied" &&
-              candidate?.head.status !== "hired"
-            ) {
-              recoveredHead = candidate;
-              break;
-            }
-          }
-        } else {
-          const recovered = await findRecoverablePrebuiltHire(
-            accessQuery.data?.slotHires ?? [],
-            functionId,
-            fetchCurrentCompanyHireHead,
-          );
-          recoveredHead = recovered?.head ?? null;
-        }
-        if (cancelled) return;
-        if (!recoveredHead) {
-          setRecoveryState("ready");
-          return;
-        }
-        const proposal = recoveredHead.head.proposal;
-        if (!proposal.modelId) {
-          setRecoveryState("failed");
-          setFailure(
-            "This unfinished hire has no model selected. Choose a model before hiring. Colony will not create another agent without one.",
-          );
-          return;
-        }
-        const savedChoice = readPrebuiltHireChoice(communityId);
-        const preservedEffort =
-          savedChoice?.runtimeId === proposal.runtimeId &&
-          savedChoice.providerId === (proposal.providerId ?? "") &&
-          savedChoice.modelId === proposal.modelId
-            ? savedChoice.effortLevel
-            : undefined;
-        const recoveredChoice: PrebuiltHireChoice = {
-          runtimeId: proposal.runtimeId,
-          providerId: proposal.providerId ?? "",
-          modelId: proposal.modelId,
-          ...(preservedEffort ? { effortLevel: preservedEffort } : {}),
-        };
-        const recoveredProgress: PrebuiltHireProgress = {
-          hireId: proposal.hireId,
-          functionId,
-          ...(jobId ? { jobId } : {}),
-          agentId: agent.id,
-          introductionChannelId: proposal.introductionChannelId,
-          choice: recoveredChoice,
-          ...(recoveredHead.head.employeePubkey
-            ? { employeePubkey: recoveredHead.head.employeePubkey }
-            : {}),
-        };
-        writePrebuiltHireChoice(communityId, recoveredChoice);
-        writePrebuiltHireProgress(communityId, recoveredProgress);
-        setChoice({
-          ...recoveredChoice,
-          effortLevel: recoveredChoice.effortLevel ?? "",
-        });
-        setChannelId(proposal.introductionChannelId);
-        setHasSavedChoice(true);
-        setProgress(recoveredProgress);
-        const attachedEmployee = recoveredHead.head.employeePubkey;
-        const hasLocalEmployee = Boolean(
-          attachedEmployee &&
-            managedAgentsQuery.data?.some(
-              (candidate) =>
-                candidate.pubkey.toLowerCase() ===
-                attachedEmployee.toLowerCase(),
-            ),
-        );
-        setRecoveryState(
-          recoveredHead.head.status === "approved" &&
-            attachedEmployee &&
-            !hasLocalEmployee
-            ? "employee_removed"
-            : "ready",
-        );
-      } catch {
-        if (cancelled) return;
-        setRecoveryState("failed");
-        setFailure(
-          "Colony found an unfinished hire but could not read it, so it will not start another one. Close this and try again.",
-        );
-      }
-    };
-    void recover();
-    return () => {
-      cancelled = true;
-    };
-  }, [
+  usePrebuiltHireRecovery({
+    accessQuery: {
+      data: accessQuery.data,
+      isError: accessQuery.isError,
+      isPending: accessQuery.isPending,
+    },
     agent,
-    accessQuery.data?.slotHires,
-    accessQuery.isError,
-    accessQuery.isPending,
     communityId,
+    defaultChannelId,
+    emptyChoice: EMPTY_CHOICE,
     functionId,
+    headQuery: {
+      data: headQuery.data,
+      isError: headQuery.isError,
+      isPending: headQuery.isPending,
+    },
     isJobHire,
     jobId,
-    managedAgentsQuery.data,
-    managedAgentsQuery.isError,
-    managedAgentsQuery.isPending,
-    open,
-    progress,
-    recoveryState,
-  ]);
-
-  React.useEffect(() => {
-    if (!open || !progress || submitting) return;
-    if (headQuery.isPending || managedAgentsQuery.isPending) return;
-    if (headQuery.isError) {
-      if (recoveryState === "checking") {
-        setRecoveryState("failed");
-        setFailure(
-          "Colony found an unfinished hire but could not read it, so it will not start another one. Close this and try again.",
-        );
-      }
-      return;
-    }
-    if (!headQuery.data) {
-      // A previous window can stop after writing its local progress but before
-      // its first relay create. That is still resumable, including the
-      // Operations persona-only interruption.
-      if (recoveryState === "checking") setRecoveryState("ready");
-      return;
-    }
-    if (managedAgentsQuery.isError) {
-      setRecoveryState("failed");
-      setFailure(
-        "Colony could not check this employee on this Mac. Close this and try again.",
-      );
-      return;
-    }
-    const attachedEmployee = headQuery.data.head.employeePubkey;
-    const hasLocalEmployee = Boolean(
-      attachedEmployee &&
-        managedAgentsQuery.data?.some(
-          (candidate) =>
-            candidate.pubkey.toLowerCase() === attachedEmployee.toLowerCase(),
-        ),
-    );
-    if (
-      headQuery.data.head.status === "approved" &&
-      attachedEmployee &&
-      !hasLocalEmployee
-    ) {
-      setRecoveryState("employee_removed");
-    } else if (
-      recoveryState === "checking" ||
-      recoveryState === "employee_removed"
-    ) {
-      setRecoveryState("ready");
-    }
-  }, [
-    headQuery.data,
-    headQuery.isError,
-    headQuery.isPending,
-    managedAgentsQuery.data,
-    managedAgentsQuery.isError,
-    managedAgentsQuery.isPending,
+    managedAgentsQuery: {
+      data: managedAgentsQuery.data,
+      isError: managedAgentsQuery.isError,
+      isPending: managedAgentsQuery.isPending,
+    },
+    onChoiceChange: setChoice,
+    onChannelChange: setChannelId,
+    onFailureChange: setFailure,
+    onHasSavedChoiceChange: setHasSavedChoice,
+    onProgressChange: setProgress,
+    onRecoveryStateChange: setRecoveryState,
     open,
     progress,
     recoveryState,
     submitting,
-  ]);
+  });
 
   React.useEffect(() => {
     if (!open) return;

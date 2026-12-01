@@ -29,7 +29,9 @@ pub const MAX_JOB_ID_CHARS: usize = 40;
 pub const MAX_OWN_JOB_NAME_CHARS: usize = 40;
 
 fn valid_own_job_name(value: &str) -> bool {
-    !value.trim().is_empty() && value.trim() == value && value.chars().count() <= MAX_OWN_JOB_NAME_CHARS
+    !value.trim().is_empty()
+        && value.trim() == value
+        && value.chars().count() <= MAX_OWN_JOB_NAME_CHARS
 }
 
 fn valid_own_job_id(value: &str) -> bool {
@@ -245,7 +247,10 @@ pub fn validate_job_action(action: &JobAction) -> Result<(), CompanyRecordError>
         action.hire_id,
     ) {
         (JobActionKind::Assign, Some(assignee), None)
-            if is_hex_id(assignee) && action.job_name.is_none() => Ok(()),
+            if is_hex_id(assignee) && action.job_name.is_none() =>
+        {
+            Ok(())
+        }
         (JobActionKind::Assign, _, _) => Err(CompanyRecordError::Invalid(
             "assign needs assigneePubkey and no hireId",
         )),
