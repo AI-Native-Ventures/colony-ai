@@ -197,16 +197,16 @@ test.describe("Pipeline drag", () => {
     await openPipeline(page, { notContactedUnsupported: true });
     await expect
       .poll(() =>
-          page.evaluate(
-            () =>
-              (
-                window as Window & {
-                  __BUZZ_E2E_WHATSAPP_STATE__?: {
-                    notContactedCalls?: number;
-                  };
-                }
-              ).__BUZZ_E2E_WHATSAPP_STATE__?.notContactedCalls ?? 0,
-          ),
+        page.evaluate(
+          () =>
+            (
+              window as Window & {
+                __BUZZ_E2E_WHATSAPP_STATE__?: {
+                  notContactedCalls?: number;
+                };
+              }
+            ).__BUZZ_E2E_WHATSAPP_STATE__?.notContactedCalls ?? 0,
+        ),
       )
       .toBeGreaterThan(0);
     await expect(
