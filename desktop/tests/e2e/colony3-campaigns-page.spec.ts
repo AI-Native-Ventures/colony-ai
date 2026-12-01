@@ -10,6 +10,22 @@ const PROOF_DIR =
   process.env.CAMPAIGNS_PAGE_PROOF_DIR ?? "test-results/campaigns-page-proof";
 const PAGE_SIZE = 15;
 
+function computedColorAlpha(color: string) {
+  const match = color.match(/^rgba?\((.*)\)$/u);
+  if (!match) return Number.NaN;
+
+  const value = match[1].trim();
+  const slashIndex = value.lastIndexOf("/");
+  const alpha =
+    slashIndex >= 0
+      ? value.slice(slashIndex + 1).trim()
+      : value.split(",").length === 4
+        ? value.split(",")[3].trim()
+        : "1";
+  const parsed = Number.parseFloat(alpha);
+  return alpha.endsWith("%") ? parsed / 100 : parsed;
+}
+
 type FixtureOptions = {
   campaignCount?: number;
   theme?: "dark" | "light";
@@ -225,6 +241,37 @@ test.describe("All campaigns page", () => {
     );
     await capture(page, "1440-dark-filters-applied.png");
   });
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`keeps the campaign filter menu opaque in ${theme} mode`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await installCampaignFixture(page, { campaignCount: 120, theme });
+      await openCampaigns(page);
+
+      await expect(page.locator(".c3l-page")).toHaveCount(0);
+      await expect(page.locator(".c3l-filter-summary")).toBeVisible();
+
+      const menu = page.locator(".c3l-filter-menu-content");
+      await page.locator(".c3l-filter-menu > summary").click();
+      await expect(menu).toBeVisible();
+
+      const styles = await menu.evaluate((element) => {
+        const computed = window.getComputedStyle(element);
+        return {
+          backgroundColor: computed.backgroundColor,
+          borderColor: computed.borderTopColor,
+          borderStyle: computed.borderTopStyle,
+          borderWidth: computed.borderTopWidth,
+        };
+      });
+      expect(computedColorAlpha(styles.backgroundColor)).toBe(1);
+      expect(computedColorAlpha(styles.borderColor)).toBe(1);
+      expect(Number.parseFloat(styles.borderWidth)).toBeGreaterThan(0);
+      expect(styles.borderStyle).toBe("solid");
+    });
+  }
 
   test("captures the no-match state at mobile width in dark mode", async ({
     page,
