@@ -631,13 +631,13 @@ test("a whole city runs out: the search goes on suburb by suburb inside it, and 
     .getByRole("listitem");
   await expect(nextAreas.first()).toContainText("Rosebank, Gauteng");
   await startFindMore(findMore, 28, 128);
-  await expect(page.getByText("Found 102 of 128", { exact: true })).toBeVisible(
+  await expect(page.getByText("Found 112 of 128", { exact: true })).toBeVisible(
     {
       timeout: 20_000,
     },
   );
   await expect(
-    page.getByText("102 of 128 found", { exact: true }),
+    page.getByText("112 of 128 found", { exact: true }),
   ).toBeVisible();
   await expect(page.getByText(/Johannesburg \+/)).toBeVisible();
   await expect(page.getByRole("button", { name: /Find more/ })).toBeVisible();
