@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use buzz_core::company_functions::{CompanyFunction, FunctionAction, FunctionActionKind};
-use buzz_core::company_jobs::{job_d_tag, JobAction, JobActionKind, JobHead, JobState};
+use buzz_core::company_jobs::{
+    job_d_tag, JobAction, JobActionKind, JobHead, JobState, KIND_COMPANY_JOB_ACTION,
+    KIND_COMPANY_JOB_HEAD,
+};
 use buzz_core::company_members::{MemberPositionAction, MemberPositionActionKind};
 use buzz_core::company_records::{
     hire_d_tag, HireAction, HireActionKind, HireHead, HireProposal, HireRolePack, HireStatus,
@@ -155,11 +158,28 @@ struct PrebuiltSpecialistFollowUpsActions {
     complete: HireAction,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnAgentOperationsActions {
+    create: HireAction,
+    job_hire_set: JobAction,
+    approve: HireAction,
+    attach_employee: HireAction,
+    complete: HireAction,
+}
+
 fn prebuilt_specialist_follow_ups_actions() -> PrebuiltSpecialistFollowUpsActions {
     serde_json::from_str(include_str!(
         "../../../../../test-fixtures/company-hire/prebuilt-specialist-follow-ups.json"
     ))
     .expect("the checked-in Follow-ups specialist action shapes must deserialize")
+}
+
+fn own_agent_operations_actions() -> OwnAgentOperationsActions {
+    serde_json::from_str(include_str!(
+        "../../../../../test-fixtures/company-hire/own-agent-operations.json"
+    ))
+    .expect("the desktop own-agent hire action sequence must deserialize")
 }
 
 fn auth(keys: &Keys) -> IngestAuth {
@@ -205,6 +225,7 @@ async fn write_job(
         action,
         function: CompanyFunction::Sales,
         job_id: "follow-ups".into(),
+        job_name: None,
         assignee_pubkey,
         hire_id,
         expected_head_event_id,
@@ -214,6 +235,17 @@ async fn write_job(
         .sign_with_keys(&fixture.owner)
         .expect("sign job action");
     handle(&fixture.tenant, &fixture.state, event, auth(&fixture.owner)).await
+}
+
+fn sign_raw_job_action(keys: &Keys, action: &JobAction) -> Event {
+    let d_tag = action.d_tag().expect("the test job action has a coordinate");
+    EventBuilder::new(
+        Kind::Custom(KIND_COMPANY_JOB_ACTION as u16),
+        serde_json::to_string(action).expect("serialize test job action"),
+    )
+    .tags([Tag::parse(["d", d_tag.as_str()]).expect("job action d tag")])
+    .sign_with_keys(keys)
+    .expect("sign raw test job action")
 }
 
 async fn assign_employee(fixture: &Fixture, employee: &Keys) -> JobHead {
@@ -471,6 +503,92 @@ async fn post_employee_introduction(fixture: &Fixture, channel_id: Uuid, content
     .expect("ingest the employee introduction");
     assert!(accepted.accepted, "the employee introduction is accepted");
     introduction
+}
+
+async fn post_hire_introduction(
+    fixture: &Fixture,
+    employee: &Keys,
+    content: &str,
+) -> Event {
+    let introduction = EventBuilder::new(Kind::Custom(KIND_STREAM_MESSAGE as u16), content)
+        .tags([Tag::parse(["h", fixture.channel_id.to_string().as_str()]).expect("h tag")])
+        .sign_with_keys(employee)
+        .expect("sign the own-agent introduction");
+    let accepted = crate::handlers::ingest::ingest_event(
+        &fixture.state,
+        &fixture.tenant,
+        introduction.clone(),
+        auth(employee),
+    )
+    .await
+    .expect("ingest the own-agent introduction");
+    assert!(accepted.accepted, "the own-agent introduction is accepted");
+    introduction
+}
+
+async fn create_own_agent_hire(fixture: &Fixture) -> OwnAgentOperationsActions {
+    let mut actions = own_agent_operations_actions();
+    let hire_id = actions.create.hire_id;
+    let proposal = actions
+        .create
+        .proposal
+        .as_mut()
+        .expect("the desktop own-agent fixture contains its proposal");
+    proposal.hire_id = hire_id;
+    proposal.introduction_channel_id = fixture.channel_id;
+    proposal.manager_pubkey = Some(fixture.owner.public_key().to_hex());
+    let created = submit_hire(fixture, sign_hire_action(&fixture.owner, &actions.create))
+        .await
+        .expect("create the desktop own-agent hire");
+    assert!(created.accepted);
+
+    actions.job_hire_set.hire_id = Some(hire_id);
+    let intent = buzz_sdk::company_records::build_job_action(&actions.job_hire_set)
+        .expect("build the desktop own-agent job intent")
+        .sign_with_keys(&fixture.owner)
+        .expect("sign the desktop own-agent job intent");
+    let set = handle(&fixture.tenant, &fixture.state, intent, auth(&fixture.owner))
+        .await
+        .expect("record the desktop own-agent job intent");
+    assert!(set.accepted);
+    actions
+}
+
+async fn finish_own_agent_hire(
+    fixture: &Fixture,
+    actions: &mut OwnAgentOperationsActions,
+    employee: &Keys,
+) -> Result<IngestResult, IngestError> {
+    let hire_id = actions.create.hire_id;
+    actions.approve.expected_head_event_id = Some(hire_head_id(fixture, hire_id).await);
+    submit_hire(
+        fixture,
+        sign_hire_action(&fixture.owner, &actions.approve),
+    )
+    .await?;
+
+    actions.attach_employee.expected_head_event_id = Some(hire_head_id(fixture, hire_id).await);
+    actions.attach_employee.employee_pubkey = Some(employee.public_key().to_hex());
+    submit_hire(
+        fixture,
+        sign_hire_action(&fixture.owner, &actions.attach_employee),
+    )
+    .await?;
+
+    let introduction = post_hire_introduction(
+        fixture,
+        employee,
+        "Designer here. I have joined to create website designs in Operations.",
+    )
+    .await;
+    actions.complete.expected_head_event_id = Some(hire_head_id(fixture, hire_id).await);
+    actions.complete.employee_pubkey = Some(employee.public_key().to_hex());
+    actions.complete.introduction_event_id = Some(introduction.id.to_hex());
+    submit_hire(
+        fixture,
+        sign_hire_action(&fixture.owner, &actions.complete),
+    )
+    .await
 }
 
 async fn create_hire(fixture: &Fixture, hire_id: Uuid) {
@@ -819,4 +937,302 @@ async fn prebuilt_follow_ups_replays_the_relay_completion_contract() {
     .expect("the immutable job intent remains queryable");
     assert_eq!(retained_intent.function, CompanyFunction::Sales);
     assert_eq!(retained_intent.job_id, "follow-ups");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres"]
+async fn owner_completes_the_desktop_own_agent_job_sequence() {
+    let fixture = fixture().await;
+    let mut actions = create_own_agent_hire(&fixture).await;
+    let completed = finish_own_agent_hire(&fixture, &mut actions, &fixture.employee)
+        .await
+        .expect("complete the desktop own-agent sequence");
+    assert!(completed.accepted);
+
+    let hire_id = actions.create.hire_id;
+    let employee_pubkey = fixture.employee.public_key().to_hex();
+    let hired = assert_prebuilt_hire_head(
+        &fixture,
+        hire_id,
+        HireStatus::Hired,
+        Some(&employee_pubkey),
+    )
+    .await;
+    assert_eq!(hired.proposal.title, "Designer");
+    let assignment = current_job_head(
+        &fixture.state,
+        fixture.tenant.community(),
+        CompanyFunction::Operations,
+        &actions.job_hire_set.job_id,
+    )
+    .await
+    .expect("read the own-agent job head")
+    .expect("completing the hire assigned its job");
+    assert_eq!(assignment.state, JobState::Filled);
+    assert_eq!(assignment.job_name.as_deref(), Some("Designer"));
+    assert_eq!(assignment.assignee_pubkey.as_deref(), Some(employee_pubkey.as_str()));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres"]
+async fn only_the_owner_can_create_an_own_agent_job() {
+    let fixture = fixture().await;
+    fixture
+        .state
+        .db
+        .add_relay_member(
+            fixture.tenant.community(),
+            &fixture.replacement.public_key().to_hex(),
+            "admin",
+            None,
+        )
+        .await
+        .expect("add an administrator");
+    let action = own_agent_operations_actions().job_hire_set;
+    let event = buzz_sdk::company_records::build_job_action(&action)
+        .expect("build the desktop own-agent action")
+        .sign_with_keys(&fixture.replacement)
+        .expect("sign the administrator own-agent action");
+
+    assert_eq!(
+        rejection(handle(
+            &fixture.tenant,
+            &fixture.state,
+            event,
+            auth(&fixture.replacement),
+        )
+        .await),
+        "restricted: only the owner can create an own-agent job"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres"]
+async fn own_agent_job_names_over_forty_characters_are_rejected_by_the_handler() {
+    let fixture = fixture().await;
+    let mut action = own_agent_operations_actions().job_hire_set;
+    action.job_name = Some("D".repeat(41));
+    let result = handle(
+        &fixture.tenant,
+        &fixture.state,
+        sign_raw_job_action(&fixture.owner, &action),
+        auth(&fixture.owner),
+    )
+    .await;
+
+    assert!(rejection(result).contains("custom job needs a 1 to 40 character name"));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres"]
+async fn an_eleventh_own_agent_job_in_one_department_is_rejected() {
+    let fixture = fixture().await;
+    for index in 0..10 {
+        let job_id = Uuid::new_v4().to_string();
+        let head = JobHead {
+            schema_version: COMPANY_RECORD_SCHEMA_VERSION,
+            function: CompanyFunction::Operations,
+            job_id: job_id.clone(),
+            job_name: Some(format!("Designer {index}")),
+            state: JobState::Filled,
+            assignee_pubkey: Some(fixture.employee.public_key().to_hex()),
+            updated_by_pubkey: fixture.owner.public_key().to_hex(),
+            updated_at: 1_795_000_000,
+        };
+        let d_tag = job_d_tag(CompanyFunction::Operations, &job_id)
+            .expect("the generated UUID is a valid job id");
+        let event = EventBuilder::new(
+            Kind::Custom(KIND_COMPANY_JOB_HEAD as u16),
+            serde_json::to_string(&head).expect("serialize own-agent job head"),
+        )
+        .tags([Tag::parse(["d", d_tag.as_str()]).expect("own-agent job d tag")])
+        .sign_with_keys(&fixture.state.relay_keypair)
+        .expect("sign current own-agent job head");
+        fixture
+            .state
+            .db
+            .insert_event(fixture.tenant.community(), &event, None)
+            .await
+            .expect("seed own-agent job head for capacity test");
+    }
+
+    let hire_id = Uuid::new_v4();
+    create_hire(&fixture, hire_id).await;
+    let action = JobAction {
+        schema_version: COMPANY_RECORD_SCHEMA_VERSION,
+        action: JobActionKind::HireSet,
+        function: CompanyFunction::Operations,
+        job_id: Uuid::new_v4().to_string(),
+        job_name: Some("Designer".into()),
+        assignee_pubkey: None,
+        hire_id: Some(hire_id),
+        expected_head_event_id: None,
+    };
+    let event = buzz_sdk::company_records::build_job_action(&action)
+        .expect("build the eleventh own-agent job intent")
+        .sign_with_keys(&fixture.owner)
+        .expect("sign the eleventh own-agent job intent");
+    assert!(rejection(handle(&fixture.tenant, &fixture.state, event, auth(&fixture.owner)).await)
+        .contains("this part already has 10 own-agent jobs"));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres"]
+async fn an_own_agent_job_refuses_an_employee_owned_by_another_member() {
+    let fixture = fixture_without_employee_owner().await;
+    let foreign_owner = Keys::generate();
+    fixture
+        .state
+        .db
+        .ensure_user(
+            fixture.tenant.community(),
+            &foreign_owner.public_key().to_bytes(),
+        )
+        .await
+        .expect("ensure foreign employee owner");
+    assert!(fixture
+        .state
+        .db
+        .set_agent_owner(
+            fixture.tenant.community(),
+            &fixture.employee.public_key().to_bytes(),
+            &foreign_owner.public_key().to_bytes(),
+        )
+        .await
+        .expect("register the employee to another owner"));
+    let mut actions = create_own_agent_hire(&fixture).await;
+    let result = finish_own_agent_hire(&fixture, &mut actions, &fixture.employee).await;
+
+    assert!(rejection(result)
+        .contains("an own-agent job can only be assigned to an agent in this company"));
+    let current = current_job_head(
+        &fixture.state,
+        fixture.tenant.community(),
+        CompanyFunction::Operations,
+        &actions.job_hire_set.job_id,
+    )
+    .await
+    .expect("read the own-agent job after rejected completion");
+    assert!(current.is_none(), "the rejected completion writes no job head");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres"]
+async fn team_termination_clears_the_own_agent_job_assignment() {
+    let fixture = fixture().await;
+    let mut actions = create_own_agent_hire(&fixture).await;
+    finish_own_agent_hire(&fixture, &mut actions, &fixture.employee)
+        .await
+        .expect("complete the own-agent hire");
+    let position_event_id = crate::handlers::company_member_records::load_position_for_proposal(
+        &fixture.state,
+        fixture.tenant.community(),
+        &fixture.employee.public_key().to_hex(),
+    )
+    .await
+    .expect("read the employee position")
+    .expect("the hired employee has a position")
+    .0
+    .event
+    .id
+    .to_hex();
+    terminate_employee(&fixture, &fixture.employee, position_event_id).await;
+
+    let assignment = current_job_head(
+        &fixture.state,
+        fixture.tenant.community(),
+        CompanyFunction::Operations,
+        &actions.job_hire_set.job_id,
+    )
+    .await
+    .expect("read the cleared own-agent job")
+    .expect("the relay retains an empty job head");
+    assert_eq!(assignment.state, JobState::Empty);
+    assert_eq!(assignment.assignee_pubkey, None);
+    assert_eq!(assignment.job_name.as_deref(), Some("Designer"));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres"]
+async fn removing_an_own_agent_member_clears_its_job_assignment() {
+    let fixture = fixture().await;
+    let mut actions = create_own_agent_hire(&fixture).await;
+    finish_own_agent_hire(&fixture, &mut actions, &fixture.employee)
+        .await
+        .expect("complete the own-agent hire");
+    let employee_pubkey = fixture.employee.public_key().to_hex();
+    fixture
+        .state
+        .db
+        .add_relay_member(
+            fixture.tenant.community(),
+            &employee_pubkey,
+            "member",
+            None,
+        )
+        .await
+        .expect("add the own agent as a relay member");
+
+    crate::handlers::ingest::remove_leaving_member(
+        &fixture.tenant,
+        &fixture.state,
+        &employee_pubkey,
+        &"e".repeat(64),
+    )
+    .await
+    .expect("remove the own agent from relay membership");
+
+    let assignment = current_job_head(
+        &fixture.state,
+        fixture.tenant.community(),
+        CompanyFunction::Operations,
+        &actions.job_hire_set.job_id,
+    )
+    .await
+    .expect("read the own-agent job after member removal")
+    .expect("the relay retains an empty job head");
+    assert_eq!(assignment.state, JobState::Empty);
+    assert_eq!(assignment.assignee_pubkey, None);
+    assert_eq!(assignment.job_name.as_deref(), Some("Designer"));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Postgres"]
+async fn archiving_or_deleting_an_own_agent_clears_its_job_assignment() {
+    let fixture = fixture().await;
+    let mut actions = create_own_agent_hire(&fixture).await;
+    finish_own_agent_hire(&fixture, &mut actions, &fixture.employee)
+        .await
+        .expect("complete the own-agent hire");
+    let employee_pubkey = fixture.employee.public_key().to_hex();
+    let archive = EventBuilder::new(
+        Kind::from(buzz_core::kind::KIND_IA_ARCHIVE_REQUEST as u16),
+        "",
+    )
+    .tags([
+        Tag::parse(["-"]).expect("protected tag"),
+        Tag::parse(["p", employee_pubkey.as_str()]).expect("employee tag"),
+    ])
+    .sign_with_keys(&fixture.owner)
+    .expect("sign the agent archive request");
+    crate::handlers::identity_archive::handle_identity_archive_event(
+        &fixture.tenant,
+        &fixture.state,
+        &archive,
+    )
+    .await
+    .expect("archive the own agent");
+
+    let assignment = current_job_head(
+        &fixture.state,
+        fixture.tenant.community(),
+        CompanyFunction::Operations,
+        &actions.job_hire_set.job_id,
+    )
+    .await
+    .expect("read the own-agent job after archive")
+    .expect("archive reconciliation retains an empty job head");
+    assert_eq!(assignment.state, JobState::Empty);
+    assert_eq!(assignment.assignee_pubkey, None);
+    assert_eq!(assignment.job_name.as_deref(), Some("Designer"));
 }

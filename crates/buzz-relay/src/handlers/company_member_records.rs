@@ -353,6 +353,27 @@ pub(crate) async fn is_registered_employee(
     Ok(identity.is_some_and(|(_, owner)| owner.is_some()))
 }
 
+/// Returns whether an employee is registered under the owner who created an own-agent job.
+pub(crate) async fn is_registered_employee_owned_by(
+    state: &AppState,
+    community_id: CommunityId,
+    pubkey_hex: &str,
+    owner_pubkey_hex: &str,
+) -> Result<bool, IngestError> {
+    let pubkey = nostr::PublicKey::from_hex(pubkey_hex)
+        .map_err(|_| invalid("member pubkey is not valid hexadecimal"))?;
+    let owner_pubkey = nostr::PublicKey::from_hex(owner_pubkey_hex)
+        .map_err(|_| invalid("job owner pubkey is not valid hexadecimal"))?;
+    let identity = state
+        .db
+        .get_agent_channel_policy(community_id, &pubkey.to_bytes())
+        .await
+        .map_err(internal)?;
+    Ok(identity.is_some_and(|(_, owner)| {
+        owner.as_deref() == Some(owner_pubkey.to_bytes().as_slice())
+    }))
+}
+
 /// A relay-signed member head prepared while holding the community tree lock.
 pub(crate) struct PreparedMemberPositionHead {
     /// Member coordinate used for replacement.

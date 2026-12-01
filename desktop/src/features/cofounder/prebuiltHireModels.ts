@@ -83,15 +83,18 @@ export function buildPrebuiltJobHireSetAction({
   functionId,
   hireId,
   jobId,
+  jobName,
 }: {
   functionId: FunctionId;
   hireId: string;
   jobId: string;
+  jobName?: string;
 }): Extract<CompanyJobActionInput, { action: "hire_set" }> {
   return {
     action: "hire_set",
     functionId,
     jobId,
+    ...(jobName ? { jobName } : {}),
     hireId,
     expectedHeadEventId: null,
   };

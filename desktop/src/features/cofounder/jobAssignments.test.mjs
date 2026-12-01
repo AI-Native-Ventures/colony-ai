@@ -10,6 +10,7 @@ import {
 } from "./cofounderRecords.ts";
 import {
   KIND_COMPANY_JOB_HEAD,
+  KIND_COMPANY_JOB_ACTION,
   buildCompanyJobActionEvent,
   companyJobDTag,
   companyJobHireDTag,
@@ -34,6 +35,8 @@ function signedHead(kind, dTag, content) {
 }
 
 test("job coordinates use stable ids and pending hires use their own coordinate", () => {
+  assert.equal(KIND_COMPANY_JOB_HEAD, 30690);
+  assert.equal(KIND_COMPANY_JOB_ACTION, 47080);
   assert.equal(
     companyJobDTag("sales", "follow-ups"),
     "company:job:sales:follow-ups",
@@ -122,6 +125,41 @@ test("pending job intents stay separate from current assignment heads", () => {
   assert.equal(parseCompanyJobHead(intent, RELAY), null);
 });
 
+test("own-agent job heads and hire intents preserve their name and UUID id", () => {
+  const jobId = "00000000-0000-4000-8000-000000000021";
+  const head = signedHead(
+    KIND_COMPANY_JOB_HEAD,
+    companyJobDTag("operations", jobId),
+    {
+      schemaVersion: 1,
+      function: "operations",
+      jobId,
+      jobName: "Designer",
+      state: "filled",
+      assigneePubkey: "a".repeat(64),
+      updatedByPubkey: "b".repeat(64),
+      updatedAt: 1_795_000_000,
+    },
+  );
+  assert.equal(parseCompanyJobHead(head, RELAY)?.jobName, "Designer");
+
+  const malformed = signedHead(
+    KIND_COMPANY_JOB_HEAD,
+    "company:job:operations:follow-ups",
+    {
+      schemaVersion: 1,
+      function: "operations",
+      jobId: "follow-ups",
+      jobName: "Designer",
+      state: "filled",
+      assigneePubkey: "a".repeat(64),
+      updatedByPubkey: "b".repeat(64),
+      updatedAt: 1_795_000_000,
+    },
+  );
+  assert.equal(parseCompanyJobHead(malformed, RELAY), null);
+});
+
 test("a relay without job records leaves every job on its existing fallback", () => {
   assert.deepEqual(parseCompanyJobHeads([], RELAY), []);
 });
@@ -142,4 +180,34 @@ test("job action builders bind their content to the relay coordinate", () => {
     assigneePubkey: "a".repeat(64),
   });
   assert.deepEqual(wire.tags, [["d", "company:job:sales:follow-ups"]]);
+
+  const ownHire = buildCompanyJobActionEvent({
+    action: "hire_set",
+    functionId: "operations",
+    jobId: "00000000-0000-4000-8000-000000000021",
+    jobName: "Designer",
+    hireId: "00000000-0000-4000-8000-000000000022",
+    expectedHeadEventId: null,
+  });
+  assert.deepEqual(JSON.parse(ownHire.content), {
+    schemaVersion: 1,
+    action: "hire_set",
+    function: "operations",
+    jobId: "00000000-0000-4000-8000-000000000021",
+    hireId: "00000000-0000-4000-8000-000000000022",
+    jobName: "Designer",
+  });
+  assert.deepEqual(ownHire.tags, [
+    ["d", "company:job-hire:00000000-0000-4000-8000-000000000022"],
+  ]);
+  assert.throws(() =>
+    buildCompanyJobActionEvent({
+      action: "hire_set",
+      functionId: "operations",
+      jobId: "follow-ups",
+      jobName: "Designer",
+      hireId: "00000000-0000-4000-8000-000000000022",
+      expectedHeadEventId: null,
+    }),
+  );
 });

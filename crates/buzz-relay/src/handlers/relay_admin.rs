@@ -422,6 +422,23 @@ async fn execute_relay_admin_command(
                     // member row was deleted is retried: the member is already
                     // gone, so only their agents are left to archive. The
                     // command still answers "member not found".
+                    super::company_jobs::clear_job_assignments_for_removed_member(
+                        tenant,
+                        state,
+                        &target_hex,
+                        &sender_hex,
+                    )
+                    .await
+                    .map_err(|error| format!("job assignments could not be cleared: {error:?}"))?;
+                    super::company_functions::reconcile_function_slots(
+                        tenant,
+                        state,
+                        &sender_hex,
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!("function and job records could not be reconciled: {error:?}")
+                    })?;
                     match archive_agents_of_departed_member(
                         tenant,
                         state,
@@ -480,6 +497,17 @@ async fn execute_relay_admin_command(
                 Snapshot::WhenChanged,
             )
             .await;
+
+            super::company_jobs::clear_job_assignments_for_removed_member(
+                tenant,
+                state,
+                &target_hex,
+                &sender_hex,
+            )
+            .await
+            .map_err(|error| {
+                format!("member removed but their job assignments could not be cleared: {error:?}")
+            })?;
 
             // A removed member cannot keep leading a function slot. A failure here
             // is reported, not swallowed; the next slot write or removal retries it.

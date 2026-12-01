@@ -388,6 +388,40 @@ export async function seedCompanyMapWhatsApp(
         if (
           request.action === "post" &&
           request.path === "/api/whatsapp/query" &&
+          request.body?.what === "designers"
+        ) {
+          const commands =
+            (
+              window as Window & {
+                __BUZZ_E2E_COMMAND_LOG__?: Array<{
+                  command: string;
+                  payload: unknown;
+                }>;
+              }
+            ).__BUZZ_E2E_COMMAND_LOG__ ?? [];
+          const pubkeys = new Set<string>();
+          for (const entry of commands) {
+            if (entry.command !== "add_channel_members" || !entry.payload) {
+              continue;
+            }
+            const payload = entry.payload as {
+              channelId?: unknown;
+              pubkeys?: unknown;
+            };
+            if (
+              payload.channelId === channelId &&
+              Array.isArray(payload.pubkeys)
+            ) {
+              for (const pubkey of payload.pubkeys) {
+                if (typeof pubkey === "string") pubkeys.add(pubkey);
+              }
+            }
+          }
+          return { designers: [...pubkeys].map((pubkey) => ({ pubkey })) };
+        }
+        if (
+          request.action === "post" &&
+          request.path === "/api/whatsapp/query" &&
           request.body?.what === "contacts"
         ) {
           return {

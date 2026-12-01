@@ -38,6 +38,8 @@ export type CompanyJobState = "empty" | "filled";
 export type CompanyJobHead = {
   functionId: FunctionId;
   jobId: string;
+  /** Owner-defined label for a custom own-agent job. */
+  jobName?: string;
   state: CompanyJobState;
   assigneePubkey: string | null;
   updatedByPubkey: string;
@@ -49,6 +51,7 @@ export type CompanyJobHireIntent = {
   hireId: string;
   functionId: FunctionId;
   jobId: string;
+  jobName?: string;
   eventId: string;
 };
 
@@ -70,6 +73,7 @@ export type CompanyJobActionInput =
       action: "hire_set";
       functionId: FunctionId;
       jobId: string;
+      jobName?: string;
       hireId: string;
       expectedHeadEventId: string | null;
     };
@@ -86,6 +90,12 @@ function isFunctionId(value: unknown): value is FunctionId {
 
 export function isCompanyJobId(value: string): boolean {
   return value.length <= 40 && JOB_ID_PATTERN.test(value);
+}
+
+export function isOwnCompanyJobName(value: string): boolean {
+  return (
+    value.trim().length > 0 && value.trim() === value && [...value].length <= 40
+  );
 }
 
 /** Stable, display-name-independent coordinate for one job's current assignee. */
@@ -133,6 +143,7 @@ export function parseCompanyJobHead(
       "schemaVersion",
       "function",
       "jobId",
+      "jobName",
       "state",
       "assigneePubkey",
       "updatedByPubkey",
@@ -144,6 +155,7 @@ export function parseCompanyJobHead(
   const schemaVersion = content.schemaVersion;
   const functionId = content.function;
   const jobId = content.jobId;
+  const jobName = content.jobName;
   const state = content.state;
   const assigneePubkey = content.assigneePubkey;
   const updatedByPubkey = content.updatedByPubkey;
@@ -152,6 +164,10 @@ export function parseCompanyJobHead(
     schemaVersion !== COMPANY_RECORD_SCHEMA_VERSION ||
     functionId !== coordinate.functionId ||
     jobId !== coordinate.jobId ||
+    (jobName !== undefined &&
+      (typeof jobName !== "string" ||
+        !isOwnCompanyJobName(jobName) ||
+        !UUID_PATTERN.test(jobId))) ||
     (state !== "empty" && state !== "filled") ||
     typeof updatedByPubkey !== "string" ||
     !PUBKEY_PATTERN.test(updatedByPubkey) ||
@@ -170,6 +186,7 @@ export function parseCompanyJobHead(
     }
     return {
       ...coordinate,
+      ...(typeof jobName === "string" ? { jobName } : {}),
       state,
       assigneePubkey,
       updatedByPubkey,
@@ -180,6 +197,7 @@ export function parseCompanyJobHead(
   if (assigneePubkey !== undefined) return null;
   return {
     ...coordinate,
+    ...(typeof jobName === "string" ? { jobName } : {}),
     state,
     assigneePubkey: null,
     updatedByPubkey,
@@ -210,6 +228,7 @@ export function parseCompanyJobHireIntent(
       "hireId",
       "function",
       "jobId",
+      "jobName",
       "setByPubkey",
       "updatedAt",
     ]) ||
@@ -218,6 +237,10 @@ export function parseCompanyJobHireIntent(
     !isFunctionId(content.function) ||
     typeof content.jobId !== "string" ||
     !isCompanyJobId(content.jobId) ||
+    (content.jobName !== undefined &&
+      (typeof content.jobName !== "string" ||
+        !isOwnCompanyJobName(content.jobName) ||
+        !UUID_PATTERN.test(content.jobId))) ||
     typeof content.setByPubkey !== "string" ||
     !PUBKEY_PATTERN.test(content.setByPubkey) ||
     typeof content.updatedAt !== "number" ||
@@ -230,6 +253,9 @@ export function parseCompanyJobHireIntent(
     hireId,
     functionId: content.function,
     jobId: content.jobId,
+    ...(typeof content.jobName === "string"
+      ? { jobName: content.jobName }
+      : {}),
     eventId: event.id,
   };
 }
@@ -239,6 +265,13 @@ export function buildCompanyJobActionEvent(input: CompanyJobActionInput): {
   content: string;
   tags: string[][];
 } {
+  if (
+    input.action === "hire_set" &&
+    input.jobName !== undefined &&
+    (!isOwnCompanyJobName(input.jobName) || !UUID_PATTERN.test(input.jobId))
+  ) {
+    throw new Error("The own-agent job name or id is not valid.");
+  }
   const content = {
     schemaVersion: COMPANY_RECORD_SCHEMA_VERSION,
     action: input.action,
@@ -247,7 +280,12 @@ export function buildCompanyJobActionEvent(input: CompanyJobActionInput): {
     ...(input.action === "assign"
       ? { assigneePubkey: input.assigneePubkey }
       : {}),
-    ...(input.action === "hire_set" ? { hireId: input.hireId } : {}),
+    ...(input.action === "hire_set"
+      ? {
+          hireId: input.hireId,
+          ...(input.jobName ? { jobName: input.jobName } : {}),
+        }
+      : {}),
     ...(input.expectedHeadEventId
       ? { expectedHeadEventId: input.expectedHeadEventId }
       : {}),
@@ -331,7 +369,9 @@ export async function fetchCompanyJobHireIntent(
 }
 
 /** Reads the bounded set of current relay-authored hire-intent heads. */
-export async function fetchCompanyJobHireIntents(): Promise<CompanyJobHireIntent[]> {
+export async function fetchCompanyJobHireIntents(): Promise<
+  CompanyJobHireIntent[]
+> {
   const relaySelf = await getRelaySelf();
   if (!relaySelf) {
     throw new Error("This relay does not advertise a signing identity.");

@@ -104,11 +104,16 @@ pub(super) async fn handle(
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
+    let is_owner = role.as_deref() == Some("owner");
     if !role.as_deref().is_some_and(is_admin) {
         tx.rollback().await.map_err(internal)?;
         return Err(forbidden(
             "only the owner or an admin can assign company jobs",
         ));
+    }
+    if action.job_name.is_some() && !is_owner {
+        tx.rollback().await.map_err(internal)?;
+        return Err(forbidden("only the owner can create an own-agent job"));
     }
 
     let command_id = event.id.to_bytes();
@@ -130,6 +135,11 @@ pub(super) async fn handle(
     }
     if action.action == JobActionKind::HireSet {
         ensure_hire_can_take_job(state, community_id, &action, &actor_pubkey).await?;
+    }
+
+    if action.job_name.is_some() {
+        lock_own_job_department(&mut tx, community_id, action.function).await?;
+        ensure_own_job_capacity(state, community_id, action.function).await?;
     }
 
     lock_job_coordinate(&mut tx, community_id, &d_tag).await?;
@@ -162,7 +172,23 @@ pub(super) async fn handle(
         return Err(error);
     }
 
-    let content = next_job_content(&action, &actor_pubkey)?;
+    let current_job_name = if matches!(
+        action.action,
+        JobActionKind::Assign | JobActionKind::Clear
+    ) {
+        current_stored
+            .as_ref()
+            .map(|stored| {
+                serde_json::from_str::<JobHead>(&stored.event.content)
+                    .map(|head| head.job_name)
+                    .map_err(|error| internal(format!("stored job head is invalid: {error}")))
+            })
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
+    let content = next_job_content(&action, &actor_pubkey, current_job_name)?;
     let head_event = relay_head_event(
         state,
         KIND_COMPANY_JOB_HEAD,
@@ -227,7 +253,11 @@ pub(super) async fn handle(
     })
 }
 
-fn next_job_content(action: &JobAction, actor_pubkey: &str) -> Result<String, IngestError> {
+fn next_job_content(
+    action: &JobAction,
+    actor_pubkey: &str,
+    existing_job_name: Option<String>,
+) -> Result<String, IngestError> {
     let now = Utc::now().timestamp();
     match action.action {
         JobActionKind::Assign | JobActionKind::Clear => {
@@ -235,6 +265,7 @@ fn next_job_content(action: &JobAction, actor_pubkey: &str) -> Result<String, In
                 schema_version: COMPANY_RECORD_SCHEMA_VERSION,
                 function: action.function,
                 job_id: action.job_id.clone(),
+                job_name: existing_job_name,
                 state: if action.action == JobActionKind::Assign {
                     JobState::Filled
                 } else {
@@ -256,6 +287,7 @@ fn next_job_content(action: &JobAction, actor_pubkey: &str) -> Result<String, In
                 hire_id,
                 function: action.function,
                 job_id: action.job_id.clone(),
+                job_name: action.job_name.clone(),
                 set_by_pubkey: actor_pubkey.to_owned(),
                 updated_at: now,
             };
@@ -341,6 +373,106 @@ async fn ensure_hire_can_take_job(
         }
     }
     Ok(())
+}
+
+async fn lock_own_job_department(
+    tx: &mut Transaction<'_, Postgres>,
+    community_id: CommunityId,
+    function: CompanyFunction,
+) -> Result<(), IngestError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!(
+            "company-own-job-limit:{}:{}",
+            community_id.as_uuid(),
+            function.id()
+        ))
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+    Ok(())
+}
+
+async fn ensure_own_job_capacity(
+    state: &AppState,
+    community_id: CommunityId,
+    function: CompanyFunction,
+) -> Result<(), IngestError> {
+    let active = current_job_assignments(state, community_id)
+        .await?
+        .into_iter()
+        .filter(|(_, head)| {
+            head.function == function && head.job_name.is_some() && head.state == JobState::Filled
+        })
+        .count();
+    let mut pending = 0usize;
+    for intent in current_job_hire_intents(state, community_id).await? {
+        if intent.function != function || intent.job_name.is_none() {
+            continue;
+        }
+        let tag = buzz_core::company_records::hire_d_tag(intent.hire_id);
+        let Some(stored) = super::company_hires::current_hire_head(state, community_id, &tag)
+            .await?
+        else {
+            continue;
+        };
+        let hire = super::company_hires::parse_hire_head(&stored)?;
+        if matches!(
+            hire.status,
+            HireStatus::Proposed | HireStatus::AwaitingFounder | HireStatus::Approved
+        ) {
+            pending += 1;
+        }
+    }
+    if active + pending >= 10 {
+        return Err(conflict(
+            "this part already has 10 own-agent jobs; remove one before adding another",
+        ));
+    }
+    Ok(())
+}
+
+async fn current_job_hire_intents(
+    state: &AppState,
+    community_id: CommunityId,
+) -> Result<Vec<JobHireHead>, IngestError> {
+    let mut query = EventQuery::for_community(community_id);
+    query.kinds = Some(vec![KIND_COMPANY_JOB_HEAD as i32]);
+    query.pubkey = Some(state.relay_keypair.public_key().to_bytes().to_vec());
+    query.global_only = true;
+    query.limit = Some(MAX_CURRENT_JOB_HEADS + 1);
+    let rows = state
+        .db
+        .query_events_for_event_write(&query)
+        .await
+        .map_err(internal)?;
+    if rows.len() as i64 > MAX_CURRENT_JOB_HEADS {
+        return Err(internal(
+            "company job records exceed the supported current-head limit",
+        ));
+    }
+    let mut intents = Vec::new();
+    for stored in rows {
+        let d_tag = stored
+            .event
+            .tags
+            .iter()
+            .find(|tag| tag.kind().to_string() == "d")
+            .and_then(|tag| tag.content())
+            .ok_or_else(|| internal("stored job record has no d tag"))?;
+        let Ok(JobRecordRef::HireIntent(hire_id)) = parse_job_d_tag(d_tag) else {
+            continue;
+        };
+        verify_stored_head(&stored, KIND_COMPANY_JOB_HEAD, d_tag, state)?;
+        let head = serde_json::from_str::<JobHireHead>(&stored.event.content)
+            .map_err(|error| internal(format!("stored job intent is invalid: {error}")))?;
+        validate_job_hire_head(&head)
+            .map_err(|error| internal(format!("stored job intent: {error}")))?;
+        if head.hire_id != hire_id {
+            return Err(internal("stored job intent does not match its d tag"));
+        }
+        intents.push(head);
+    }
+    Ok(intents)
 }
 
 async fn job_assignee_is_active(
@@ -497,6 +629,19 @@ pub(super) async fn assign_job_for_hire_in_tx(
     let Some(intent) = current_job_hire(state, community_id, hire_id).await? else {
         return Ok(None);
     };
+    if intent.job_name.is_some()
+        && !super::company_member_records::is_registered_employee_owned_by(
+            state,
+            community_id,
+            employee_pubkey,
+            &intent.set_by_pubkey,
+        )
+        .await?
+    {
+        return Err(forbidden(
+            "an own-agent job can only be assigned to an agent in this company",
+        ));
+    }
     let d_tag = job_d_tag(intent.function, &intent.job_id)
         .map_err(|error| internal(format!("job hire id: {error}")))?;
     lock_job_coordinate(tx, community_id, &d_tag).await?;
@@ -538,6 +683,7 @@ pub(super) async fn assign_job_for_hire_in_tx(
         schema_version: COMPANY_RECORD_SCHEMA_VERSION,
         function: intent.function,
         job_id: intent.job_id,
+        job_name: intent.job_name,
         state: JobState::Filled,
         assignee_pubkey: Some(employee_pubkey.to_owned()),
         updated_by_pubkey: actor_pubkey.to_owned(),
@@ -648,10 +794,20 @@ async fn empty_job_in_tx(
         return Ok(None);
     }
     let current_stored = current_job_stored(state, community_id, &d_tag).await?;
+    let job_name = current_stored
+        .as_ref()
+        .map(|stored| {
+            serde_json::from_str::<JobHead>(&stored.event.content)
+                .map(|head| head.job_name)
+                .map_err(|error| internal(format!("stored job head is invalid: {error}")))
+        })
+        .transpose()?
+        .flatten();
     let head = JobHead {
         schema_version: COMPANY_RECORD_SCHEMA_VERSION,
         function,
         job_id: job_id.to_owned(),
+        job_name,
         state: JobState::Empty,
         assignee_pubkey: None,
         updated_by_pubkey: actor_pubkey.to_owned(),
@@ -716,6 +872,51 @@ pub(super) async fn clear_job_assignments_by_in_tx(
         }
     }
     Ok(cleared)
+}
+
+/// Clears jobs held by a member after relay membership has been removed.
+///
+/// The caller retries this on an already-removed member so a partial member
+/// removal cannot leave a stale job assignment behind.
+pub(crate) async fn clear_job_assignments_for_removed_member(
+    tenant: &TenantContext,
+    state: &Arc<AppState>,
+    assignee: &str,
+    actor_pubkey: &str,
+) -> Result<(), IngestError> {
+    let community_id = tenant.community();
+    let mut tx = state
+        .db
+        .begin_event_write_transaction()
+        .await
+        .map_err(internal)?;
+    buzz_deletion::store(&state.db)
+        .guard_transaction(&mut tx, community_id)
+        .await
+        .map_err(|error| {
+            IngestError::Rejected(format!("restricted: community writes are fenced: {error}"))
+        })?;
+    let job_heads = clear_job_assignments_by_in_tx(
+        &mut tx,
+        state,
+        community_id,
+        assignee,
+        actor_pubkey,
+    )
+    .await?;
+    tx.commit().await.map_err(internal)?;
+    for job in &job_heads {
+        super::event::dispatch_persistent_event(
+            tenant,
+            state,
+            job,
+            KIND_COMPANY_JOB_HEAD,
+            &state.relay_keypair.public_key().to_hex(),
+            None,
+        )
+        .await;
+    }
+    Ok(())
 }
 
 /// Clears stale job assignees after archive, leave, or administration paths.

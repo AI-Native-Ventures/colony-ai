@@ -12,11 +12,13 @@ import {
   FUNCTION_DESCRIPTIONS,
 } from "@/features/cofounder/functions";
 import { prebuiltHeadForFunction } from "@/features/cofounder/prebuiltAgents";
+import { ownAgentJobsForMap } from "@/features/cofounder/ownAgentJobs";
 import { prebuiltAgentAvatarDataUrl } from "@/features/cofounder/prebuiltAgentAvatar";
 import type {
   PrebuiltHireCompletion,
   PrebuiltHireStartup,
 } from "@/features/cofounder/prebuiltHireStorage";
+import type { CompanyJobHead } from "@/features/cofounder/jobAssignments";
 
 import { fullName, MapDoer, slotForFunction } from "./CompanyMapDoers";
 import type { CompanyMapSummary, ProfileLookup } from "./companyMapTypes";
@@ -188,6 +190,49 @@ export function PrebuiltHireStartupNotice({
   );
 }
 
+export function OwnAgentHireStartupNotice({
+  functionId,
+  jobId,
+  jobName,
+  onRetry,
+  startup,
+}: {
+  functionId: FunctionId;
+  jobId: string;
+  jobName: string;
+  onRetry: () => void;
+  startup: PrebuiltHireStartup;
+}) {
+  const failed = startup.status === "failed";
+  return (
+    <div
+      className="mt-3 rounded-xl border border-border bg-muted/30 p-3 text-sm"
+      data-testid={`cofounder-own-agent-startup-${functionId}-${jobId}`}
+      role={failed ? "alert" : "status"}
+    >
+      <p className="font-bold">
+        {failed
+          ? `${jobName} was hired but did not start.`
+          : `Starting ${jobName}.`}
+      </p>
+      <p className="mt-1 text-muted-foreground">
+        {failed
+          ? startup.error
+          : "You can keep using the company map while this agent starts."}
+      </p>
+      {failed ? (
+        <button
+          className="mt-2 font-bold underline"
+          onClick={onRetry}
+          type="button"
+        >
+          Retry start
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function CompanyMapPartCard({
   activePart,
   canHirePrebuiltHeads,
@@ -198,6 +243,8 @@ export function CompanyMapPartCard({
   onGroupMouseEnter,
   onGroupMouseLeave,
   onHireHead,
+  onHireAgent,
+  companyJobHeads,
   onRetryPrebuiltHireStart,
   ownerName,
   profiles,
@@ -215,11 +262,16 @@ export function CompanyMapPartCard({
   onGroupMouseEnter: (functionId: FunctionId) => void;
   onGroupMouseLeave: () => void;
   onHireHead: (functionId: FunctionId) => void;
-  onRetryPrebuiltHireStart: (functionId: FunctionId) => void;
+  onHireAgent: () => void;
+  companyJobHeads: readonly CompanyJobHead[];
+  onRetryPrebuiltHireStart: (
+    functionId: FunctionId,
+    jobId?: string | null,
+  ) => void;
   ownerName: string;
   profiles: ProfileLookup;
   recentPrebuiltHires?: Partial<Record<FunctionId, PrebuiltHireCompletion>>;
-  prebuiltHireStartups?: Partial<Record<FunctionId, PrebuiltHireStartup>>;
+  prebuiltHireStartups?: Partial<Record<string, PrebuiltHireStartup>>;
   slots: FunctionSlotView[];
   summary: CompanyMapSummary | undefined;
 }) {
@@ -259,6 +311,16 @@ export function CompanyMapPartCard({
           <Link className="company-map-primary-action" to="/today/needs-you">
             See them
           </Link>
+        ) : null}
+        {canHirePrebuiltHeads ? (
+          <button
+            className="company-map-secondary-action"
+            data-testid="cofounder-map-hire-agent"
+            onClick={onHireAgent}
+            type="button"
+          >
+            Hire an agent
+          </button>
         ) : null}
       </section>
     );
@@ -300,6 +362,14 @@ export function CompanyMapPartCard({
           recentHire.employeePubkey.toLowerCase()))
       ? candidateStartup
       : null;
+  const ownJobStartups = ownAgentJobsForMap(companyJobHeads, members)
+    .filter((job) => job.functionId === activePart)
+    .flatMap((job) => {
+      const jobStartup = prebuiltHireStartups?.[`${activePart}:${job.jobId}`];
+      return jobStartup
+        ? [{ job, startup: jobStartup, jobName: job.name }]
+        : [];
+    });
   const summaryLine =
     slot.state === "filled" && leadName
       ? isPrebuiltLead
@@ -325,6 +395,16 @@ export function CompanyMapPartCard({
           leadName={leadName}
           recentHire={recentHire}
         />
+        {ownJobStartups.map(({ job, startup: ownStartup, jobName }) => (
+          <OwnAgentHireStartupNotice
+            functionId={activePart}
+            jobId={job.jobId}
+            jobName={jobName}
+            key={job.jobId}
+            onRetry={() => onRetryPrebuiltHireStart(activePart, job.jobId)}
+            startup={ownStartup}
+          />
+        ))}
         {startup ? (
           <PrebuiltHireStartupNotice
             head={head}
@@ -379,6 +459,16 @@ export function CompanyMapPartCard({
           startup={startup}
         />
       ) : null}
+      {ownJobStartups.map(({ job, startup: ownStartup, jobName }) => (
+        <OwnAgentHireStartupNotice
+          functionId={activePart}
+          jobId={job.jobId}
+          jobName={jobName}
+          key={job.jobId}
+          onRetry={() => onRetryPrebuiltHireStart(activePart, job.jobId)}
+          startup={ownStartup}
+        />
+      ))}
       {slot.state === "filled" && head ? (
         <PrebuiltHiredHeadPreview
           head={head}

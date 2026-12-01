@@ -25,6 +25,17 @@ const JOB_HIRE_D_TAG_PREFIX: &str = "company:job-hire:";
 /// Largest stable job identifier in characters.
 pub const MAX_JOB_ID_CHARS: usize = 40;
 
+/// Largest owner-authored own-job display name in characters.
+pub const MAX_OWN_JOB_NAME_CHARS: usize = 40;
+
+fn valid_own_job_name(value: &str) -> bool {
+    !value.trim().is_empty() && value.trim() == value && value.chars().count() <= MAX_OWN_JOB_NAME_CHARS
+}
+
+fn valid_own_job_id(value: &str) -> bool {
+    Uuid::parse_str(value).is_ok_and(|id| id.hyphenated().to_string() == value)
+}
+
 /// Whether an id is safe as the stable portion of a job coordinate.
 pub fn is_job_id(value: &str) -> bool {
     !value.is_empty()
@@ -115,6 +126,9 @@ pub struct JobHead {
     pub function: CompanyFunction,
     /// Stable job identifier from the coordinate.
     pub job_id: String,
+    /// Owner-defined name for a custom own-agent job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_name: Option<String>,
     /// Whether the job has a specialist.
     pub state: JobState,
     /// Specialist employee key for a filled job.
@@ -138,6 +152,9 @@ pub struct JobHireHead {
     pub function: CompanyFunction,
     /// Stable destination job id.
     pub job_id: String,
+    /// Owner-defined name for a custom own-agent job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_name: Option<String>,
     /// Owner or administrator who recorded the intent.
     pub set_by_pubkey: String,
     /// Unix seconds of the last write.
@@ -168,6 +185,9 @@ pub struct JobAction {
     pub function: CompanyFunction,
     /// Stable job identifier.
     pub job_id: String,
+    /// Owner-defined name for an own-agent job hire intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_name: Option<String>,
     /// Employee assigned by assign.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee_pubkey: Option<String>,
@@ -202,6 +222,16 @@ pub fn validate_job_action(action: &JobAction) -> Result<(), CompanyRecordError>
             "jobId must be 1 to 40 characters of a-z, 0-9 and -",
         ));
     }
+    if let Some(name) = action.job_name.as_deref() {
+        if action.action != JobActionKind::HireSet
+            || !valid_own_job_name(name)
+            || !valid_own_job_id(&action.job_id)
+        {
+            return Err(CompanyRecordError::Invalid(
+                "custom job needs a 1 to 40 character name and a canonical UUID jobId",
+            ));
+        }
+    }
     if let Some(expected) = action.expected_head_event_id.as_deref() {
         if !is_hex_id(expected) {
             return Err(CompanyRecordError::Invalid(
@@ -214,11 +244,12 @@ pub fn validate_job_action(action: &JobAction) -> Result<(), CompanyRecordError>
         action.assignee_pubkey.as_deref(),
         action.hire_id,
     ) {
-        (JobActionKind::Assign, Some(assignee), None) if is_hex_id(assignee) => Ok(()),
+        (JobActionKind::Assign, Some(assignee), None)
+            if is_hex_id(assignee) && action.job_name.is_none() => Ok(()),
         (JobActionKind::Assign, _, _) => Err(CompanyRecordError::Invalid(
             "assign needs assigneePubkey and no hireId",
         )),
-        (JobActionKind::Clear, None, None) => Ok(()),
+        (JobActionKind::Clear, None, None) if action.job_name.is_none() => Ok(()),
         (JobActionKind::Clear, _, _) => Err(CompanyRecordError::Invalid(
             "clear takes no assigneePubkey or hireId",
         )),
@@ -237,6 +268,15 @@ pub fn validate_job_head(head: &JobHead) -> Result<(), CompanyRecordError> {
     if !is_job_id(&head.job_id) || !is_hex_id(&head.updated_by_pubkey) || head.updated_at < 0 {
         return Err(CompanyRecordError::Invalid(
             "job head needs a valid job id, updater and time",
+        ));
+    }
+    if head
+        .job_name
+        .as_deref()
+        .is_some_and(|name| !valid_own_job_name(name) || !valid_own_job_id(&head.job_id))
+    {
+        return Err(CompanyRecordError::Invalid(
+            "custom job head needs a 1 to 40 character name and a canonical UUID jobId",
         ));
     }
     match (head.state, head.assignee_pubkey.as_deref()) {
@@ -261,6 +301,15 @@ pub fn validate_job_hire_head(head: &JobHireHead) -> Result<(), CompanyRecordErr
             "job hire head needs a valid job id, setter and time",
         ));
     }
+    if head
+        .job_name
+        .as_deref()
+        .is_some_and(|name| !valid_own_job_name(name) || !valid_own_job_id(&head.job_id))
+    {
+        return Err(CompanyRecordError::Invalid(
+            "custom job intent needs a 1 to 40 character name and a canonical UUID jobId",
+        ));
+    }
     Ok(())
 }
 
@@ -276,6 +325,7 @@ mod tests {
             action: JobActionKind::Assign,
             function: CompanyFunction::Sales,
             job_id: "follow-ups".into(),
+            job_name: None,
             assignee_pubkey: Some(PUBKEY.into()),
             hire_id: None,
             expected_head_event_id: None,
@@ -329,11 +379,31 @@ mod tests {
     }
 
     #[test]
+    fn own_job_actions_require_a_short_name_and_canonical_uuid() {
+        let mut action = assign();
+        action.action = JobActionKind::HireSet;
+        action.assignee_pubkey = None;
+        action.hire_id = Some(Uuid::nil());
+        action.job_id = "00000000-0000-4000-8000-000000000010".into();
+        action.job_name = Some("Designer".into());
+        assert!(validate_job_action(&action).is_ok());
+
+        action.job_name = Some(" ".into());
+        assert!(validate_job_action(&action).is_err());
+        action.job_name = Some("D".repeat(41));
+        assert!(validate_job_action(&action).is_err());
+        action.job_name = Some("Designer".into());
+        action.job_id = "own-designer".into();
+        assert!(validate_job_action(&action).is_err());
+    }
+
+    #[test]
     fn head_requires_matching_state_and_assignee() {
         let filled = JobHead {
             schema_version: COMPANY_RECORD_SCHEMA_VERSION,
             function: CompanyFunction::Finance,
             job_id: "invoices".into(),
+            job_name: None,
             state: JobState::Filled,
             assignee_pubkey: Some(PUBKEY.into()),
             updated_by_pubkey: PUBKEY.into(),

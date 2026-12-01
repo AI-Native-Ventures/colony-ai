@@ -476,6 +476,7 @@ export type MockCompanyFunctionHead = {
 export type MockCompanyJobHead = {
   function: MockCompanyFunctionHead["function"];
   jobId: string;
+  jobName?: string;
   state: "empty" | "filled";
   assigneePubkey?: string | null;
   updatedByPubkey?: string;
@@ -487,6 +488,7 @@ export type MockCompanyJobHireIntent = {
   hireId: string;
   function: MockCompanyFunctionHead["function"];
   jobId: string;
+  jobName?: string;
   setByPubkey?: string;
   updatedAt?: number;
 };
@@ -6479,7 +6481,7 @@ function syncMockRelayAgentsFromManagedAgents() {
 
       return {
         pubkey: agent.pubkey,
-        owner_pubkey: relayAgent?.owner_pubkey ?? null,
+        owner_pubkey: relayAgent?.owner_pubkey ?? getMockMemberPubkey(config),
         name: agent.name,
         agent_type: relayAgent?.agent_type ?? agent.agent_command,
         channels: memberships.channels,
@@ -8059,6 +8061,14 @@ function isMockCompanyHireId(value: unknown): value is string {
   );
 }
 
+function isMockCanonicalOwnJobId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value === value.toLowerCase() &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(value)
+  );
+}
+
 function mockCompanyJobDTag(
   functionId: MockCompanyFunctionHead["function"],
   jobId: string,
@@ -8091,6 +8101,7 @@ function filterMockCompanyJobHeads(filter: MockFilter): RelayEvent[] {
         schemaVersion: 1,
         function: seed.function,
         jobId: seed.jobId,
+        ...(seed.jobName ? { jobName: seed.jobName } : {}),
         state: seed.state,
         ...(seed.state === "filled" && seed.assigneePubkey
           ? { assigneePubkey: seed.assigneePubkey }
@@ -8114,6 +8125,7 @@ function filterMockCompanyJobHeads(filter: MockFilter): RelayEvent[] {
         hireId: seed.hireId.toLowerCase(),
         function: seed.function,
         jobId: seed.jobId,
+        ...(seed.jobName ? { jobName: seed.jobName } : {}),
         setByPubkey,
         updatedAt,
       },
@@ -8189,6 +8201,7 @@ function acceptMockCompanyJobAction(
     "action",
     "function",
     "jobId",
+    "jobName",
     "assigneePubkey",
     "hireId",
     "expectedHeadEventId",
@@ -8215,8 +8228,24 @@ function acceptMockCompanyJobAction(
   const kind = action.action;
   const functionId = action.function;
   const jobId = action.jobId;
+  const jobName = action.jobName;
   const rawHireId = action.hireId;
   const hireId = isMockCompanyHireId(rawHireId) ? rawHireId : null;
+  if (
+    jobName !== undefined &&
+    (kind !== "hire_set" ||
+      actor.role !== "owner" ||
+      typeof jobName !== "string" ||
+      jobName.trim().length === 0 ||
+      jobName.trim() !== jobName ||
+      [...jobName].length > 40 ||
+      !isMockCanonicalOwnJobId(jobId))
+  ) {
+    reject(
+      "invalid: own-agent jobs need an owner, a short name and a UUID job id.",
+    );
+    return;
+  }
   const dTag =
     kind === "hire_set" && hireId
       ? mockCompanyJobHireDTag(hireId)
@@ -8237,6 +8266,49 @@ function acceptMockCompanyJobAction(
   ) {
     reject("invalid: job action has invalid fields for its command.");
     return;
+  }
+
+  if (typeof jobName === "string") {
+    const activeOwnJobs = (mock.companyJobHeads ?? []).filter(
+      (head) =>
+        head.function === functionId &&
+        head.state === "filled" &&
+        Boolean(head.jobName),
+    ).length;
+    let pendingOwnJobs = 0;
+    for (const intent of mock.companyJobHireIntents ?? []) {
+      if (
+        intent.function !== functionId ||
+        !intent.jobName ||
+        intent.hireId.toLowerCase() === (hireId ?? "").toLowerCase()
+      ) {
+        continue;
+      }
+      const currentHire = filterMockCompanyHireHeads({
+        kinds: [KIND_HIRE_HEAD],
+        "#d": [`company:hire:${intent.hireId.toLowerCase()}`],
+        limit: 2,
+      })[0];
+      let status: unknown;
+      try {
+        status = currentHire
+          ? (JSON.parse(currentHire.content) as { status?: unknown }).status
+          : null;
+      } catch {
+        status = null;
+      }
+      if (
+        status === "proposed" ||
+        status === "awaiting_founder" ||
+        status === "approved"
+      ) {
+        pendingOwnJobs += 1;
+      }
+    }
+    if (activeOwnJobs + pendingOwnJobs >= 10) {
+      reject("conflict: this part already has 10 own-agent jobs.");
+      return;
+    }
   }
 
   const current = filterMockCompanyJobHeads({
@@ -8293,6 +8365,7 @@ function acceptMockCompanyJobAction(
       hireId: hireId.toLowerCase(),
       function: functionId,
       jobId,
+      ...(typeof jobName === "string" ? { jobName } : {}),
       setByPubkey: event.pubkey,
       updatedAt,
     };
@@ -8308,6 +8381,7 @@ function acceptMockCompanyJobAction(
     const next: MockCompanyJobHead = {
       function: functionId,
       jobId,
+      ...(heads[index]?.jobName ? { jobName: heads[index]?.jobName } : {}),
       state: kind === "assign" ? "filled" : "empty",
       ...(kind === "assign"
         ? { assigneePubkey: action.assigneePubkey as string }
@@ -11003,6 +11077,25 @@ function acceptMockHireAction(
         );
         return;
       }
+      const completingEmployeePubkey = action.employeePubkey;
+      const ownJobIntent = config?.mock?.companyJobHireIntents?.find(
+        (candidate) => candidate.hireId.toLowerCase() === hireId.toLowerCase(),
+      );
+      if (ownJobIntent?.jobName) {
+        const employeeBelongsToOwner = mockRelayAgents.some(
+          (candidate) =>
+            candidate.pubkey.toLowerCase() ===
+              completingEmployeePubkey.toLowerCase() &&
+            candidate.owner_pubkey?.toLowerCase() ===
+              event.pubkey.toLowerCase(),
+        );
+        if (!employeeBelongsToOwner) {
+          reject(
+            "forbidden: own-agent jobs require an employee owned by this company.",
+          );
+          return;
+        }
+      }
       if (
         !mockHireIntroductionMatches(
           head,
@@ -11188,6 +11281,7 @@ function acceptMockHireAction(
       const assignment: MockCompanyJobHead = {
         function: jobIntent.function,
         jobId: jobIntent.jobId,
+        ...(jobIntent.jobName ? { jobName: jobIntent.jobName } : {}),
         state: "filled",
         assigneePubkey: completedEmployeePubkey,
         updatedByPubkey: event.pubkey,

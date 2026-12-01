@@ -28,6 +28,7 @@ const PREBUILT_SPECIALIST_SCREENSHOT_DIR =
   "test-results/prebuilt-specialists";
 const PREBUILT_SPECIALIST_BOARD_DIR =
   "/Users/mac/.claude/coord-work/colony-prebuilt/renders";
+const HIRE_OWN_PROOF_DIR = "/Users/mac/worktrees/.lanes/hire-own-proof";
 const PREBUILT_SPECIALIST_CHANNEL = {
   id: "33333333-3333-4333-8333-333333333333",
   name: "general",
@@ -294,6 +295,7 @@ function specialistFixture({
   jobHeads = [],
   role = "owner",
   supportsJobs = true,
+  allHeadsFilled = false,
 }: {
   jobHeads?: Array<{
     function: FunctionId;
@@ -303,16 +305,27 @@ function specialistFixture({
   }>;
   role?: "owner" | "admin" | "member";
   supportsJobs?: boolean;
+  allHeadsFilled?: boolean;
 } = {}) {
   const base = fixture({
     includeScout: true,
     identity: TEST_IDENTITIES.tyler,
     role,
-    functionHeads: [
-      functionHead("sales", "filled", AYA_PUBKEY),
-      functionHead("operations", "covered_by_scout"),
-      functionHead("finance", "empty"),
-    ],
+    functionHeads: allHeadsFilled
+      ? (
+          [
+            "sales",
+            "operations",
+            "customer_success",
+            "finance",
+            "brand",
+          ] as const
+        ).map((functionId) => functionHead(functionId, "filled", AYA_PUBKEY))
+      : [
+          functionHead("sales", "filled", AYA_PUBKEY),
+          functionHead("operations", "covered_by_scout"),
+          functionHead("finance", "empty"),
+        ],
   });
   return {
     ...base,
@@ -433,6 +446,163 @@ async function hireFromSpot(
   await expect(dialog).toBeHidden();
   return startedEmployeePubkey(page);
 }
+
+async function captureHireOwnProof(page: Page, name: string) {
+  await waitForAnimations(page);
+  await page.screenshot({
+    animations: "disabled",
+    fullPage: false,
+    path: join(HIRE_OWN_PROOF_DIR, name),
+  });
+}
+
+test("an owner can hire an own agent, see it on the map, and choose it for design", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  mkdirSync(HIRE_OWN_PROOF_DIR, { recursive: true });
+  await prepareSpecialistMap(
+    page,
+    specialistFixture({ allHeadsFilled: true }),
+    VIEWPORT,
+    "light",
+  );
+
+  await page.getByTestId("cofounder-map-hire-agent").click();
+  const chooser = page.getByTestId("hire-chooser-dialog");
+  await expect(chooser).toBeVisible();
+  await expect(chooser.getByText("Has a head", { exact: true })).toHaveCount(5);
+  await expect(chooser).not.toContainText(
+    "Every part of the company has a head.",
+  );
+  await captureHireOwnProof(page, "step-1.png");
+
+  await page.getByTestId("hire-chooser-operations").click();
+  await expect(chooser.getByTestId("hire-chooser-own-agent")).toBeVisible();
+  await captureHireOwnProof(page, "step-2-operations.png");
+
+  await page.getByTestId("hire-chooser-back").click();
+  await page.getByTestId("hire-chooser-sales").click();
+  await expect(page.getByTestId("hire-chooser-job-follow-ups")).toBeVisible();
+  await expect(page.getByTestId("hire-chooser-own-agent")).toBeVisible();
+  await page.getByTestId("hire-chooser-back").click();
+  await page.getByTestId("hire-chooser-operations").click();
+  await page.getByTestId("hire-chooser-own-agent").click();
+
+  const ownHireDialog = page.getByTestId("prebuilt-head-hire-dialog");
+  await expect(ownHireDialog).toBeVisible();
+  const ownName = page.getByTestId("own-agent-name");
+  await ownName.fill("Designer");
+  await page
+    .getByTestId("own-agent-description")
+    .fill("Creates website designs for client projects.");
+  await expect(page.getByTestId("own-agent-department")).toHaveValue(
+    "operations",
+  );
+  await captureHireOwnProof(page, "own-agent-form.png");
+  await choosePrebuiltRuntimeAndModel(page);
+  await page.getByTestId("prebuilt-hire-finish").click();
+  await expect(ownHireDialog).toBeHidden();
+
+  const ownEmployeePubkey = await startedEmployeePubkey(page);
+  const ownCommands = await readCommandLog(page);
+  const ownHireCreate = ownCommands
+    .map((entry) => signedCompanyAction(entry, KIND_HIRE_ACTION, "create"))
+    .find((action) => {
+      const proposal = action?.proposal as
+        | { displayName?: unknown }
+        | undefined;
+      return proposal?.displayName === "Designer";
+    });
+  const ownProposal = ownHireCreate?.proposal as
+    | { introductionChannelId?: unknown }
+    | undefined;
+  expect(ownProposal?.introductionChannelId).toBe(
+    PREBUILT_SPECIALIST_CHANNEL.id,
+  );
+  const ownJobAction = ownCommands
+    .map((entry) =>
+      signedCompanyAction(entry, KIND_COMPANY_JOB_ACTION, "hire_set"),
+    )
+    .find((action) => action?.jobName === "Designer");
+  expect(ownJobAction).toMatchObject({
+    action: "hire_set",
+    function: "operations",
+    jobName: "Designer",
+  });
+  expect(ownJobAction?.jobId).toEqual(
+    expect.stringMatching(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu,
+    ),
+  );
+  const joinedChannelIds = ownCommands.flatMap((entry) => {
+    if (entry.command !== "add_channel_members" || !entry.payload) return [];
+    const payload = entry.payload as { channelId?: unknown; pubkeys?: unknown };
+    if (
+      !Array.isArray(payload.pubkeys) ||
+      !payload.pubkeys.some((pubkey) => pubkey === ownEmployeePubkey) ||
+      typeof payload.channelId !== "string"
+    ) {
+      return [];
+    }
+    return [payload.channelId];
+  });
+  expect(joinedChannelIds).toContain(MAP_CHANNEL_ID);
+  expect(joinedChannelIds).toContain(PREBUILT_SPECIALIST_CHANNEL.id);
+
+  await selectMapPart(page, "operations", "Operations");
+  const designerOffshoot = page.getByTestId(
+    `cofounder-map-own-job-operations-${ownJobAction?.jobId}`,
+  );
+  await expect(designerOffshoot).toBeVisible();
+  await captureHireOwnProof(page, "operations-designer-offshoot.png");
+  await designerOffshoot.click();
+  await expect(page.getByTestId("chat-title")).toContainText("Designer");
+
+  await page.goto(`/#/channels/${MAP_CHANNEL_ID}`);
+  await expect(page.getByTestId("chat-title")).toHaveText("Outreach");
+  await page.getByTestId("channel-view-tab-pipeline").click();
+  await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
+  const outreachLead = page.getByTestId("outreach-pipeline-card-27123456789");
+  const moveLead = outreachLead.getByTestId("outreach-move-27123456789");
+  await moveLead.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitem", { name: "Approved for Design" }).click();
+  const designDialog = page.getByTestId("whatsapp-design-brief-dialog");
+  await expect(designDialog).toBeVisible();
+  const designerPicker = designDialog.getByTestId(
+    "whatsapp-design-brief-designer",
+  );
+  if (!(await designerPicker.isVisible())) {
+    await designDialog
+      .getByTestId("whatsapp-design-brief-designer-change")
+      .click();
+  }
+  const designerOption = designerPicker.locator("option", {
+    hasText: "Designer",
+  });
+  await expect(designerOption).toHaveCount(1);
+  await designerPicker.selectOption(ownEmployeePubkey);
+  await expect(designerPicker).toHaveValue(ownEmployeePubkey);
+
+  await page.goto("/#/company/map");
+  await page.getByTestId("cofounder-map-hire-agent").click();
+  await page.getByTestId("hire-chooser-sales").click();
+  await expect(page.getByTestId("hire-chooser-job-follow-ups")).toBeEnabled();
+  await page.getByTestId("hire-chooser-job-follow-ups").click();
+  const specialistHireDialog = page.getByTestId("prebuilt-head-hire-dialog");
+  await expect(specialistHireDialog).toBeVisible();
+  await expect(specialistHireDialog).toContainText("Follow-ups specialist");
+  await choosePrebuiltRuntimeAndModel(page);
+  await page.getByTestId("prebuilt-hire-finish").click();
+  await expect(specialistHireDialog).toBeHidden();
+
+  await page.getByTestId("cofounder-map-hire-agent").click();
+  await page.getByTestId("hire-chooser-sales").click();
+  const hiredFollowUps = page.getByTestId("hire-chooser-job-follow-ups");
+  await expect(hiredFollowUps).toBeDisabled();
+  await expect(hiredFollowUps).toContainText("Follow-ups specialist hired");
+});
 
 test.describe("prebuilt specialist visual proof", () => {
   for (const theme of ["light", "dark"] as const) {

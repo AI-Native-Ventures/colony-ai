@@ -8,6 +8,7 @@ import type {
   PrebuiltHireCompletion,
   PrebuiltHireStartup,
 } from "@/features/cofounder/prebuiltHireStorage";
+import type { CompanyJobHead } from "@/features/cofounder/jobAssignments";
 
 export type ProfileLookup = Record<
   string,
@@ -27,6 +28,7 @@ export type CompanyMapBoardProps = {
   members: TeamMember[];
   profiles: ProfileLookup;
   slots: FunctionSlotView[];
+  companyJobHeads?: readonly CompanyJobHead[];
   liveFunctionIds: readonly FunctionId[];
   ownerName: string;
   ownerPubkey?: string;
@@ -35,6 +37,7 @@ export type CompanyMapBoardProps = {
   /** Prebuilt heads are an owner-only map action. */
   canHirePrebuiltHeads?: boolean;
   onHireHead?: (functionId: FunctionId) => void;
+  onHireAgent?: () => void;
   /**
    * Open the direct chat with a part's head. It reports its own failure to the
    * person, so the map never fails silently.
@@ -44,11 +47,14 @@ export type CompanyMapBoardProps = {
     headPubkey: string,
   ) => void | Promise<void>;
   /** Retry a failed local agent start after the hire itself has completed. */
-  onRetryPrebuiltHireStart?: (functionId: FunctionId) => void;
+  onRetryPrebuiltHireStart?: (
+    functionId: FunctionId,
+    jobId?: string | null,
+  ) => void;
   /** The newest successful map hire, used to reopen its direct chat. */
   recentPrebuiltHires?: Partial<Record<FunctionId, PrebuiltHireCompletion>>;
   /** Local host startup state for a recently hired head. */
-  prebuiltHireStartups?: Partial<Record<FunctionId, PrebuiltHireStartup>>;
+  prebuiltHireStartups?: Partial<Record<string, PrebuiltHireStartup>>;
   summary: CompanyMapSummary | undefined;
   whatsAppChannelId?: string | null;
   mapWindowDepth?: number;

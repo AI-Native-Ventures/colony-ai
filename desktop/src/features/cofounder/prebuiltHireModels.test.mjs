@@ -47,6 +47,16 @@ const specialistWireFixture = JSON.parse(
   ),
 );
 
+const ownAgentWireFixture = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../../test-fixtures/company-hire/own-agent-operations.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+
 test("a prebuilt head creates the strict relay proposal shape", () => {
   const agent = prebuiltHeadForFunction("finance");
   assert.ok(agent);
@@ -182,6 +192,28 @@ test("the channel introduction and owner-visible first message use distinct dura
     prebuiltHireFirstMessageMarker("hire-id"),
     "company-prebuilt-hire:hire-id:first-message",
   );
+});
+
+test("own-agent hire intent uses the desktop job name and generated job id", () => {
+  const action = buildPrebuiltJobHireSetAction({
+    functionId: "operations",
+    hireId: "00000000-0000-4000-8000-000000000022",
+    jobId: "00000000-0000-4000-8000-000000000021",
+    jobName: "Designer",
+  });
+  assert.deepEqual(action, {
+    action: "hire_set",
+    functionId: "operations",
+    jobId: "00000000-0000-4000-8000-000000000021",
+    jobName: "Designer",
+    hireId: "00000000-0000-4000-8000-000000000022",
+    expectedHeadEventId: null,
+  });
+  const event = buildCompanyJobActionEvent(action);
+  assert.deepEqual(JSON.parse(event.content), ownAgentWireFixture.jobHireSet);
+  assert.deepEqual(event.tags, [
+    ["d", "company:job-hire:00000000-0000-4000-8000-000000000022"],
+  ]);
 });
 
 test("the prebuilt Finance hire sends the shared relay contract", () => {

@@ -3,6 +3,7 @@ import { materializeBuiltInRole } from "@/features/company-hiring/builtInRoles";
 import type { AgentPersona, CreatePersonaInput } from "@/shared/api/types";
 
 import type { FunctionId } from "./cofounderRecords";
+import { FUNCTION_DETAILS } from "./functions";
 import prebuiltAgentSource from "./prebuiltAgents.json";
 
 export type PrebuiltAgent = {
@@ -16,6 +17,10 @@ export type PrebuiltAgent = {
   firstMessage: string;
   available: boolean;
   unavailableReason: string;
+  /** Present for owner-created agents to give their prompt company context. */
+  companyName?: string;
+  /** Present for owner-created agents to identify their department head. */
+  headName?: string;
 };
 
 type PrebuiltAgentSource = {
@@ -92,7 +97,9 @@ export function prebuiltHeadForFunction(
 export function buildPrebuiltAgentInstructions(agent: PrebuiltAgent): string {
   return [
     `You are ${agent.name}.`,
-    `Your part of the company is ${agent.part}.`,
+    `You work in ${FUNCTION_DETAILS[agent.part].name}${agent.companyName ? ` at ${agent.companyName}` : ""}.`,
+    ...(agent.headName ? [`Your department head is ${agent.headName}.`] : []),
+    ...(agent.job ? [`Your job is ${agent.job}.`] : []),
     "",
     "What you do:",
     ...agent.does.map((line) => `- ${line}`),
