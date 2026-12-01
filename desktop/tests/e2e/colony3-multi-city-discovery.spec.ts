@@ -822,7 +822,9 @@ test("the map-shell catalog opens a starting group and a single campaign", async
   });
   await createThreeCityCampaign(page);
   await returnToDiscovery(page);
-  await page.getByRole("button", { name: /All campaigns/ }).click();
+  await page
+    .getByRole("button", { name: /^Campaigns( · [\d,]+ running)?$/ })
+    .click();
   await expect(page.getByTestId("discovery-campaigns-page")).toBeVisible();
 
   const groupRow = page

@@ -6,7 +6,8 @@
 
 .c3l-page,
 .c3l-dialog,
-.c3l-dialog-content {
+.c3l-dialog-content,
+.c3l-filter-summary {
   --c3l-ink: hsl(var(--colony-fg));
   --c3l-ink2: hsl(var(--colony-fg-secondary));
   --c3l-muted: hsl(var(--colony-muted));

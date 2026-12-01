@@ -342,7 +342,9 @@ test.describe("W10 discovery and sales", () => {
     await expect(page.getByText("Last checked")).toHaveCount(0);
 
     await page.goto("/#/discovery", { waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "All campaigns" }).click();
+    await page
+      .getByRole("button", { name: /^Campaigns( · [\d,]+ running)?$/ })
+      .click();
     const campaignList = page.getByTestId("discovery-campaigns-page");
     await expect(campaignList).toBeVisible();
     await campaignList

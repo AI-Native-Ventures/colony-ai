@@ -13280,6 +13280,28 @@ mod error_outcome_emission_tests {
     }
 
     #[tokio::test]
+    async fn claude_and_codex_plan_limits_post_one_notice_without_retrying() {
+        let with_reset = "⚠️ My AI plan hit its limit (resets Dec 2 at 9am). Switch me to free AI in my profile, or re-send after it resets.";
+        let without_reset =
+            "⚠️ My AI plan hit its limit. Switch me to free AI in my profile, or re-send later.";
+        for (raw, expected) in [
+            (
+                "Internal error: You've hit your weekly limit · RESETS Dec 2 at 9am",
+                with_reset,
+            ),
+            (
+                "Internal error: You've hit your session limit",
+                without_reset,
+            ),
+            ("Claude Code: You've hit your usage limit", without_reset),
+            ("Codex: YOU'VE HIT YOUR USAGE LIMIT", without_reset),
+            ("Provider response: 5-HOUR LIMIT reached", without_reset),
+        ] {
+            assert_terminal_notice(-32603, raw, expected).await;
+        }
+    }
+
+    #[tokio::test]
     async fn credits_refusals_post_one_safe_threaded_notice_without_requeueing() {
         for message in [
             "Out of credits. Top up to keep your Colony Agent working.",
@@ -13550,6 +13572,14 @@ mod error_outcome_emission_tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                 .await
                 .unwrap();
+            if expected_notice.contains("My AI plan hit its limit") {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err(),
+                    "plan limit failure must post exactly one notice"
+                );
+            }
             serde_json::from_slice(&body).unwrap()
         })
         .await
