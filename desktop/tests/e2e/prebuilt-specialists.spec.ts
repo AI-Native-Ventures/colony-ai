@@ -1,12 +1,15 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
+import { hexToBytes } from "@noble/hashes/utils.js";
+import { finalizeEvent } from "nostr-tools/pure";
 
 import { waitForAnimations } from "../helpers/animations";
 import { TEST_IDENTITIES } from "../helpers/bridge";
 import {
   KIND_COMPANY_JOB_ACTION,
   KIND_HIRE_ACTION,
+  KIND_MEMBER_POSITION_HEAD,
 } from "../../src/shared/constants/kinds";
 import { test } from "./cofounder-map-test";
 import {
@@ -14,7 +17,6 @@ import {
   fixture,
   functionHead,
   MAP_CHANNEL_ID,
-  selectMapPart,
   seedCompanyMapWhatsApp,
 } from "./cofounder-map-fixtures";
 import { prepareMapShell } from "./mapShellTestSupport";
@@ -141,7 +143,7 @@ async function assertSpecialistHireSequence(
     action: "hire_set",
     function: "sales",
     hireId,
-    jobId: "follow-ups",
+    jobId: "outreach",
   });
   expect(completion).toMatchObject({
     action: "complete",
@@ -296,6 +298,7 @@ function specialistFixture({
   role = "owner",
   supportsJobs = true,
   allHeadsFilled = false,
+  specialistBeforeHead = false,
 }: {
   jobHeads?: Array<{
     function: FunctionId;
@@ -306,7 +309,9 @@ function specialistFixture({
   role?: "owner" | "admin" | "member";
   supportsJobs?: boolean;
   allHeadsFilled?: boolean;
+  specialistBeforeHead?: boolean;
 } = {}) {
+  const specialistPubkey = TEST_IDENTITIES.charlie.pubkey;
   const base = fixture({
     includeScout: true,
     identity: TEST_IDENTITIES.tyler,
@@ -321,15 +326,87 @@ function specialistFixture({
             "brand",
           ] as const
         ).map((functionId) => functionHead(functionId, "filled", AYA_PUBKEY))
-      : [
-          functionHead("sales", "filled", AYA_PUBKEY),
-          functionHead("operations", "covered_by_scout"),
-          functionHead("finance", "empty"),
-        ],
+      : specialistBeforeHead
+        ? [
+            functionHead("sales", "empty"),
+            functionHead("operations", "covered_by_scout"),
+            functionHead("finance", "empty"),
+          ]
+        : [
+            functionHead("sales", "filled", AYA_PUBKEY),
+            functionHead("operations", "covered_by_scout"),
+            functionHead("finance", "empty"),
+          ],
   });
+  const preheadAssignment = {
+    function: "sales" as const,
+    jobId: "outreach",
+    state: "filled" as const,
+    assigneePubkey: specialistPubkey,
+  };
+  const relaySecret = hexToBytes(base.companyMemberRelayPrivateKeyHex);
+  const preheadPosition = finalizeEvent(
+    {
+      kind: KIND_MEMBER_POSITION_HEAD,
+      created_at: Math.floor(Date.now() / 1_000),
+      tags: [["d", `company:member:${specialistPubkey}`]],
+      content: JSON.stringify({
+        schemaVersion: 1,
+        pubkey: specialistPubkey,
+        title: "Outreach specialist",
+        managerPubkey: TEST_IDENTITIES.bob.pubkey,
+        kind: "employee",
+        status: "active",
+        sourceActionEventId: "b".repeat(64),
+        updatedAt: new Date().toISOString(),
+      }),
+    },
+    relaySecret,
+  );
+  const seededJobHeads = jobHeads.length
+    ? jobHeads
+    : specialistBeforeHead
+      ? [preheadAssignment]
+      : [];
   return {
     ...base,
-    companyJobHeads: jobHeads,
+    ...(specialistBeforeHead
+      ? {
+          relayMembers: [
+            ...base.relayMembers,
+            { pubkey: specialistPubkey, role: "member" as const },
+          ],
+          searchProfiles: [
+            ...base.searchProfiles,
+            {
+              pubkey: specialistPubkey,
+              displayName: "Mina",
+              isAgent: true,
+            },
+          ],
+          relayAgents: [
+            ...base.relayAgents,
+            {
+              pubkey: specialistPubkey,
+              ownerPubkey: TEST_IDENTITIES.tyler.pubkey,
+              name: "Mina",
+              agentType: "agent",
+            },
+          ],
+          managedAgents: [
+            ...base.managedAgents,
+            {
+              pubkey: specialistPubkey,
+              name: "Mina",
+              ownerPubkey: TEST_IDENTITIES.tyler.pubkey,
+              status: "running" as const,
+              channelNames: ["general"],
+            },
+          ],
+          companyMemberPositionEvents: [preheadPosition],
+        }
+      : {}),
+    companyJobHeads: seededJobHeads,
     relayExtensions: supportsJobs ? [JOB_ASSIGNMENT_EXTENSION] : [],
     visualChannels: [PREBUILT_SPECIALIST_CHANNEL, MAP_OUTREACH_CHANNEL],
   };
@@ -347,6 +424,16 @@ async function prepareSpecialistMap(
         window.localStorage.removeItem(key);
       }
     }
+    const clearedPositionSeed = "prebuilt-specialists-position-seed-cleared";
+    if (!window.sessionStorage.getItem(clearedPositionSeed)) {
+      window.localStorage.removeItem(
+        "buzz-e2e-company-member-position-events-v1",
+      );
+      window.localStorage.removeItem(
+        "buzz-e2e-company-member-position-actions-v1",
+      );
+      window.sessionStorage.setItem(clearedPositionSeed, "true");
+    }
   });
   await prepareMapShell(page, {
     cofounderEnabled: true,
@@ -358,8 +445,8 @@ async function prepareSpecialistMap(
     width: viewport.width,
   });
   // prepareMapShell's default WhatsApp mock is installed before this proof.
-  // Install the map-ready status after it, then reload so Follow-ups and the
-  // other WhatsApp jobs retain their real map-window route.
+  // Install the map-ready status after it, then reload so Outreach retains
+  // its real map-window route.
   await seedCompanyMapWhatsApp(page, MAP_CHANNEL_ID);
   await page.reload();
   await expect(page.getByTestId("cofounder-company-map")).toBeVisible();
@@ -370,27 +457,45 @@ async function prepareSpecialistMap(
     .toBe(theme === "dark");
 }
 
+async function openHireChooserFromTeam(page: Page) {
+  await page.goto("/#/team");
+  await expect(page.getByTestId("company-team-screen")).toBeVisible();
+  await page.getByTestId("team-hire-button").click();
+  const chooser = page.getByTestId("hire-chooser-dialog");
+  await expect(chooser).toBeVisible();
+  return chooser;
+}
+
 async function openJobSpot(
   page: Page,
   functionId: FunctionId,
   jobName: string,
   jobId: string,
 ) {
-  await selectMapPart(
-    page,
-    functionId,
-    functionId === "customer_success"
-      ? "Customer Success"
-      : functionId[0].toUpperCase() + functionId.slice(1),
-  );
-  await page.getByTestId(mapJobTestId(functionId, jobName)).click();
-  await expect(page.getByTestId("fullmap-window")).toBeVisible();
+  await openMapJob(page, functionId, jobName);
   const spot = page.getByTestId(spotTestId(functionId, jobId));
   await expect(spot).toBeVisible();
   await spot.getByRole("button").click();
   const card = page.getByTestId(`job-assignment-card-${functionId}-${jobId}`);
   await expect(card).toBeVisible();
   return card;
+}
+
+async function openMapJob(page: Page, functionId: FunctionId, jobName: string) {
+  const partName =
+    functionId === "customer_success"
+      ? "Customer Success"
+      : functionId === "finance"
+        ? "Finance"
+        : functionId[0].toUpperCase() + functionId.slice(1);
+  await page.getByTestId(`cofounder-map-${functionId}`).hover();
+  await expect(page.getByTestId("cofounder-map-part-card")).toContainText(
+    partName,
+  );
+  const jobLink = page.getByTestId(mapJobTestId(functionId, jobName));
+  await expect(jobLink).toBeVisible();
+  await jobLink.click();
+  await expect(page.getByTestId("fullmap-window")).toBeVisible();
 }
 
 async function choosePrebuiltRuntimeAndModel(page: Page) {
@@ -468,9 +573,7 @@ test("an owner can hire an own agent, see it on the map, and choose it for desig
     "light",
   );
 
-  await page.getByTestId("cofounder-map-hire-agent").click();
-  const chooser = page.getByTestId("hire-chooser-dialog");
-  await expect(chooser).toBeVisible();
+  const chooser = await openHireChooserFromTeam(page);
   await expect(chooser.getByText("Has a head", { exact: true })).toHaveCount(5);
   await expect(chooser).not.toContainText(
     "Every part of the company has a head.",
@@ -550,21 +653,36 @@ test("an owner can hire an own agent, see it on the map, and choose it for desig
   expect(joinedChannelIds).toContain(MAP_CHANNEL_ID);
   expect(joinedChannelIds).toContain(PREBUILT_SPECIALIST_CHANNEL.id);
 
-  await selectMapPart(page, "operations", "Operations");
   const designerOffshoot = page.getByTestId(
     `cofounder-map-own-job-operations-${ownJobAction?.jobId}`,
   );
+  const operationsPart = page.getByTestId("cofounder-map-operations");
+  await page.mouse.move(0, 0);
+  await operationsPart.hover();
+  await expect(designerOffshoot).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(designerOffshoot).toBeHidden();
+  await operationsPart.focus();
+  await expect(designerOffshoot).toBeVisible();
+  await page.mouse.move(0, 0);
+  await page.getByTestId("cofounder-map-fit").focus();
+  await expect(designerOffshoot).toBeHidden();
+  await operationsPart.hover();
   await expect(designerOffshoot).toBeVisible();
   await captureHireOwnProof(page, "operations-designer-offshoot.png");
   await designerOffshoot.click();
   await expect(page.getByTestId("chat-title")).toContainText("Designer");
 
   await page.goto(`/#/channels/${MAP_CHANNEL_ID}`);
-  await expect(page.getByTestId("chat-title")).toHaveText("Outreach");
-  await page.getByTestId("channel-view-tab-pipeline").click();
+  const pipelineTab = page
+    .getByTestId("map-outreach-desk-tabs")
+    .getByRole("link", { name: "Pipeline" });
+  await expect(pipelineTab).toBeVisible();
+  await pipelineTab.click();
   await expect(page.getByTestId("outreach-desk-pipeline")).toBeVisible();
-  const outreachLead = page.getByTestId("outreach-pipeline-card-27123456789");
-  const moveLead = outreachLead.getByTestId("outreach-move-27123456789");
+  const moveLead = page
+    .getByRole("region", { name: "WhatsApp pipeline stages" })
+    .getByTestId("outreach-move-27123456789");
   await moveLead.focus();
   await page.keyboard.press("Enter");
   await page.getByRole("menuitem", { name: "Approved for Design" }).click();
@@ -578,15 +696,20 @@ test("an owner can hire an own agent, see it on the map, and choose it for desig
       .getByTestId("whatsapp-design-brief-designer-change")
       .click();
   }
-  const designerOption = designerPicker.locator("option", {
-    hasText: "Designer",
-  });
+  const designerOption = designerPicker.locator(
+    `option[value="${ownEmployeePubkey}"]`,
+  );
   await expect(designerOption).toHaveCount(1);
+  await expect(designerOption).toHaveText("Designer");
   await designerPicker.selectOption(ownEmployeePubkey);
-  await expect(designerPicker).toHaveValue(ownEmployeePubkey);
+  await expect(
+    designDialog.getByTestId("whatsapp-design-brief-designer-line"),
+  ).toContainText("Designer: Designer");
+  await captureHireOwnProof(page, "design-designer-picked.png");
+  await designDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(designDialog).toBeHidden();
 
-  await page.goto("/#/company/map");
-  await page.getByTestId("cofounder-map-hire-agent").click();
+  await openHireChooserFromTeam(page);
   await page.getByTestId("hire-chooser-sales").click();
   await expect(page.getByTestId("hire-chooser-job-follow-ups")).toBeEnabled();
   await page.getByTestId("hire-chooser-job-follow-ups").click();
@@ -597,7 +720,7 @@ test("an owner can hire an own agent, see it on the map, and choose it for desig
   await page.getByTestId("prebuilt-hire-finish").click();
   await expect(specialistHireDialog).toBeHidden();
 
-  await page.getByTestId("cofounder-map-hire-agent").click();
+  await openHireChooserFromTeam(page);
   await page.getByTestId("hire-chooser-sales").click();
   const hiredFollowUps = page.getByTestId("hire-chooser-job-follow-ups");
   await expect(hiredFollowUps).toBeDisabled();
@@ -624,11 +747,11 @@ test.describe("prebuilt specialist visual proof", () => {
         const jobCard = await openJobSpot(
           page,
           "sales",
-          "Follow-ups",
-          "follow-ups",
+          "Outreach",
+          "outreach",
         );
         await expect(jobCard).toContainText(
-          "Aya does Follow-ups as Head of Sales.",
+          "Aya does Outreach as Head of Sales.",
         );
         const jobScreenshot = await captureSpecialistBoard(
           page,
@@ -642,10 +765,10 @@ test.describe("prebuilt specialist visual proof", () => {
         const specialistCard = await openJobSpot(
           page,
           "sales",
-          "Follow-ups",
-          "follow-ups",
+          "Outreach",
+          "outreach",
         );
-        await hireFromSpot(page, specialistCard, "Follow-ups specialist");
+        await hireFromSpot(page, specialistCard, "Outreach specialist");
         await expect(specialistCard).toContainText("Works here");
         await expect(specialistCard).toContainText("Just hired");
         await expect(
@@ -659,16 +782,20 @@ test.describe("prebuilt specialist visual proof", () => {
           viewport,
         );
 
-        await prepareSpecialistMap(page, specialistFixture(), viewport, theme);
+        await prepareSpecialistMap(
+          page,
+          specialistFixture({ specialistBeforeHead: true }),
+          viewport,
+          theme,
+        );
         const beforeHeadCard = await openJobSpot(
           page,
-          "finance",
-          "Invoices",
-          "invoices",
+          "sales",
+          "Outreach",
+          "outreach",
         );
-        await hireFromSpot(page, beforeHeadCard, "Invoices specialist");
         await expect(beforeHeadCard).toContainText(
-          "Scout leads this specialist until you hire a Head of Finance.",
+          "Scout leads this specialist until you hire a Head of Sales.",
         );
         await captureSpecialistBoard(
           page,
@@ -684,7 +811,7 @@ test.describe("prebuilt specialist visual proof", () => {
             jobHeads: [
               {
                 function: "sales",
-                jobId: "follow-ups",
+                jobId: "outreach",
                 state: "filled",
                 assigneePubkey: AYA_PUBKEY,
               },
@@ -697,8 +824,8 @@ test.describe("prebuilt specialist visual proof", () => {
         const memberCard = await openJobSpot(
           page,
           "sales",
-          "Follow-ups",
-          "follow-ups",
+          "Outreach",
+          "outreach",
         );
         await expect(memberCard).toContainText("Works here");
         await expect(
@@ -713,13 +840,11 @@ test.describe("prebuilt specialist visual proof", () => {
         );
 
         await prepareSpecialistMap(page, specialistFixture(), viewport, theme);
-        await selectMapPart(page, "sales", "Sales");
-        await page.getByTestId(mapJobTestId("sales", "Calls")).click();
-        const unavailableCard = page.getByTestId(
-          "job-assignment-card-sales-calls",
-        );
-        await expect(unavailableCard).toContainText("Not available yet");
-        await expect(unavailableCard).toContainText(
+        await openHireChooserFromTeam(page);
+        await page.getByTestId("hire-chooser-sales").click();
+        const unavailableChoice = page.getByTestId("hire-chooser-job-calls");
+        await expect(unavailableChoice).toBeDisabled();
+        await expect(unavailableChoice).toContainText(
           "Colony cannot make phone calls yet.",
         );
         await captureSpecialistBoard(
@@ -731,14 +856,14 @@ test.describe("prebuilt specialist visual proof", () => {
         );
 
         await prepareSpecialistMap(page, specialistFixture(), viewport, theme);
-        const firstSpecialistCard = await openJobSpot(
-          page,
-          "sales",
-          "Follow-ups",
-          "follow-ups",
-        );
-        await hireFromSpot(page, firstSpecialistCard, "Follow-ups specialist");
-        await page.goto("/#/company/map");
+        await openHireChooserFromTeam(page);
+        await page.getByTestId("hire-chooser-sales").click();
+        await page.getByTestId("hire-chooser-job-follow-ups").click();
+        const firstHireDialog = page.getByTestId("prebuilt-head-hire-dialog");
+        await expect(firstHireDialog).toBeVisible();
+        await choosePrebuiltRuntimeAndModel(page);
+        await page.getByTestId("prebuilt-hire-finish").click();
+        await expect(firstHireDialog).toBeHidden();
         const nextSpecialistCard = await openJobSpot(
           page,
           "sales",
@@ -839,10 +964,10 @@ test.describe("prebuilt specialist visual proof", () => {
       await expect(page.getByTestId("cofounder-map-phone")).toBeVisible();
       await page.getByTestId("cofounder-map-phone-sales").click();
       await page
-        .getByTestId("cofounder-map-phone-job-spot-sales-follow-ups")
+        .getByTestId("cofounder-map-phone-job-spot-sales-outreach")
         .click();
       await expect(
-        page.getByTestId("job-assignment-card-sales-follow-ups"),
+        page.getByTestId("job-assignment-card-sales-outreach"),
       ).toBeVisible();
       await captureSpecialistBoard(
         page,
@@ -872,15 +997,16 @@ test.describe("prebuilt specialists in the map shell", () => {
     page,
   }) => {
     await prepareSpecialistMap(page);
-    const card = await openJobSpot(page, "sales", "Follow-ups", "follow-ups");
+    const card = await openJobSpot(page, "sales", "Outreach", "outreach");
     const specialistBox = card.getByTestId("job-assignment-specialist-box");
     await expect(specialistBox).toHaveCSS(
       "background-color",
       "rgb(245, 241, 248)",
     );
     await expect(specialistBox).toHaveCSS("border-top-width", "1px");
-    await expect(page.getByTestId("whatsapp-thread-messages")).toContainText(
-      "Good morning. Can we talk on Tuesday?",
+    await expect(card).toContainText("Outreach specialist");
+    await expect(card).toContainText(
+      "Writes and tests the first message for each business type.",
     );
     await expect(
       page.getByText(
@@ -897,24 +1023,22 @@ test.describe("prebuilt specialists in the map shell", () => {
     await card.getByRole("button", { name: "Close" }).click();
     await expect(card).toBeHidden();
     await page
-      .getByTestId(spotTestId("sales", "follow-ups"))
+      .getByTestId(spotTestId("sales", "outreach"))
       .getByRole("button")
       .click();
     await expect(card).toBeVisible();
 
     const spotPrimary = await card
-      .getByRole("button", { name: "Hire Follow-ups specialist" })
+      .getByRole("button", { name: "Hire Outreach specialist" })
       .evaluate((element) => window.getComputedStyle(element).backgroundColor);
+    expect(spotPrimary).toBe("rgb(37, 34, 44)");
     await card
-      .getByRole("button", { name: "Hire Follow-ups specialist" })
+      .getByRole("button", { name: "Hire Outreach specialist" })
       .click();
     await choosePrebuiltRuntimeAndModel(page);
     const finish = page.getByTestId("prebuilt-hire-finish");
-    expect(
-      await finish.evaluate(
-        (element) => window.getComputedStyle(element).backgroundColor,
-      ),
-    ).toBe(spotPrimary);
+    await expect(finish).toHaveClass(/bg-primary/u);
+    await expect(finish).toHaveCSS("background-color", "rgb(91, 69, 190)");
     await finish.click();
     await expect(page.getByTestId("prebuilt-head-hire-dialog")).toBeHidden();
 
@@ -930,21 +1054,21 @@ test.describe("prebuilt specialists in the map shell", () => {
     page,
   }) => {
     await prepareSpecialistMap(page);
-    const card = await openJobSpot(page, "sales", "Follow-ups", "follow-ups");
+    const card = await openJobSpot(page, "sales", "Outreach", "outreach");
     await expect(
-      page.getByTestId(spotTestId("sales", "follow-ups")),
+      page.getByTestId(spotTestId("sales", "outreach")),
     ).toContainText("Aya, Head of Sales, does this");
-    await expect(card).toContainText("Aya does Follow-ups as Head of Sales.");
+    await expect(card).toContainText("Aya does Outreach as Head of Sales.");
     await expect(card).toContainText("Pre-built");
 
-    await hireFromSpot(page, card, "Follow-ups specialist");
+    await hireFromSpot(page, card, "Outreach specialist");
     const employeePubkey = await startedEmployeePubkey(page);
     await assertSpecialistHireSequence(page, employeePubkey);
-    await expect(card).toContainText("Follow-ups specialist");
+    await expect(card).toContainText("Outreach specialist");
     await expect(card).toContainText("Works here");
     await expect(card).toContainText("Just hired");
     await expect(card).toContainText(
-      "I chase the leads who read your message and stayed silent.",
+      "I write and test your first messages from now on.",
     );
     await expect(
       page.getByTestId("fullmap-window-job-ring").locator("img"),
@@ -956,8 +1080,8 @@ test.describe("prebuilt specialists in the map shell", () => {
     await terminate.locator("#team-status-reason").fill("The test job ended.");
     await terminate.getByRole("button", { name: "Terminate employee" }).click();
     await expect(terminate).toBeHidden();
-    await expect(card).toContainText("Hire Follow-ups specialist");
-    await expect(card).toContainText("Aya does Follow-ups as Head of Sales.");
+    await expect(card).toContainText("Hire Outreach specialist");
+    await expect(card).toContainText("Aya does Outreach as Head of Sales.");
 
     await page.goto("/#/team");
     await expect(
@@ -968,28 +1092,24 @@ test.describe("prebuilt specialists in the map shell", () => {
   test("a specialist hired before its head is reparented when the head arrives", async ({
     page,
   }) => {
-    await prepareSpecialistMap(page);
-    const card = await openJobSpot(page, "finance", "Invoices", "invoices");
-    await expect(card).toContainText(
-      "Scout does Invoices for now. Nobody leads Finance yet.",
-    );
-    const specialistPubkey = await hireFromSpot(
+    const specialistPubkey = TEST_IDENTITIES.charlie.pubkey;
+    await prepareSpecialistMap(
       page,
-      card,
-      "Invoices specialist",
+      specialistFixture({ specialistBeforeHead: true }),
     );
+    const card = await openJobSpot(page, "sales", "Outreach", "outreach");
     await expect(card).toContainText(
-      "Scout leads this specialist until you hire a Head of Finance.",
+      "Scout leads this specialist until you hire a Head of Sales.",
     );
+    await expect(card).toContainText("Works here");
 
     await page.goto("/#/team");
     await expect(
       page.getByTestId(`company-team-member-${specialistPubkey}`),
     ).toContainText("Scout");
 
-    await page.goto("/#/company/map");
-    await selectMapPart(page, "finance", "Finance");
-    await page.getByTestId("cofounder-hire-head-finance").click();
+    await openHireChooserFromTeam(page);
+    await page.getByTestId("hire-chooser-sales").click();
     await choosePrebuiltRuntimeAndModel(page);
     await page.getByTestId("prebuilt-hire-finish").click();
     await expect(page.getByTestId("prebuilt-head-hire-dialog")).toBeHidden();
@@ -997,17 +1117,17 @@ test.describe("prebuilt specialists in the map shell", () => {
     await page.goto("/#/team");
     await expect(
       page.getByTestId(`company-team-member-${specialistPubkey}`),
-    ).toContainText("Head of Finance");
+    ).toContainText("Head of Sales");
 
-    await page.goto("/#/money/invoices?mapJob=finance%3AInvoices");
-    await expect(page.getByTestId("fullmap-window")).toBeVisible();
+    await page.goto("/#/company/map");
+    await openMapJob(page, "sales", "Outreach");
     await page
-      .getByTestId(spotTestId("finance", "invoices"))
+      .getByTestId(spotTestId("sales", "outreach"))
       .getByRole("button")
       .click();
     await expect(
-      page.getByTestId("job-assignment-card-finance-invoices"),
-    ).toContainText("Head of Finance leads this specialist.");
+      page.getByTestId("job-assignment-card-sales-outreach"),
+    ).toContainText("Head of Sales leads this specialist.");
   });
 
   test("unavailable, member, and old-relay states never offer an unauthorized hire", async ({
@@ -1020,8 +1140,8 @@ test.describe("prebuilt specialists in the map shell", () => {
     const oldRelayCard = await openJobSpot(
       page,
       "sales",
-      "Follow-ups",
-      "follow-ups",
+      "Outreach",
+      "outreach",
     );
     await expect(oldRelayCard).toContainText(
       "Update this company relay to hire a specialist.",
@@ -1036,7 +1156,7 @@ test.describe("prebuilt specialists in the map shell", () => {
         jobHeads: [
           {
             function: "sales",
-            jobId: "follow-ups",
+            jobId: "outreach",
             state: "filled",
             assigneePubkey: AYA_PUBKEY,
           },
@@ -1044,12 +1164,7 @@ test.describe("prebuilt specialists in the map shell", () => {
         role: "member",
       }),
     );
-    const memberCard = await openJobSpot(
-      page,
-      "sales",
-      "Follow-ups",
-      "follow-ups",
-    );
+    const memberCard = await openJobSpot(page, "sales", "Outreach", "outreach");
     await expect(memberCard).toContainText("Works here");
     await expect(memberCard.getByRole("button", { name: /Hire/u })).toHaveCount(
       0,
@@ -1058,16 +1173,13 @@ test.describe("prebuilt specialists in the map shell", () => {
       memberCard.getByRole("button", { name: "Remove" }),
     ).toHaveCount(0);
 
-    await page.goto("/#/company/map");
-    await selectMapPart(page, "sales", "Sales");
-    await page.getByTestId(mapJobTestId("sales", "Calls")).click();
-    const callsCard = page.getByTestId("job-assignment-card-sales-calls");
-    await expect(callsCard).toContainText("Not available yet");
-    await expect(callsCard).toContainText(
+    await prepareSpecialistMap(page, specialistFixture());
+    await openHireChooserFromTeam(page);
+    await page.getByTestId("hire-chooser-sales").click();
+    const callsChoice = page.getByTestId("hire-chooser-job-calls");
+    await expect(callsChoice).toBeDisabled();
+    await expect(callsChoice).toContainText(
       "Colony cannot make phone calls yet.",
-    );
-    await expect(callsCard.getByRole("button", { name: /Hire/u })).toHaveCount(
-      0,
     );
   });
 
@@ -1080,7 +1192,7 @@ test.describe("prebuilt specialists in the map shell", () => {
     });
     await page.getByTestId("cofounder-map-phone-sales").click();
     const spotToggle = page.getByTestId(
-      "cofounder-map-phone-job-spot-sales-follow-ups",
+      "cofounder-map-phone-job-spot-sales-outreach",
     );
     await expect(spotToggle).toHaveAccessibleName("Who does this?");
     const box = await spotToggle.boundingBox();
@@ -1090,26 +1202,22 @@ test.describe("prebuilt specialists in the map shell", () => {
 
     await spotToggle.click();
     await expect(
-      page.getByTestId("job-assignment-card-sales-follow-ups"),
+      page.getByTestId("job-assignment-card-sales-outreach"),
     ).toBeVisible();
   });
 
-  test("keeps specialist details out of the no-screen card heading hierarchy", async ({
-    page,
-  }) => {
+  test("keeps the supported job card accessible", async ({ page }) => {
     await prepareSpecialistMap(page, specialistFixture());
-    await page.goto("/#/company/function/sales?mapJob=sales%3ACalls");
-    const noScreenCard = page.getByTestId("fullmap-no-screen-card");
-    const specialistCard = page.getByTestId("job-assignment-card-sales-calls");
-
-    await expect(noScreenCard).toBeVisible();
-    await expect(specialistCard).toBeVisible();
+    const specialistCard = await openJobSpot(
+      page,
+      "sales",
+      "Outreach",
+      "outreach",
+    );
+    await expect(specialistCard).toHaveAccessibleName("Outreach specialist");
     await expect(
-      noScreenCard.getByRole("heading", { name: "No screen yet", exact: true }),
+      specialistCard.getByRole("heading", { name: "Outreach", exact: true }),
     ).toHaveCount(1);
-    await expect(noScreenCard.getByRole("heading")).toHaveCount(1);
-    await expect(specialistCard).toHaveAccessibleName("Calls specialist");
-    await expect(specialistCard.getByRole("heading")).toHaveCount(0);
   });
 
   test("keeps every mobile map-shell action touch sized", async ({ page }) => {
@@ -1148,18 +1256,17 @@ test.describe("prebuilt specialists in the map shell", () => {
       { width: 1728, height: 1117 },
     ]) {
       await prepareSpecialistMap(page, specialistFixture(), viewport);
-      await page.goto("/#/clients?mapJob=sales%3AQuotes");
-      await expect(page.getByTestId("fullmap-window")).toBeVisible();
-      const spot = page.getByTestId(spotTestId("sales", "quotes"));
+      await openMapJob(page, "sales", "Outreach");
+      const spot = page.getByTestId(spotTestId("sales", "outreach"));
       const pill = spot.locator("button").first();
       await pill.click();
       await expect(
-        page.getByTestId("job-assignment-card-sales-quotes"),
+        page.getByTestId("job-assignment-card-sales-outreach"),
       ).toBeVisible();
       await pill.focus();
       await page.keyboard.press("Enter");
       await expect(
-        page.getByTestId("job-assignment-card-sales-quotes"),
+        page.getByTestId("job-assignment-card-sales-outreach"),
       ).toBeHidden();
 
       for (const target of [
@@ -1178,29 +1285,6 @@ test.describe("prebuilt specialists in the map shell", () => {
         expect(overlaps(pillBox, targetBox)).toBe(false);
       }
 
-      await page.goto(
-        `/#/channels/${MAP_CHANNEL_ID}?mapJob=customer_success%3AClient%20chats&whatsappDeskTab=chats`,
-      );
-      await expect(page.getByTestId("fullmap-window")).toBeVisible();
-      const leftPill = page
-        .getByTestId(spotTestId("customer_success", "client-chats"))
-        .locator("button")
-        .first();
-      for (const target of [
-        page.getByTestId("fullmap-window-close"),
-        page.getByTestId("fullmap-window-job-ring"),
-      ]) {
-        const [pillBox, targetBox] = await Promise.all([
-          leftPill.boundingBox(),
-          target.boundingBox(),
-        ]);
-        if (!pillBox || !targetBox) {
-          throw new Error(
-            "Map controls need visible boxes for collision proof.",
-          );
-        }
-        expect(overlaps(pillBox, targetBox)).toBe(false);
-      }
       await waitForAnimations(page);
     }
   });

@@ -390,6 +390,17 @@ export async function seedCompanyMapWhatsApp(
           request.path === "/api/whatsapp/query" &&
           request.body?.what === "designers"
         ) {
+          const pubkeys = new Set<string>();
+          const communityId =
+            window.localStorage.getItem("buzz-active-community-id") ??
+            "default";
+          const membershipKey = `buzz-e2e-channel-members-v1:${encodeURIComponent(communityId)}:${channelId}`;
+          const storedMembers = JSON.parse(
+            window.localStorage.getItem(membershipKey) ?? "[]",
+          ) as Array<{ pubkey?: unknown }>;
+          for (const member of storedMembers) {
+            if (typeof member.pubkey === "string") pubkeys.add(member.pubkey);
+          }
           const commands =
             (
               window as Window & {
@@ -399,7 +410,6 @@ export async function seedCompanyMapWhatsApp(
                 }>;
               }
             ).__BUZZ_E2E_COMMAND_LOG__ ?? [];
-          const pubkeys = new Set<string>();
           for (const entry of commands) {
             if (entry.command !== "add_channel_members" || !entry.payload) {
               continue;
