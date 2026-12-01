@@ -35,12 +35,14 @@ import {
 import {
   formatWhatsAppNumber,
   type WhatsAppContact,
+  type WhatsAppNotContactedLead,
   type WhatsAppStage,
 } from "./whatsappOutreachModels";
 import { useWhatsAppContactUpdate } from "./whatsappContactUpdate";
 import {
   useWhatsAppContactsQuery,
   useWhatsAppDraftsQuery,
+  useWhatsAppNotContactedQuery,
   useWhatsAppStageCountsQuery,
   useWhatsAppStatusQuery,
 } from "./whatsappOutreachQueries";
@@ -372,6 +374,56 @@ const PipelineCard = React.memo(function PipelineCard({
   );
 });
 
+function NotContactedCard({
+  lead,
+  onOpenLead,
+}: {
+  lead: WhatsAppNotContactedLead;
+  onOpenLead: (leadId: string) => void;
+}) {
+  const lists = [
+    ...lead.listNames,
+    ...(lead.otherListCount > 0 ? [`+${lead.otherListCount} more`] : []),
+  ];
+  return (
+    <article
+      className="c3wa-pipeline-card"
+      data-testid={`outreach-not-contacted-card-${lead.leadId}`}
+      draggable={false}
+    >
+      <div className="c3wa-pipeline-card-head">
+        <span aria-hidden="true" className="c3wa-pipeline-logo">
+          <BusinessLogoMark
+            className="c3wa-desk-logo-mark"
+            logoUrl={lead.logoUrl}
+            name={lead.businessName}
+            placePhotoUrl={lead.placePhotoUrl}
+            website={lead.website}
+          />
+        </span>
+        <div className="c3wa-pipeline-card-copy">
+          <h3 title={lead.businessName}>{lead.businessName}</h3>
+        </div>
+      </div>
+      <p className="c3wa-pipeline-phone">
+        {formatWhatsAppNumber(lead.phone)}
+      </p>
+      <p className="c3wa-not-contacted-lists" title={lists.join(", ")}>
+        {lists.length > 0 ? `Lists: ${lists.join(", ")}` : "Outreach list"}
+      </p>
+      <Button
+        className="c3wa-pipeline-open-chat"
+        onClick={() => onOpenLead(lead.leadId)}
+        size="sm"
+        type="button"
+        variant="ghost"
+      >
+        Open lead
+      </Button>
+    </article>
+  );
+}
+
 export function OutreachPipeline({
   channelIsMember,
   mapDesk = false,
@@ -414,6 +466,15 @@ export function OutreachPipeline({
     () => contactsQuery.data ?? [],
     [contactsQuery.data],
   );
+  const search = searchTerm.trim().toLocaleLowerCase();
+  const notContactedQuery = useWhatsAppNotContactedQuery(search);
+  const notContactedPages = notContactedQuery.data?.pages ?? [];
+  const notContactedSupported = notContactedPages[0]?.supported !== false;
+  const notContactedLeads = React.useMemo(
+    () => notContactedPages.flatMap((page) => page.leads),
+    [notContactedPages],
+  );
+  const notContactedCount = notContactedPages[0]?.notContacted ?? null;
   const assigneeNameFor = useCallAssigneeNames(contacts);
   const designerNameFor = useDesignerNames(contacts);
   const drafts = draftsQuery.data;
@@ -421,7 +482,6 @@ export function OutreachPipeline({
     () => new Set((drafts ?? []).map((draft) => draft.waId)),
     [drafts],
   );
-  const search = searchTerm.trim().toLocaleLowerCase();
   // Everything below is worked out once per change of the list, the records or the search, not
   // once per draw: a drag or a dialog opening must not walk hundreds of contacts again.
   const identityOf = React.useRef(createOutreachIdentityResolver()).current;
@@ -503,6 +563,57 @@ export function OutreachPipeline({
       />
     );
   };
+  const renderNotContactedCard = (lead: WhatsAppNotContactedLead) => (
+    <NotContactedCard
+      key={lead.leadId}
+      lead={lead}
+      onOpenLead={stableOpenLead}
+    />
+  );
+  const notContactedColumn = notContactedSupported ? (
+    <section
+      aria-labelledby="pipeline-heading-not-contacted"
+      className="c3wa-pipeline-column"
+      data-stage="not_contacted"
+      data-testid="outreach-pipeline-not-contacted"
+    >
+      <header>
+        <h2 id="pipeline-heading-not-contacted">Not contacted</h2>
+        <span data-testid="outreach-not-contacted-count">
+          {notContactedCount ?? "—"}
+        </span>
+      </header>
+      {notContactedQuery.isPending ? (
+        <p className="c3wa-pipeline-empty-stage" role="status">
+          Loading leads…
+        </p>
+      ) : notContactedQuery.isError ? (
+        <p className="c3wa-pipeline-empty-stage" role="alert">
+          Could not load leads. {notContactedQuery.error.message}
+        </p>
+      ) : notContactedLeads.length ? (
+        notContactedLeads.map(renderNotContactedCard)
+      ) : (
+        <p className="c3wa-pipeline-empty-stage">No leads to contact</p>
+      )}
+      {notContactedQuery.hasNextPage ? (
+        <Button
+          className="c3wa-not-contacted-load-more"
+          disabled={notContactedQuery.isFetchingNextPage}
+          onClick={() => void notContactedQuery.fetchNextPage()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {notContactedQuery.isFetchingNextPage
+            ? "Loading more…"
+            : notContactedQuery.isFetchNextPageError
+              ? "Try again"
+              : "Load 50 more"}
+        </Button>
+      ) : null}
+    </section>
+  ) : null;
 
   /** Approved for Design is never a bare move: the form asks for the designer and the brief. */
   function openDesignBrief(
@@ -689,6 +800,7 @@ export function OutreachPipeline({
         className="c3wa-pipeline-columns"
         aria-label="WhatsApp pipeline stages"
       >
+        {notContactedColumn}
         {WHATSAPP_PIPELINE_STAGES.map((stage) => {
           const stageContacts = byStage.get(stage) ?? [];
           return (
@@ -726,6 +838,45 @@ export function OutreachPipeline({
         className="c3wa-pipeline-mobile-list"
         data-testid="outreach-pipeline-mobile-list"
       >
+        {notContactedSupported ? (
+          <details
+            className="c3wa-pipeline-mobile-stage"
+            data-stage="not_contacted"
+            open={(notContactedCount ?? 0) > 0}
+          >
+            <summary>
+              <span>Not contacted</span>
+              <b>{notContactedCount ?? "—"}</b>
+            </summary>
+            {notContactedQuery.isError ? (
+              <p className="c3wa-pipeline-empty-stage" role="alert">
+                Could not load leads. {notContactedQuery.error.message}
+              </p>
+            ) : notContactedLeads.length ? (
+              notContactedLeads.map(renderNotContactedCard)
+            ) : (
+              <p className="c3wa-pipeline-empty-stage">
+                {notContactedQuery.isPending
+                  ? "Loading leads…"
+                  : "No leads to contact"}
+              </p>
+            )}
+            {notContactedQuery.hasNextPage ? (
+              <Button
+                className="c3wa-not-contacted-load-more"
+                disabled={notContactedQuery.isFetchingNextPage}
+                onClick={() => void notContactedQuery.fetchNextPage()}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                {notContactedQuery.isFetchingNextPage
+                  ? "Loading more…"
+                  : "Load 50 more"}
+              </Button>
+            ) : null}
+          </details>
+        ) : null}
         {WHATSAPP_PIPELINE_STAGES.map((stage) => {
           const stageContacts = byStage.get(stage) ?? [];
           return (

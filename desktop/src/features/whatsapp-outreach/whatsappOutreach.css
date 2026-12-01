@@ -4269,6 +4269,21 @@
   margin: -0.25rem 0 0 2.75rem;
 }
 
+.c3wa-not-contacted-lists {
+  min-width: 0;
+  margin: -0.25rem 0 0 2.75rem;
+  overflow: hidden;
+  color: var(--c3wa-muted);
+  font-size: calc(10.5 * var(--colony-px));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c3wa-not-contacted-load-more {
+  align-self: flex-start;
+  margin: 0.25rem 0.75rem 0;
+}
+
 .c3wa-pipeline-last-contacted > svg {
   flex: none;
 }
