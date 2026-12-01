@@ -12,9 +12,9 @@ import type { DiscoveryCoverage } from "./discoveryProvider";
  * The next search of a running campaign whose search ran out before its
  * target, or null when the run stops here.
  *
- * In order: the next plain word for the same area; the next suburb search of
- * the chosen city (inside the place the owner chose, so no yes is needed);
- * the next nearby area, only after the owner's yes.
+ * In order: the next plain word for the same area; the next in-place area
+ * search (city suburb or province town, so no yes is needed); the next nearby
+ * area, only after the owner's yes.
  */
 export function nextSearchFor(
   campaign: StoredCampaign,

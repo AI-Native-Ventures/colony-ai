@@ -81,9 +81,8 @@ export type DiscoveryContinuation = {
    */
   nearbyAreas?: string[];
   /**
-   * Set when continuing means searching the chosen city suburb by suburb: a
-   * campaign saved before suburbs were searched ran out on the whole city.
-   * These are inside the place the owner chose. Search order.
+   * Set when continuing means searching in-place areas: city suburbs or
+   * province towns. These are inside the place the owner chose. Search order.
    */
   suburbs?: string[];
 };
@@ -155,9 +154,9 @@ export type DiscoveryCampaign = {
   areasSearched?: string[];
   /** Nearby areas not searched yet, nearest first. Searched only after a yes. */
   nearbyAreasLeft?: string[];
-  /** How many of the chosen city's suburbs this campaign searched. */
+  /** How many in-place areas this campaign searched. */
   suburbsSearched?: number;
-  /** The chosen city's suburbs not searched yet, in search order. */
+  /** In-place areas not searched yet, in search order. */
   suburbsLeft?: string[];
   /** Device-local optional website-check settings. Legacy campaigns omit it. */
   qualification?: CampaignQualificationSettings;

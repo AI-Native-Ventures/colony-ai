@@ -13,9 +13,10 @@ import {
 
 /**
  * Hard ceiling on search pages per campaign. The approved amount is what
- * limits spending; this only bounds the run. A big city searched suburb by
- * suburb (see `discoveryCityAreas.ts`) asks many short pages: a suburb often
- * lists fewer than 20 places for a word. Until 18 Nov 2026 it was 25 pages.
+ * limits spending; this only bounds the run. Cities searched suburb by
+ * suburb and provinces searched town by town can ask many short pages. An
+ * in-place area often lists fewer than 20 places for a word. Until 18 Nov
+ * 2026 the limit was 25 pages.
  */
 export const MAX_PAGES = 150;
 /** A 20-place provider page is approximately US$0.06. */
@@ -237,8 +238,8 @@ export function continuationFor(
         coverage: campaign.coverage,
       };
   // The areas searched so far have no more results. A campaign saved before
-  // suburbs were searched goes on to its city's suburbs; otherwise continuing
-  // means the owner's yes to the nearby areas, each a fresh search of its own.
+  // in-place areas were searched goes on to its city suburbs or province towns;
+  // otherwise continuing means the owner's yes to nearby areas.
   const ranOut =
     campaign.exhausted &&
     (campaign.endReason === "provider_end" ||

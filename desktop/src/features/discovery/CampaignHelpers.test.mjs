@@ -236,3 +236,89 @@ test("a city searched suburb by suburb: the card counts the suburbs apart from n
   );
   assert.equal(canFindMore(old), true);
 });
+
+test("a province with areas left reports remaining towns, not a false province end", () => {
+  const gauteng = "Gauteng, South Africa";
+  const unfinished = campaign({
+    location: gauteng,
+    locationSelection: {
+      label: gauteng,
+      latitude: -26.27,
+      longitude: 28.12,
+      countryCode: "ZA",
+      region: "Gauteng",
+      kind: "region",
+      boundingBox: null,
+    },
+    endReason: "provider_end",
+    areasSearched: ["Kempton Park, Gauteng, South Africa"],
+    suburbsLeft: [
+      "Johannesburg, Gauteng, South Africa",
+      "Soweto, Gauteng, South Africa",
+      "Sandton, Gauteng, South Africa",
+    ],
+    suburbsSearched: 0,
+  });
+
+  assert.equal(
+    runDescription(unfinished),
+    "The Gauteng-wide search ended. Still to search in Johannesburg, Soweto and 1 more area.",
+  );
+  assert.doesNotMatch(runDescription(unfinished), /Gauteng has no more/);
+  assert.equal(searchedAreasLabel(unfinished), gauteng);
+  assert.equal(canFindMore(unfinished), true);
+});
+
+test("a finished province keeps its existing no-more wording and labels its areas accurately", () => {
+  const gauteng = "Gauteng, South Africa";
+  const done = campaign({
+    location: gauteng,
+    locationSelection: {
+      label: gauteng,
+      latitude: -26.27,
+      longitude: 28.12,
+      countryCode: "ZA",
+      region: "Gauteng",
+      kind: "region",
+      boundingBox: null,
+    },
+    endReason: "provider_end",
+    areasSearched: [
+      "Randfontein, Gauteng, South Africa",
+      "Benoni, Gauteng, South Africa",
+      "Boksburg, Gauteng, South Africa",
+    ],
+    suburbsLeft: [],
+    suburbsSearched: 2,
+  });
+
+  assert.equal(
+    runDescription(done),
+    "Gauteng has no more. Try another business type or area.",
+  );
+  assert.equal(searchedAreasLabel(done), "Gauteng + 2 areas");
+  assert.equal(canFindMore(done), false);
+});
+
+test("a repeating province query reports the paging issue while areas remain", () => {
+  const gauteng = "Gauteng, South Africa";
+  assert.equal(
+    runDescription(
+      campaign({
+        location: gauteng,
+        locationSelection: {
+          label: gauteng,
+          latitude: -26.27,
+          longitude: 28.12,
+          countryCode: "ZA",
+          region: "Gauteng",
+          kind: "region",
+          boundingBox: null,
+        },
+        endReason: "provider_repeat",
+        suburbsLeft: ["Johannesburg, Gauteng, South Africa"],
+      }),
+    ),
+    "Results started repeating. Find more tries the next page.",
+  );
+});

@@ -17,16 +17,17 @@ import { findVertical } from "./taxonomy";
  * Until 14 Nov 2026 a campaign sent Maps the catalogue's formal label
  * ("Furniture & Upholstery Repair Businesses") pinned to one small window
  * around the centre of the chosen place. Maps found 8 places for a whole
- * province and the run said the province had no more. Measured the same day:
- * the label as written finds 2 places province-wide, "upholsterers" finds a
- * full page at offset 100.
+ * province and the run said the province had no more. The province-wide
+ * search still found only a few places, while "upholsterers" found a full
+ * page at offset 100. Province campaigns now continue through their listed
+ * towns after the province-wide searches run out.
  *
  * A campaign now carries a short list of search words: the label in plain
  * words, then the catalogue's everyday names for the type. It searches the
- * whole named area with the first word and, when that word runs out before
- * the target, goes on with the next word in the same area. That is not
- * widening: it is the same business type in the same place. Nearby areas are
- * still only searched after the owner's yes, once every word has run out.
+ * whole named area with each word. When those searches run out, it goes
+ * through the selected city's suburbs or province's towns with each word
+ * before it can search nearby areas. In-place areas need no yes; nearby areas
+ * still do.
  */
 export function searchWordsForType(
   verticalId: string,
@@ -42,9 +43,9 @@ type WordCampaign = Pick<StoredCampaign, "pickedTags"> &
   Partial<Pick<StoredCampaign, "searchWords" | "wordIndex">>;
 
 /**
- * Whether the campaign is in the suburb search of its chosen city. There the
- * suburb steps turn the words (each word through every suburb), not this
- * module. See `nextSuburbStep` in `discoveryCampaignAreas.ts`.
+ * Whether the campaign is in its in-place area search. There the area steps
+ * turn the words (each word through every area), not this module. See
+ * `nextSuburbStep` in `discoveryCampaignAreas.ts`.
  */
 function inSuburbSearch(
   campaign: Partial<Pick<StoredCampaign, "areaIndex" | "suburbIndex">>,
@@ -167,8 +168,8 @@ export function pageWordField(
  * fault `provider_repeat` stands for. A later word mostly finds businesses an
  * earlier word already found: its first page is often the same top
  * businesses with new ones behind them, so one such page ends nothing (null)
- * and two in a row are the end of that word. A suburb of the chosen city is
- * the same: its top businesses are often ones the whole-city search found.
+ * and two in a row are the end of that word. In-place areas can also repeat
+ * businesses already returned by the chosen place.
  */
 export function repeatPageReason(
   campaign: StoredCampaign,
