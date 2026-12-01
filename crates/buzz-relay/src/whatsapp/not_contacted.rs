@@ -452,7 +452,7 @@ fn queue_phone(
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
         })
-        .or_else(|| fallback.as_deref())?;
+        .or(fallback.as_deref())?;
     let digits = raw.chars().filter(char::is_ascii_digit).collect::<String>();
     if !(8..=15).contains(&digits.len()) {
         return None;
