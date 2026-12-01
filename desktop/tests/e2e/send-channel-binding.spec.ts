@@ -13,6 +13,7 @@
 import { expect, test } from "@playwright/test";
 
 import { installMockBridge } from "../helpers/bridge";
+import { openChannel } from "../helpers/shell";
 
 // A managed agent that is NOT a member of any channel in the seed data.
 const OUT_OF_CHANNEL_BOT_PUBKEY =
@@ -69,7 +70,7 @@ test("message with agent mention lands in compose-time channel despite mid-send 
   });
 
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   // Type a message that mentions the out-of-channel agent
@@ -103,7 +104,7 @@ test("message with agent mention lands in compose-time channel despite mid-send 
 
   // Immediately switch to channel-agents BEFORE the 500ms delay resolves.
   // This is the race the fix closes.
-  await page.getByTestId("channel-agents").click();
+  await openChannel(page, "agents");
   await expect(page.getByTestId("chat-title")).toHaveText("agents");
 
   // Wait for add_channel_members to fire (confirms the race window opened and
@@ -118,7 +119,7 @@ test("message with agent mention lands in compose-time channel despite mid-send 
   await page.waitForTimeout(800);
 
   // --- Assert message landed in general (compose-time channel) ---
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
   await waitForTimelineSettled(page);
 
@@ -128,7 +129,7 @@ test("message with agent mention lands in compose-time channel despite mid-send 
   );
 
   // --- Assert message did NOT land in agents (switched-to channel) ---
-  await page.getByTestId("channel-agents").click();
+  await openChannel(page, "agents");
   await expect(page.getByTestId("chat-title")).toHaveText("agents");
   await waitForTimelineSettled(page);
 
@@ -158,7 +159,7 @@ test("message with agent mention delivers correctly when no channel switch occur
   });
 
   await page.goto("/");
-  await page.getByTestId("channel-general").click();
+  await openChannel(page, "general");
   await expect(page.getByTestId("chat-title")).toHaveText("general");
 
   const input = page.getByTestId("message-input");

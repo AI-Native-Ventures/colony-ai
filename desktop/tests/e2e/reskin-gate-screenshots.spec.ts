@@ -5,6 +5,7 @@ import {
   captureReskinState,
   seedReskinTheme,
 } from "../helpers/reskinScreenshots";
+import { expectChannelListed } from "../helpers/shell";
 
 test.beforeEach(async ({ page }) => seedReskinTheme(page));
 
@@ -88,7 +89,7 @@ test("Nostr bind consent and completion fit both review widths", async ({
 }) => {
   await installMockBridge(page);
   await page.goto("/");
-  await expect(page.getByTestId("channel-general")).toBeVisible();
+  await expectChannelListed(page, "general");
   await page.evaluate(async () => {
     const internals = (
       window as Window & {

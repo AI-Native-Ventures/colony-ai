@@ -12,6 +12,7 @@ import {
   captureReskinState,
   seedReskinTheme,
 } from "../helpers/reskinScreenshots";
+import { appReady } from "../helpers/shell";
 
 const pubkey = "deadbeef".repeat(8);
 
@@ -59,7 +60,7 @@ test("community entry publishes the account name and opens Welcome without legac
   page,
 }) => {
   await openEntry(page);
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await expect(page).toHaveURL(/#\/channels\//);
   await expect(page.getByTestId("chat-title")).toContainText("Welcome");
   await expect(page.getByTestId("onboarding-display-name")).toHaveCount(0);
@@ -100,13 +101,13 @@ test("community entry failure retains setup and retries without another form", a
     )
     .toContain("approved-entry");
   await page.getByRole("button", { name: "Try again", exact: true }).click();
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
 });
 test("an existing community profile is kept while Welcome is prepared", async ({
   page,
 }) => {
   await openEntry(page, { profileHasEvent: true });
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   const commands = await page.evaluate(
     () => window.__BUZZ_E2E_COMMANDS__ ?? [],
   );
@@ -127,7 +128,7 @@ test("unfinished Welcome setup can be postponed without deleting the business or
     0,
   );
   await page.getByRole("button", { name: "Open my Colony for now" }).click();
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await expect(page.getByRole("button", { name: "Retry setup" })).toBeVisible();
   expect(
     await page.evaluate(() =>
@@ -212,7 +213,7 @@ test("signup name reaches the kind:0 profile through the rendered first-run path
   await page
     .getByRole("button", { name: "Open my Colony", exact: true })
     .click();
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   expect(
     await page.evaluate(() =>
       window.__BUZZ_E2E_INVOKE_MOCK_COMMAND__?.("get_profile", null),
@@ -238,7 +239,7 @@ test("community membership recovery imports another identity and resumes entry",
     .getByTestId("membership-denied-nsec-input")
     .fill(nsecEncode(hexToBytes(TEST_IDENTITIES.alice.privateKey)));
   await page.getByTestId("membership-denied-import-key").click();
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   expect(
     await page.evaluate(() => window.__BUZZ_E2E_COMMANDS__ ?? []),
   ).toContain("import_identity");

@@ -1079,31 +1079,21 @@ async function seedDefaultCommunity(
  * COLONY_E2E_SHELL=map (see helpers/shell.ts): the map shell shows when
  * `map_home` is on AND the co-founder setting is on. The setting normally
  * comes from signed relay records that a generic mock does not carry, so this
- * seeds the launch gate's remembered "enabled" flag for the active community,
- * the same flag a real second launch reads. A spec whose mock publishes
- * co-founder settings still decides for itself (published settings win over
- * the remembered flag). Runs after the community seed, so it reads the
- * community that seed stored.
+ * answers the launch gate's remembered "enabled" flag (the same flag a real
+ * second launch reads) with "true" whenever nothing has stored a value for the
+ * community. It patches the read, not a stored value, so it works whatever
+ * order a spec seeds its community in. A spec whose mock publishes co-founder
+ * settings still decides for itself (published settings win over the
+ * remembered flag).
  */
 async function seedMapShellRemembered(page: Page) {
   await page.addInitScript(() => {
-    try {
-      const raw = window.localStorage.getItem("buzz-communities");
-      const activeId = window.localStorage.getItem("buzz-active-community-id");
-      if (!raw || !activeId) return;
-      const communities = JSON.parse(raw) as Array<{
-        id: string;
-        relayUrl: string;
-      }>;
-      const active = communities.find((community) => community.id === activeId);
-      if (!active) return;
-      window.localStorage.setItem(
-        `buzz-map-shell-cofounder-enabled.v1:${encodeURIComponent(active.id)}:${encodeURIComponent(active.relayUrl)}`,
-        "true",
-      );
-    } catch {
-      // Storage unavailable: the spec runs in whichever shell it gets.
-    }
+    const prefix = "buzz-map-shell-cofounder-enabled.v1:";
+    const original = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key: string) {
+      const stored = original.call(this, key);
+      return stored === null && key.startsWith(prefix) ? "true" : stored;
+    };
   });
 }
 

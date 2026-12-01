@@ -12,6 +12,7 @@ import {
   HIRE_ROUTES,
   installHireFixture,
 } from "../helpers/colony3-hire-fixture";
+import { appReady } from "../helpers/shell";
 
 const FREE_MODELS = [
   "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -62,7 +63,7 @@ async function openAgents(
   await page.clock.setFixedTime(new Date("2026-10-23T13:30:00+02:00"));
   await installColony3Agents(page, options);
   await page.goto(route);
-  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+  await appReady(page);
   await expectProofTheme(page);
 }
 
