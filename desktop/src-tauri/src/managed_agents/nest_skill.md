@@ -204,11 +204,29 @@ colony leads get --lead <lead link or id>     # one lead in full
 
 ## Website design
 
-Only when the Outreach notice that mentions you says a design or a hosting job is waiting. The owner picks you as the designer for a lead; do not start designs on your own.
+Only when the Outreach notice that mentions you says a design or a hosting job is waiting. The owner picks you as the designer for a lead; do not start designs on your own. Keep chat replies to one short line, never ask questions, decide and work. Use only real facts about the business: never invent prices, awards, reviews, years in business or phone numbers. Never write an em dash.
 
-- **`design_requested`.** Loop `colony whatsapp design next` until it prints `{"contact": null}`. Each result is one lead with its `designBrief` (what the owner found, links, `canvasUrl` empty). Make the design the way your own instructions say, then `colony whatsapp design ready <number> --canvas <design link>` (the link must be a `claude.ai/artifact` address). If you cannot finish it, `colony whatsapp design failed <number> --reason "<one plain sentence>"`. Never leave a claimed lead without one of the two.
-- **`design_host_requested`.** The owner approved the design. Loop `colony whatsapp design host-next` until it prints `{"contact": null}`, put the approved design online the way your own instructions say, then `colony whatsapp design hosted <number> --site <https address>`. If you cannot, `colony whatsapp design host-failed <number> --reason "<one plain sentence>"`.
-- Only the designer named on the lead can claim, finish or fail it. Approving a design is the owner's, never yours. The owner and admins are told in Outreach by the relay, so do not message them again.
+**Design (`design_requested`).** Run `colony whatsapp design next`. Repeat until it prints `{"contact": null}`. Each result is one lead: its details and its `designBrief` (what the owner found, links). `<number>` below is the lead's phone number. For each lead:
+
+1. Self-check first: call your Artifact tool with action list and scope types. If "Design" is not in the list, run `colony whatsapp design failed <number> --reason "Claude Design is not available on this Mac"` and stop.
+2. Learn the business: the lead details, the owner's note and links, the business website (read every page) and a web search for the business name and city (Facebook, Instagram, TikTok, Google reviews). Collect services, prices only if published, real reviews with names, contact details, opening hours, the area served, and the brand colours and logo if there are any.
+3. Collect real photos of this business only, from its own site or social pages, into `design-work/<slug>/img/` under your working folder (slug: the business name in lower case, with dashes). No photos found: design with type and colour, no stock people.
+4. Make the canvas with your Artifact tool, Design type, titled "<Business name> website". Use no design system: build a look that fits this business. One canvas with the home page as a fluid page (it must work at phone width): hero, what they do, why them, real reviews, contact (phone links, a WhatsApp link when they have a mobile number, email). Upload the photos as canvas assets. End with a small footer line: the `footer` text of `~/.colony/site-host.json` when that file exists, else "Preview by <the company's name>".
+5. Run `colony whatsapp design ready <number> --canvas <canvas link>` (a `claude.ai/artifact` address).
+
+If anything fails, run `colony whatsapp design failed <number> --reason "<one plain sentence>"` and go on to the next lead. Never leave a claimed lead without one of the two.
+
+**Host (`design_host_requested`).** The owner approved the design. Run `colony whatsapp design host-next`. Repeat until it prints `{"contact": null}`. For each lead:
+
+1. Read `~/.colony/site-host.json` (`domain`, `deployCommand`, `footer`). If the file does not exist, run `colony whatsapp design host-failed <number> --reason "No site host is set up on this Mac"` and go on.
+2. Read the approved canvas with your Artifact tool: `project/canvas.json`, every artboard file it lists, then each uploaded image by its id. The owner may have edited it since you made it: host what is there now.
+3. Turn it into a plain static site in `design-work/<slug>/site/`: an `index.html` with doctype, charset, viewport meta, a title and meta description from the real business facts, the font links and page styles from the artboard's `<helmet>` moved into `<head>`, and the artboard markup with its inline styles. Remove everything that belongs to the canvas runtime: the `support.js` script, `<x-dc>`, `<helmet>`, the `data-dc-script` block, `{{...}}` holes (put in each real value) and `<sc-if>`/`<sc-for>` wrappers (keep their content). Save every image in `design-work/<slug>/site/assets/` and point each `src` and `url()` at it. The page must work with no JavaScript.
+4. Run `<deployCommand> <slug> design-work/<slug>/site`. It prints `SITE_URL=https://<slug>.<domain>`. Exit code 3 means that subdomain belongs to another site: try `<slug>-2`, then `<slug>-3`. Never change or remove a site the command did not create.
+5. Open the live address, check it answers and shows the business name, then run `colony whatsapp design hosted <number> --site <https address>`.
+
+If anything fails, run `colony whatsapp design host-failed <number> --reason "<one plain sentence>"` and go on to the next lead.
+
+Only the designer named on the lead can claim, finish or fail it. Approving a design is the owner's, never yours. The owner and admins are told in Outreach by the relay, so do not message them again.
 
 ## Output Contracts
 

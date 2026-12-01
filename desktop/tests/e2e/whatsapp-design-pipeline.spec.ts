@@ -4,10 +4,14 @@ import path from "node:path";
 import {
   CORNER_COTTAGE_WA_ID,
   DESIGNING_WA_ID,
+  E2E_BRAND_HEAD_NAME,
+  E2E_BRAND_HEAD_PUBKEY,
   E2E_CANVAS_URL,
+  E2E_CODEX_AGENT_NAME,
   E2E_DESIGNER_NAME,
   E2E_DESIGNER_PUBKEY,
   E2E_OTHER_DESIGNER_NAME,
+  E2E_OTHER_DESIGNER_PUBKEY,
   E2E_SITE_URL,
   FAILED_DESIGN_WA_ID,
   HOST_FAILED_DESIGN_WA_ID,
@@ -62,6 +66,17 @@ function updatesFor(page: Page, waId: string) {
         .filter(({ kind, body }) => kind === 47052 && body.waId === id)
         .map(({ body }) => body) ?? [],
     waId,
+  );
+}
+
+/** How many times the app asked to add an agent to a channel. */
+function memberAdds(page: Page) {
+  return page.evaluate(
+    () =>
+      (
+        (window as Window & { __BUZZ_E2E_COMMANDS__?: string[] })
+          .__BUZZ_E2E_COMMANDS__ ?? []
+      ).filter((name) => name === "add_channel_members").length,
   );
 }
 
@@ -246,12 +261,113 @@ test.describe("Design pipeline", () => {
       .getByTestId(`outreach-pipeline-card-${PLANE_TREE_WA_ID}`);
     await openCardMenu(planeTree, PLANE_TREE_WA_ID);
     await page.getByRole("menuitem", { name: "Approved for Design" }).click();
-    await expect(dialog.getByLabel("Designer")).toHaveValue(
-      E2E_DESIGNER_PUBKEY,
-    );
+    await expect(
+      dialog.getByTestId("whatsapp-design-brief-designer-line"),
+    ).toContainText(`Designer: ${E2E_DESIGNER_NAME}`);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(dialog).toBeHidden();
     expect(await updatesFor(page, PLANE_TREE_WA_ID)).toEqual([]);
+  });
+
+  test("the form starts on the Head of Brand and adds it to Outreach when saving", async ({
+    page,
+  }) => {
+    await installWhatsAppMockBridge(page, "light", {
+      deskFixture: true,
+      designFixture: "core",
+      designAgents: true,
+    });
+    await installLogoPreview(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openOutreach(page);
+    await openPipeline(page);
+    const card = pipelineCard(page, "wants_call", CORNER_COTTAGE_WA_ID);
+    await openCardMenu(card, CORNER_COTTAGE_WA_ID);
+    await page.getByRole("menuitem", { name: "Approved for Design" }).click();
+    const dialog = page.getByTestId("whatsapp-design-brief-dialog");
+    // Nothing to pick and nothing to set up: the Head of Brand is already the designer.
+    const line = dialog.getByTestId("whatsapp-design-brief-designer-line");
+    await expect(line).toContainText(`Designer: ${E2E_BRAND_HEAD_NAME}`, {
+      timeout: 15_000,
+    });
+    await expect(dialog).toContainText(
+      "It will be added to Outreach when you save.",
+    );
+    await expect(dialog.getByRole("combobox")).toHaveCount(0);
+    await proofShot(page, dialog, "01-form-designer-head-of-brand.png");
+
+    // Change opens the picker with every company agent, Outreach members marked.
+    await dialog.getByRole("button", { name: "Change designer" }).click();
+    const picker = dialog.getByLabel("Designer", { exact: true });
+    await expect(picker.locator("optgroup")).toHaveCount(2);
+    await expect(picker.locator("option")).toHaveText([
+      "Pick a designer",
+      E2E_OTHER_DESIGNER_NAME,
+      E2E_BRAND_HEAD_NAME,
+      E2E_CODEX_AGENT_NAME,
+    ]);
+    await picker.selectOption({ label: E2E_CODEX_AGENT_NAME });
+    await expect(dialog).toContainText(
+      "This agent does not run Claude, so it cannot make a design.",
+    );
+    await expect(
+      dialog.getByTestId("whatsapp-design-brief-designer-line"),
+    ).toContainText(`Designer: ${E2E_CODEX_AGENT_NAME}`);
+    await dialog.getByRole("button", { name: "Change designer" }).click();
+    await dialog
+      .getByLabel("Designer", { exact: true })
+      .selectOption({ label: E2E_BRAND_HEAD_NAME });
+
+    // Nobody is in Outreach for this agent yet: saving adds it first, then moves the lead.
+    const addedBefore = await memberAdds(page);
+    expect(addedBefore).toBe(0);
+    await dialog.getByRole("button", { name: "Approve for design" }).click();
+    await expect(dialog).toBeHidden();
+    expect(await memberAdds(page)).toBe(1);
+    expect(await updatesFor(page, CORNER_COTTAGE_WA_ID)).toEqual([
+      {
+        v: 1,
+        waId: CORNER_COTTAGE_WA_ID,
+        stage: "approved_for_design",
+        designBrief: {
+          note: null,
+          links: [],
+          designer: E2E_BRAND_HEAD_PUBKEY,
+        },
+      },
+    ]);
+    await expect(
+      pipelineCard(page, "approved_for_design", CORNER_COTTAGE_WA_ID),
+    ).toContainText(`Waiting for ${E2E_BRAND_HEAD_NAME}`);
+  });
+
+  test("an agent already in Outreach is not added again", async ({ page }) => {
+    await installWhatsAppMockBridge(page, "light", {
+      deskFixture: true,
+      designAgents: true,
+    });
+    await installLogoPreview(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openOutreach(page);
+    await openPipeline(page);
+    const card = pipelineCard(page, "wants_call", CORNER_COTTAGE_WA_ID);
+    await openCardMenu(card, CORNER_COTTAGE_WA_ID);
+    await page.getByRole("menuitem", { name: "Approved for Design" }).click();
+    const dialog = page.getByTestId("whatsapp-design-brief-dialog");
+    await expect(
+      dialog.getByTestId("whatsapp-design-brief-designer-line"),
+    ).toContainText(E2E_BRAND_HEAD_NAME, { timeout: 15_000 });
+    await dialog.getByRole("button", { name: "Change designer" }).click();
+    await dialog
+      .getByLabel("Designer", { exact: true })
+      .selectOption({ label: E2E_OTHER_DESIGNER_NAME });
+    await expect(dialog).not.toContainText("will be added to Outreach");
+    await dialog.getByRole("button", { name: "Approve for design" }).click();
+    await expect(dialog).toBeHidden();
+    expect(await memberAdds(page)).toBe(0);
+    expect((await updatesFor(page, CORNER_COTTAGE_WA_ID))[0]).toMatchObject({
+      designBrief: { designer: E2E_OTHER_DESIGNER_PUBKEY },
+    });
   });
 
   test("the form says so when no agent is in Outreach", async ({ page }) => {
@@ -267,7 +383,7 @@ test.describe("Design pipeline", () => {
     await openCardMenu(card, CORNER_COTTAGE_WA_ID);
     await page.getByRole("menuitem", { name: "Approved for Design" }).click();
     const dialog = page.getByTestId("whatsapp-design-brief-dialog");
-    await expect(dialog).toContainText("Add an agent to Outreach to design");
+    await expect(dialog).toContainText("Hire an agent to design");
     await expect(
       dialog.getByRole("button", { name: "Approve for design" }),
     ).toBeDisabled();
@@ -342,9 +458,9 @@ test.describe("Design pipeline", () => {
     await expect(
       dialog.getByRole("heading", { name: "Redo design" }),
     ).toBeVisible();
-    await expect(dialog.getByLabel("Designer")).toHaveValue(
-      E2E_DESIGNER_PUBKEY,
-    );
+    await expect(
+      dialog.getByTestId("whatsapp-design-brief-designer-line"),
+    ).toContainText(`Designer: ${E2E_DESIGNER_NAME}`);
     await expect(dialog.getByLabel("What you found")).toHaveValue(
       "No website. Busy Facebook page, 4.8 stars on Google.",
     );

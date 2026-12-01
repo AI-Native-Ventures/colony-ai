@@ -1,3 +1,4 @@
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useAvailableAcpRuntimes,
@@ -38,6 +39,7 @@ import { findRecoverablePrebuiltHire } from "../prebuiltHireRecovery";
 import { startPrebuiltHireAgent } from "../prebuiltHireStartup";
 
 import { CompanyMapBoard } from "./companyMap/CompanyMapBoard";
+import { HireHeadChooserDialog } from "./HireHeadChooserDialog";
 import { PrebuiltHeadHireDialog } from "./PrebuiltHeadHireDialog";
 import { useCompanyMapHeadChat } from "./companyMap/useCompanyMapHeadChat";
 import type { CompanyMapWindowJob } from "../companyMapJobRoutes";
@@ -95,6 +97,26 @@ export function CompanyMapScreen({
   const [hireFunctionId, setHireFunctionId] = useState<
     (typeof FUNCTION_ORDER)[number] | null
   >(null);
+  // Team > Hire an agent arrives as `?hire=1`: open the chooser, then clear it so a reload
+  // does not open it again.
+  const navigate = useNavigate();
+  const hireRequested = useSearch({
+    strict: false,
+    select: (search) => (search as { hire?: unknown }).hire === "1",
+  });
+  const [hireChooserOpen, setHireChooserOpen] = useState(false);
+  useEffect(() => {
+    if (!hireRequested) return;
+    setHireChooserOpen(true);
+    void navigate({
+      to: ".",
+      search: (previous: Record<string, unknown>) => ({
+        ...previous,
+        hire: undefined,
+      }),
+      replace: true,
+    } as never);
+  }, [hireRequested, navigate]);
   const [automaticHire, setAutomaticHire] = useState<{
     functionId: (typeof FUNCTION_ORDER)[number];
     hireId: string;
@@ -360,6 +382,16 @@ export function CompanyMapScreen({
         onOpenHeadChat={openHeadChat}
         summary={needsYouSummary.data}
         whatsAppChannelId={whatsappStatus.data?.outreachChannelId}
+      />
+      <HireHeadChooserDialog
+        canHire={canHirePrebuiltHeads}
+        onChoose={(functionId) => {
+          setHireChooserOpen(false);
+          setHireFunctionId(functionId);
+        }}
+        onOpenChange={setHireChooserOpen}
+        open={hireChooserOpen}
+        slots={slots}
       />
       <PrebuiltHeadHireDialog
         autoFinishHireId={
