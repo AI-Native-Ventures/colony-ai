@@ -1101,8 +1101,10 @@ async fn an_own_agent_job_refuses_an_employee_owned_by_another_member() {
     let mut actions = create_own_agent_hire(&fixture).await;
     let result = finish_own_agent_hire(&fixture, &mut actions, &fixture.employee).await;
 
+    // The desktop sequence stops at attach_employee: the relay refuses an
+    // agent the owner did not create before any job can be assigned.
     assert!(rejection(result)
-        .contains("an own-agent job can only be assigned to an agent in this company"));
+        .contains("employee must be a managed agent created by the signing founder"));
     let current = current_job_head(
         &fixture.state,
         fixture.tenant.community(),

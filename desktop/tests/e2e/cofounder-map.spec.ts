@@ -514,7 +514,7 @@ test.describe("co-founder mode desktop", () => {
         bottom: 6,
       },
       note: {
-        text: "Point at Sales to open its jobs, or press a part to talk to its head.",
+        text: "Point at a part to see its jobs, or press a part to talk to its head.",
         fontSize: "13px",
         right: 12,
         bottom: 8,
