@@ -475,6 +475,10 @@ export function OutreachPipeline({
     [notContactedPages],
   );
   const notContactedCount = notContactedPages[0]?.notContacted ?? null;
+  const notContactedErrorMessage =
+    notContactedQuery.error instanceof Error
+      ? notContactedQuery.error.message
+      : "Please try again.";
   const assigneeNameFor = useCallAssigneeNames(contacts);
   const designerNameFor = useDesignerNames(contacts);
   const drafts = draftsQuery.data;
@@ -589,7 +593,7 @@ export function OutreachPipeline({
         </p>
       ) : notContactedQuery.isError ? (
         <p className="c3wa-pipeline-empty-stage" role="alert">
-          Could not load leads. {notContactedQuery.error.message}
+          Could not load leads. {notContactedErrorMessage}
         </p>
       ) : notContactedLeads.length ? (
         notContactedLeads.map(renderNotContactedCard)
@@ -850,7 +854,7 @@ export function OutreachPipeline({
             </summary>
             {notContactedQuery.isError ? (
               <p className="c3wa-pipeline-empty-stage" role="alert">
-                Could not load leads. {notContactedQuery.error.message}
+                Could not load leads. {notContactedErrorMessage}
               </p>
             ) : notContactedLeads.length ? (
               notContactedLeads.map(renderNotContactedCard)

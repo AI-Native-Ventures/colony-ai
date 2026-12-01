@@ -2286,7 +2286,9 @@ export async function installWhatsAppRelayMock(
               state.notContactedCalls += 1;
               if (notContactedUnsupported) {
                 throw Object.assign(
-                  new Error("unknown query: use the supported WhatsApp queries"),
+                  new Error(
+                    "unknown query: use the supported WhatsApp queries",
+                  ),
                   { status: 400 },
                 );
               }
@@ -2309,8 +2311,7 @@ export async function installWhatsAppRelayMock(
                     ) + 1,
                   )
                 : 0;
-              const limit =
-                typeof body.limit === "number" ? body.limit : 50;
+              const limit = typeof body.limit === "number" ? body.limit : 50;
               const page = matching.slice(start, start + limit);
               const hasMore = start + page.length < matching.length;
               return {
@@ -2324,7 +2325,7 @@ export async function installWhatsAppRelayMock(
                   otherListCount: 0,
                 })),
                 nextCursor: hasMore
-                  ? page.at(-1)?.phone.replace(/\D/gu, "") ?? null
+                  ? (page.at(-1)?.phone.replace(/\D/gu, "") ?? null)
                   : null,
               };
             }
