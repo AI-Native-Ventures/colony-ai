@@ -12,12 +12,17 @@ const PAGE_SIZE = 15;
 
 type FixtureOptions = {
   campaignCount?: number;
+  currentCampaign?: boolean;
   theme?: "dark" | "light";
 };
 
 async function installCampaignFixture(
   page: Page,
-  { campaignCount = 5_000, theme = "light" }: FixtureOptions = {},
+  {
+    campaignCount = 5_000,
+    currentCampaign = true,
+    theme = "light",
+  }: FixtureOptions = {},
 ) {
   const relayUrl = "ws://localhost:3000";
   await page.addInitScript(
@@ -40,81 +45,84 @@ async function installCampaignFixture(
     },
     { activeTheme: theme, activeRelayUrl: relayUrl },
   );
-  await page.addInitScript((count) => {
-    const statuses = ["running", "complete", "paused", "cancelled", "failed"];
-    const industries = [
-      "Home & Living",
-      "Beauty & Wellness",
-      "Hospitality",
-      "Professional services",
-    ];
-    const types = [
-      "Retailers",
-      "Independent hotels",
-      "Studios",
-      "Consultancies",
-    ];
-    const locations = [
-      "Cape Town, South Africa",
-      "Johannesburg, South Africa",
-      "Durban, South Africa",
-      "Pretoria, South Africa",
-    ];
-    const campaigns = Array.from({ length: count }, (_, index) => {
-      const needle = index === 3_123;
-      return {
-        id: `campaign-${String(index).padStart(4, "0")}`,
-        name: needle
-          ? "Needle retail campaign"
-          : `Campaign ${String(index).padStart(4, "0")}`,
-        audience: "businesses",
-        industryId: `industry-${index % industries.length}`,
-        industryName: industries[index % industries.length],
-        verticalId: `type-${index % types.length}`,
-        verticalName: types[index % types.length],
-        location: locations[index % locations.length],
-        target: 100,
-        count: index % 101,
-        budgetUsd: 12.5,
-        spentUsd: (index % 25) / 2,
-        criteria: "",
-        status: statuses[index % statuses.length],
-        prospectIds: [],
-        created: true,
-        createdAt: 1_730_000_000 - index * 86_400,
-        runBy: {
-          name: index % 2 === 0 ? "Aya" : "Scout",
-          pubkey: index % 2 === 0 ? "a".repeat(64) : "b".repeat(64),
-        },
+  await page.addInitScript(
+    ({ count, hasCurrentCampaign }) => {
+      const statuses = ["running", "complete", "paused", "cancelled", "failed"];
+      const industries = [
+        "Home & Living",
+        "Beauty & Wellness",
+        "Hospitality",
+        "Professional services",
+      ];
+      const types = [
+        "Retailers",
+        "Independent hotels",
+        "Studios",
+        "Consultancies",
+      ];
+      const locations = [
+        "Cape Town, South Africa",
+        "Johannesburg, South Africa",
+        "Durban, South Africa",
+        "Pretoria, South Africa",
+      ];
+      const campaigns = Array.from({ length: count }, (_, index) => {
+        const needle = index === 3_123;
+        return {
+          id: `campaign-${String(index).padStart(4, "0")}`,
+          name: needle
+            ? "Needle retail campaign"
+            : `Campaign ${String(index).padStart(4, "0")}`,
+          audience: "businesses",
+          industryId: `industry-${index % industries.length}`,
+          industryName: industries[index % industries.length],
+          verticalId: `type-${index % types.length}`,
+          verticalName: types[index % types.length],
+          location: locations[index % locations.length],
+          target: 100,
+          count: index % 101,
+          budgetUsd: 12.5,
+          spentUsd: (index % 25) / 2,
+          criteria: "",
+          status: statuses[index % statuses.length],
+          prospectIds: [],
+          created: true,
+          createdAt: 1_730_000_000 - index * 86_400,
+          runBy: {
+            name: index % 2 === 0 ? "Aya" : "Scout",
+            pubkey: index % 2 === 0 ? "a".repeat(64) : "b".repeat(64),
+          },
+        };
+      });
+      let current = hasCurrentCampaign ? (campaigns[0] ?? null) : null;
+      const listeners = new Set<(campaign: unknown) => void>();
+      const publish = () => {
+        for (const listener of listeners) listener(current);
       };
-    });
-    let current = campaigns[0] ?? null;
-    const listeners = new Set<(campaign: unknown) => void>();
-    const publish = () => {
-      for (const listener of listeners) listener(current);
-    };
-    const testWindow = window as Window & {
-      __BUZZ_E2E_W10_DISCOVERY_PROVIDER__?: unknown;
-    };
-    testWindow.__BUZZ_E2E_W10_DISCOVERY_PROVIDER__ = {
-      getCampaigns: () => campaigns,
-      getCurrent: () => current,
-      select: async (campaignId: string) => {
-        current =
-          campaigns.find((campaign) => campaign.id === campaignId) ?? current;
-        publish();
-      },
-      subscribe: (listener: (campaign: unknown) => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      start: async () => current,
-      pause: async () => undefined,
-      resume: async () => undefined,
-      cancel: async () => undefined,
-      retry: async () => undefined,
-    };
-  }, campaignCount);
+      const testWindow = window as Window & {
+        __BUZZ_E2E_W10_DISCOVERY_PROVIDER__?: unknown;
+      };
+      testWindow.__BUZZ_E2E_W10_DISCOVERY_PROVIDER__ = {
+        getCampaigns: () => campaigns,
+        getCurrent: () => current,
+        select: async (campaignId: string) => {
+          current =
+            campaigns.find((campaign) => campaign.id === campaignId) ?? current;
+          publish();
+        },
+        subscribe: (listener: (campaign: unknown) => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        start: async () => current,
+        pause: async () => undefined,
+        resume: async () => undefined,
+        cancel: async () => undefined,
+        retry: async () => undefined,
+      };
+    },
+    { count: campaignCount, hasCurrentCampaign: currentCampaign },
+  );
   await installMockBridge(page, {
     colony3Sidebar: true,
     referenceWorkspace: true,
@@ -129,6 +137,11 @@ async function openCampaigns(page: Page) {
   await waitForAnimations(page);
 }
 
+async function openDiscovery(page: Page) {
+  await page.goto("/#/discovery");
+  await expect(page.getByTestId("w10-discovery-page")).toBeVisible();
+}
+
 async function capture(page: Page, name: string) {
   mkdirSync(PROOF_DIR, { recursive: true });
   await waitForAnimations(page);
@@ -139,6 +152,50 @@ async function capture(page: Page, name: string) {
 }
 
 test.describe("All campaigns page", () => {
+  test("keeps the campaigns entry in the header without a current campaign", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await installCampaignFixture(page, {
+      campaignCount: 5,
+      currentCampaign: false,
+    });
+    await openDiscovery(page);
+
+    const campaignsEntry = page.getByRole("button", {
+      exact: true,
+      name: "Campaigns · 1 running",
+    });
+    await expect(campaignsEntry).toBeVisible();
+
+    const discovery = page.getByTestId("w10-discovery-page");
+    await discovery.getByRole("button", { name: /Travel & Tourism/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "Travel & Tourism" }),
+    ).toBeVisible();
+    await expect(campaignsEntry).toBeVisible();
+
+    await campaignsEntry.click();
+    await expect(page).toHaveURL(/\/discovery\/campaigns/u);
+    await expect(page.getByTestId("discovery-campaigns-page")).toBeVisible();
+    await expect(page.getByText("5 campaigns", { exact: true })).toBeVisible();
+  });
+
+  test("shows the total number of running campaigns in the header entry", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await installCampaignFixture(page, { campaignCount: 10 });
+    await openDiscovery(page);
+
+    await expect(
+      page.getByRole("button", {
+        exact: true,
+        name: "Campaigns · 2 running",
+      }),
+    ).toBeVisible();
+  });
+
   test("paginates 5,000 campaigns and filters within the UI budget", async ({
     page,
   }) => {
