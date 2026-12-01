@@ -667,7 +667,10 @@ export function parseWhatsAppNotContactedPage(
       ),
     };
   });
-  const nextCursor = nullableString(response.nextCursor, "not-contacted cursor");
+  const nextCursor = nullableString(
+    response.nextCursor,
+    "not-contacted cursor",
+  );
   if (nextCursor !== null && !/^\d{8,15}$/u.test(nextCursor)) {
     throw new Error(
       "The WhatsApp relay returned an invalid not-contacted cursor.",

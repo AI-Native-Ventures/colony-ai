@@ -210,16 +210,16 @@ export function useWhatsAppNotContactedQuery(search: string, enabled = true) {
   const normalizedSearch = search.trim().toLocaleLowerCase();
   return useInfiniteQuery({
     enabled: enabled && relayUrl !== null,
-    queryKey: whatsappOutreachQueryKeys.notContacted(relayUrl, normalizedSearch),
+    queryKey: whatsappOutreachQueryKeys.notContacted(
+      relayUrl,
+      normalizedSearch,
+    ),
     queryFn: async ({ pageParam }) => {
       if (!relayUrl) throw new Error("The active community relay is missing.");
-      return loadWhatsAppNotContactedPage(
-        relayUrl,
-        {
-          ...(typeof pageParam === "string" ? { before: pageParam } : {}),
-          ...(normalizedSearch ? { search: normalizedSearch } : {}),
-        },
-      );
+      return loadWhatsAppNotContactedPage(relayUrl, {
+        ...(typeof pageParam === "string" ? { before: pageParam } : {}),
+        ...(normalizedSearch ? { search: normalizedSearch } : {}),
+      });
     },
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     initialPageParam: null as string | null,

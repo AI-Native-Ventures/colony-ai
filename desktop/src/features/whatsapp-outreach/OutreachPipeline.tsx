@@ -405,13 +405,8 @@ function NotContactedCard({
           <h3 title={lead.businessName}>{lead.businessName}</h3>
         </div>
       </div>
-      <p className="c3wa-pipeline-phone">
-        {formatWhatsAppNumber(lead.phone)}
-      </p>
-      <p
-        className="c3wa-not-contacted-lists text-2xs"
-        title={lists.join(", ")}
-      >
+      <p className="c3wa-pipeline-phone">{formatWhatsAppNumber(lead.phone)}</p>
+      <p className="c3wa-not-contacted-lists text-2xs" title={lists.join(", ")}>
         {lists.length > 0 ? `Lists: ${lists.join(", ")}` : "Outreach list"}
       </p>
       <Button
