@@ -749,10 +749,13 @@ export function CampaignScreen(context: CampaignContext) {
   }
 
   async function startFindMore(additionalTarget: number) {
-    if (!provider) throw new Error("The campaign provider is unavailable.");
+    const campaignId = campaign?.id;
+    if (!provider || !campaignId) {
+      throw new Error("The campaign provider is unavailable.");
+    }
     setError("");
     setNotice("");
-    await provider.findMoreFor(campaign.id, additionalTarget);
+    await provider.findMoreFor(campaignId, additionalTarget);
     setFindMoreOpen(false);
   }
 
