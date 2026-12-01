@@ -4274,7 +4274,6 @@
   margin: -0.25rem 0 0 2.75rem;
   overflow: hidden;
   color: var(--c3wa-muted);
-  font-size: calc(10.5 * var(--colony-px));
   text-overflow: ellipsis;
   white-space: nowrap;
 }

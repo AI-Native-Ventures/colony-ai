@@ -408,7 +408,10 @@ function NotContactedCard({
       <p className="c3wa-pipeline-phone">
         {formatWhatsAppNumber(lead.phone)}
       </p>
-      <p className="c3wa-not-contacted-lists" title={lists.join(", ")}>
+      <p
+        className="c3wa-not-contacted-lists text-2xs"
+        title={lists.join(", ")}
+      >
         {lists.length > 0 ? `Lists: ${lists.join(", ")}` : "Outreach list"}
       </p>
       <Button
@@ -584,7 +587,7 @@ export function OutreachPipeline({
       <header>
         <h2 id="pipeline-heading-not-contacted">Not contacted</h2>
         <span data-testid="outreach-not-contacted-count">
-          {notContactedCount ?? "—"}
+          {notContactedCount ?? "…"}
         </span>
       </header>
       {notContactedQuery.isPending ? (
@@ -850,7 +853,7 @@ export function OutreachPipeline({
           >
             <summary>
               <span>Not contacted</span>
-              <b>{notContactedCount ?? "—"}</b>
+              <b>{notContactedCount ?? "…"}</b>
             </summary>
             {notContactedQuery.isError ? (
               <p className="c3wa-pipeline-empty-stage" role="alert">
