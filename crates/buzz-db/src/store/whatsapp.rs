@@ -2915,11 +2915,11 @@ impl Db {
              WHERE b.community_id = $1 AND b.business_id = ANY($2) AND ",
             active_whatsapp_business_stop_predicate!(),
         );
-        sqlx::query_scalar(query)
+        Ok(sqlx::query_scalar(query)
             .bind(community.as_uuid())
             .bind(business_ids)
             .fetch_all(&self.pool)
-            .await
+            .await?)
     }
 
     /// Return active decisions that match the caller-provided identities. This intentionally
