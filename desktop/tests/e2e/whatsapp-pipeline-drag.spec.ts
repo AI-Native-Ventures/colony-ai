@@ -150,18 +150,16 @@ test.describe("Pipeline drag", () => {
       "data-stage",
       "not_contacted",
     );
-    await expect(
-      target.getByTestId("outreach-not-contacted-count"),
-    ).toHaveText("1");
+    await expect(target.getByTestId("outreach-not-contacted-count")).toHaveText(
+      "1",
+    );
 
     const lead = notContactedCard(page, "e2e-not-contacted-lead");
     await expect(lead.locator("h3")).toHaveText("Cedar Lane Studio");
     await expect(lead).toContainText("82 123 4567");
     await expect(lead).toContainText("Lists: Winter follow-ups");
     await expect(lead.locator(".business-logo-fallback")).toBeVisible();
-    await expect(
-      lead.getByRole("button", { name: "Open lead" }),
-    ).toBeVisible();
+    await expect(lead.getByRole("button", { name: "Open lead" })).toBeVisible();
     await expect(lead).toHaveAttribute("draggable", "false");
 
     await page.evaluate((id) => {
@@ -199,17 +197,21 @@ test.describe("Pipeline drag", () => {
     await openPipeline(page, { notContactedUnsupported: true });
     await expect
       .poll(() =>
-        page.evaluate(
-          () =>
-            (window as Window & {
-              __BUZZ_E2E_WHATSAPP_STATE__?: { notContactedCalls?: number };
-            }).__BUZZ_E2E_WHATSAPP_STATE__?.notContactedCalls ?? 0,
-        ),
+          page.evaluate(
+            () =>
+              (
+                window as Window & {
+                  __BUZZ_E2E_WHATSAPP_STATE__?: {
+                    notContactedCalls?: number;
+                  };
+                }
+              ).__BUZZ_E2E_WHATSAPP_STATE__?.notContactedCalls ?? 0,
+          ),
       )
       .toBeGreaterThan(0);
-    await expect(page.getByTestId("outreach-pipeline-not-contacted")).toHaveCount(
-      0,
-    );
+    await expect(
+      page.getByTestId("outreach-pipeline-not-contacted"),
+    ).toHaveCount(0);
     await expect(column(page, "queued")).toBeVisible();
   });
 
