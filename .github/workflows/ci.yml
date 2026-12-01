@@ -148,9 +148,6 @@ jobs:
         run: scripts/ci-bounded.sh 240 3 just desktop-install-ci
       - name: Lint and format
         run: just desktop-check
-      - name: Expanded Biome diagnostics (temporary)
-        if: failure()
-        run: cd desktop && pnpm exec biome check . --max-diagnostics=200 || true
       - name: Type check
         run: just desktop-typecheck
       - name: Unit tests (all)
