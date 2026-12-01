@@ -1,6 +1,9 @@
 {
   "extends": ["../biome.json"],
   "files": {
-    "ignore": ["src/features/discovery/data/south-african-places.json"]
+    "includes": [
+      "**",
+      "!src/features/discovery/data/south-african-places.json"
+    ]
   }
 }
