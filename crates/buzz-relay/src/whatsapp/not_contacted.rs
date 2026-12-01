@@ -12,12 +12,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use buzz_core::kind::{KIND_OUTREACH_LIST_HEAD, KIND_PROSPECT_HEAD};
+use buzz_core::kind::KIND_OUTREACH_LIST_HEAD;
 use buzz_core::outreach_lists::{outreach_list_d_tag, ListStatus};
 use buzz_core::tenant::CommunityId;
 use buzz_core::whatsapp_stage::{derive_stage, WhatsappStage};
+use buzz_core::StoredEvent;
 use buzz_db::whatsapp::WhatsappContact;
-use buzz_db::{EventQuery, StoredEvent};
+use buzz_db::EventQuery;
 
 use super::desk;
 use super::policy::normalize_wa_id;
@@ -162,7 +163,8 @@ pub async fn page(
     if lead_ids.len() > MAX_CANDIDATE_LEADS {
         return Err(format!(
             "Outreach lists contain more than {MAX_CANDIDATE_LEADS} distinct leads"
-        ));
+        )
+        .into());
     }
 
     let prospects = active_prospects(state, community, &lead_ids).await?;
@@ -467,7 +469,8 @@ fn queue_phone(
         return None;
     };
     let wa_id = normalize_wa_id(&e164)?;
-    Some((wa_id, format!("+{wa_id}")))
+    let phone = format!("+{wa_id}");
+    Some((wa_id, phone))
 }
 
 fn phone_candidates(
