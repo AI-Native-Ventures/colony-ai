@@ -29,6 +29,7 @@ use crate::whatsapp::connect::{self, ConnectError};
 use crate::whatsapp::design;
 use crate::whatsapp::desk;
 use crate::whatsapp::inbound::process_payload;
+use crate::whatsapp::not_contacted;
 use crate::whatsapp::numbers;
 use crate::whatsapp::policy::{
     contact_label, e164, failure_can_retry, failure_summary_for_code, is_contact_engagement_limit,
@@ -285,6 +286,9 @@ struct QueryRequest {
     /// `contacts` only: the `nextCursor` of the previous page. Absent means the first page.
     #[serde(default)]
     before: Option<String>,
+    /// `not_contacted` only: filters business name, phone and active list name.
+    #[serde(default)]
+    search: Option<String>,
     /// `contacts` only: also answer with true stage counts over every contact. Off by default
     /// because it reads the whole contact list.
     #[serde(default)]
@@ -1337,9 +1341,27 @@ pub async fn query(
                 .await?,
             ))
         }
+        "not_contacted" => {
+            private(access)?;
+            let result = not_contacted::page(
+                &state,
+                community,
+                limit_of(&request),
+                request.before.as_deref(),
+                request.search.as_deref(),
+            )
+            .await
+            .map_err(|error| match error {
+                not_contacted::QueryError::BadRequest(reason) => {
+                    api_error(StatusCode::BAD_REQUEST, &reason)
+                }
+                not_contacted::QueryError::Internal(reason) => internal_error(&reason),
+            })?;
+            Ok(Json(result))
+        }
         _ => Err(api_error(
             StatusCode::BAD_REQUEST,
-            "unknown query: use status, templates, batches, batch, queue, drafts, safety_check, suppressions, unknown_sends, contacts, inbox or thread",
+            "unknown query: use status, templates, batches, batch, queue, drafts, safety_check, suppressions, unknown_sends, contacts, inbox, thread or not_contacted",
         )),
     }
 }

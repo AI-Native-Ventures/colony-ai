@@ -49,6 +49,12 @@ function card(page: Page, stage: string, waId: string) {
   return column(page, stage).getByTestId(`outreach-pipeline-card-${waId}`);
 }
 
+function notContactedCard(page: Page, leadId: string) {
+  return column(page, "not_contacted").getByTestId(
+    `outreach-not-contacted-card-${leadId}`,
+  );
+}
+
 /**
  * Drops a card on a column the way the browser does (dragstart, dragenter, dragover, drop with
  * one DataTransfer) and answers how long the card took to show in the new column, from the drop
@@ -125,6 +131,90 @@ async function proofShot(page: Page, target: Locator, name: string) {
 }
 
 test.describe("Pipeline drag", () => {
+  test("shows the counted Not contacted column as a read-only first stage", async ({
+    page,
+  }) => {
+    await openPipeline(page, {
+      notContactedLeads: [
+        {
+          leadId: "e2e-not-contacted-lead",
+          businessName: "Cedar Lane Studio",
+          phone: "+27821234567",
+          listNames: ["Winter follow-ups"],
+        },
+      ],
+    });
+    const target = column(page, "not_contacted");
+    await expect(target).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".c3wa-pipeline-column").first()).toHaveAttribute(
+      "data-stage",
+      "not_contacted",
+    );
+    await expect(target.getByTestId("outreach-not-contacted-count")).toHaveText(
+      "1",
+    );
+
+    const lead = notContactedCard(page, "e2e-not-contacted-lead");
+    await expect(lead.locator("h3")).toHaveText("Cedar Lane Studio");
+    await expect(lead).toContainText("82 123 4567");
+    await expect(lead).toContainText("Lists: Winter follow-ups");
+    await expect(lead.locator(".business-logo-fallback")).toBeVisible();
+    await expect(lead.getByRole("button", { name: "Open lead" })).toBeVisible();
+    await expect(lead).toHaveAttribute("draggable", "false");
+
+    await page.evaluate((id) => {
+      const target = document.querySelector(
+        '.c3wa-pipeline-column[data-stage="not_contacted"]',
+      );
+      const source = document.querySelector(
+        `[data-testid="outreach-not-contacted-card-${id}"]`,
+      );
+      const transfer = new DataTransfer();
+      const events: Array<[Element | null, string]> = [
+        [source, "dragstart"],
+        [target, "dragenter"],
+        [target, "dragover"],
+        [target, "drop"],
+        [source, "dragend"],
+      ];
+      for (const [node, type] of events) {
+        node?.dispatchEvent(
+          new DragEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: transfer,
+          }),
+        );
+      }
+    }, "e2e-not-contacted-lead");
+    await expect(target).not.toHaveAttribute("data-drop-target", "true");
+    await expect(lead).toBeVisible();
+  });
+
+  test("hides Not contacted when the relay does not support its query", async ({
+    page,
+  }) => {
+    await openPipeline(page, { notContactedUnsupported: true });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as Window & {
+                __BUZZ_E2E_WHATSAPP_STATE__?: {
+                  notContactedCalls?: number;
+                };
+              }
+            ).__BUZZ_E2E_WHATSAPP_STATE__?.notContactedCalls ?? 0,
+        ),
+      )
+      .toBeGreaterThan(0);
+    await expect(
+      page.getByTestId("outreach-pipeline-not-contacted"),
+    ).toHaveCount(0);
+    await expect(column(page, "queued")).toBeVisible();
+  });
+
   test("a dropped card moves at once, before the relay answers", async ({
     page,
   }) => {

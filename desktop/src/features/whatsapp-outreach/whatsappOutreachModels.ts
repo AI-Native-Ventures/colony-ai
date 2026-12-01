@@ -189,6 +189,26 @@ export type WhatsAppContact = Readonly<{
   fromNumber: string | null;
 }>;
 
+/** One active Outreach-list business that is ready for its first WhatsApp contact. */
+export type WhatsAppNotContactedLead = Readonly<{
+  leadId: string;
+  businessName: string;
+  phone: string;
+  website: string | null;
+  logoUrl: string | null;
+  placePhotoUrl: string | null;
+  listNames: readonly string[];
+  otherListCount: number;
+}>;
+
+/** A relay page; `supported: false` is synthesized only for relays predating the query. */
+export type WhatsAppNotContactedPage = Readonly<{
+  supported: boolean;
+  notContacted: number;
+  leads: readonly WhatsAppNotContactedLead[];
+  nextCursor: string | null;
+}>;
+
 export type WhatsAppMediaType =
   | "image"
   | "video"
@@ -607,6 +627,63 @@ export function parseWhatsAppStageCounts(
       response.countsTruncated,
       "contact counts truncation flag",
     ),
+  };
+}
+
+/** Parses one bounded page from the relay-owned Not contacted read model. */
+export function parseWhatsAppNotContactedPage(
+  value: unknown,
+): WhatsAppNotContactedPage {
+  const response = record(value, "not-contacted page");
+  if (!Array.isArray(response.leads)) {
+    throw new Error(
+      "The WhatsApp relay returned an invalid not-contacted page.",
+    );
+  }
+  const leads = response.leads.map((value) => {
+    const lead = record(value, "not-contacted lead");
+    if (!Array.isArray(lead.listNames)) {
+      throw new Error("The WhatsApp relay returned invalid Outreach lists.");
+    }
+    return {
+      leadId: stringValue(lead.leadId, "not-contacted lead id"),
+      businessName: stringValue(
+        lead.businessName,
+        "not-contacted business name",
+      ),
+      phone: stringValue(lead.phone, "not-contacted phone number"),
+      website: nullableString(lead.website, "not-contacted business website"),
+      logoUrl: nullableString(lead.logoUrl, "not-contacted logo URL"),
+      placePhotoUrl: nullableString(
+        lead.placePhotoUrl,
+        "not-contacted place photo URL",
+      ),
+      listNames: lead.listNames.map((name) =>
+        stringValue(name, "not-contacted list name"),
+      ),
+      otherListCount: nonNegativeInteger(
+        lead.otherListCount,
+        "not-contacted additional list count",
+      ),
+    };
+  });
+  const nextCursor = nullableString(
+    response.nextCursor,
+    "not-contacted cursor",
+  );
+  if (nextCursor !== null && !/^\d{8,15}$/u.test(nextCursor)) {
+    throw new Error(
+      "The WhatsApp relay returned an invalid not-contacted cursor.",
+    );
+  }
+  return {
+    supported: true,
+    notContacted: nonNegativeInteger(
+      response.notContacted,
+      "not-contacted count",
+    ),
+    leads,
+    nextCursor,
   };
 }
 
