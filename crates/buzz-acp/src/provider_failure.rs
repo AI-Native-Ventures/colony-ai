@@ -63,10 +63,7 @@ fn plan_limit_reset_time(text: &str) -> Option<&str> {
     let value = text
         .get(value_start..)?
         .trim_start_matches(|character: char| character.is_whitespace() || character == ':');
-    let value = value
-        .split(|character| matches!(character, '.' | '\n' | '\r' | ';' | '|'))
-        .next()?
-        .trim();
+    let value = value.split(['.', '\n', '\r', ';', '|']).next()?.trim();
     let character_count = value.chars().count();
     if value.is_empty()
         || character_count > 64
