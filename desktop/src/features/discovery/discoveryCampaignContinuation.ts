@@ -1,4 +1,8 @@
-import { nearbyAreasLeft, suburbsLeft } from "./discoveryCampaignAreas";
+import {
+  inSearchArea,
+  nearbyAreasLeft,
+  suburbsLeft,
+} from "./discoveryCampaignAreas";
 import type { StoredCampaign } from "./discoveryCampaignStore";
 import type {
   DiscoveryContinuation,
@@ -23,6 +27,12 @@ export const MAX_PAGES = 150;
 export const BUDGET_USD_PER_PROSPECT = 0.003;
 export const PAGE_BUDGET_USD = SEARCH_PAGE_SIZE * BUDGET_USD_PER_PROSPECT;
 export const BUDGET_EPSILON_USD = 0.0001;
+export const DEFAULT_FIND_MORE_COUNT = 100;
+export const MAX_FIND_MORE_COUNT = 2_000;
+
+export function validFindMoreCount(count: number): boolean {
+  return Number.isInteger(count) && count >= 1 && count <= MAX_FIND_MORE_COUNT;
+}
 
 /** What the owner is charged: new prospects only, never results they own. */
 export function newProspectsCostUsd(count: number): number {
@@ -69,7 +79,7 @@ export function buildEndNote(
     | "pickedTags"
     | "endReason"
   > &
-    Partial<Pick<StoredCampaign, "skippedDuplicates">>,
+    Partial<Pick<StoredCampaign, "skippedDuplicates" | "pagesInRound">>,
 ): string | null {
   if (campaign.count >= campaign.target) return null;
   const what = inSentence(campaign.verticalName) || "results";
@@ -100,10 +110,10 @@ export function buildEndNote(
  */
 function approvedResultsUsedNote(
   campaign: Pick<StoredCampaign, "count" | "target" | "pagesFetched"> &
-    Partial<Pick<StoredCampaign, "skippedDuplicates">>,
+    Partial<Pick<StoredCampaign, "skippedDuplicates" | "pagesInRound">>,
 ): string {
-  if (campaign.pagesFetched >= MAX_PAGES) {
-    return `This search reached its limit of ${MAX_PAGES} pages. Search a nearby area or use another business type.`;
+  if ((campaign.pagesInRound ?? campaign.pagesFetched) >= MAX_PAGES) {
+    return `This search round reached its limit of ${MAX_PAGES} pages. Find more starts another round.`;
   }
   const remaining = Math.max(0, campaign.target - campaign.count);
   const owned = campaign.skippedDuplicates ?? 0;
@@ -202,6 +212,7 @@ function pagesAvailableForContinuation(
   campaign: StoredCampaign,
   tagCursors: Array<number | null>,
   skip: number,
+  pagesInRound: number,
 ): number {
   const tagged = (campaign.pickedTags ?? []).length > 0;
   const cursorPages: number = tagged
@@ -218,17 +229,25 @@ function pagesAvailableForContinuation(
     : cursorHasPages(skip)
       ? Math.ceil((QUERY_PLACE_CEILING - skip) / SEARCH_PAGE_SIZE)
       : 0;
-  return Math.max(0, Math.min(MAX_PAGES - campaign.pagesFetched, cursorPages));
+  return Math.max(0, Math.min(MAX_PAGES - pagesInRound, cursorPages));
 }
 
 /** Computes an in-place continuation without creating a second campaign. */
 export function continuationFor(
   campaign: StoredCampaign,
+  additionalTarget = 0,
 ): DiscoveryContinuation | null {
-  if (campaign.count >= campaign.target || campaign.status !== "complete") {
+  if (
+    campaign.status !== "complete" ||
+    !Number.isInteger(additionalTarget) ||
+    additionalTarget < 0 ||
+    additionalTarget > MAX_FIND_MORE_COUNT
+  ) {
     return null;
   }
-  const remainingTarget = Math.max(0, campaign.target - campaign.count);
+  const remainingTarget =
+    Math.max(0, campaign.target - campaign.count) + additionalTarget;
+  if (remainingTarget === 0) return null;
   const isFalseRepeat = campaign.endReason === "provider_repeat";
   const cursors = isFalseRepeat
     ? continuationCursors(campaign)
@@ -243,7 +262,8 @@ export function continuationFor(
   const ranOut =
     campaign.exhausted &&
     (campaign.endReason === "provider_end" ||
-      campaign.endReason === "provider_ceiling");
+      campaign.endReason === "provider_ceiling" ||
+      campaign.endReason === "target_reached");
   const suburbs = ranOut ? suburbsLeft(campaign) : [];
   const nearbyAreas =
     ranOut && !suburbs.length ? nearbyAreasLeft(campaign) : [];
@@ -252,7 +272,10 @@ export function continuationFor(
       ? Math.max(
           0,
           Math.min(
-            MAX_PAGES - campaign.pagesFetched,
+            MAX_PAGES -
+              (additionalTarget > 0
+                ? 0
+                : (campaign.pagesInRound ?? campaign.pagesFetched)),
             QUERY_PLACE_CEILING / SEARCH_PAGE_SIZE,
           ),
         )
@@ -260,6 +283,9 @@ export function continuationFor(
           campaign,
           cursors.tagCursors,
           cursors.skip,
+          additionalTarget > 0
+            ? 0
+            : (campaign.pagesInRound ?? campaign.pagesFetched),
         );
   const estimatedPages = Math.min(
     pagesAtProviderCeiling,
@@ -279,6 +305,23 @@ export function continuationFor(
       estimatedCostUsd - approvedRemainingUsd,
     ),
   );
+  const activeArea = inSearchArea(campaign).location;
+  const lastSearchedArea =
+    campaign.pageLog.at(-1)?.area ??
+    (campaign.pageLog.length ? campaign.location : null);
+  const queuedArea =
+    !ranOut &&
+    activeArea !== campaign.location &&
+    activeArea !== lastSearchedArea
+      ? [activeArea]
+      : [];
+  const continuingInArea =
+    !ranOut && activeArea === lastSearchedArea ? activeArea : null;
+  const nextAreas = [
+    ...queuedArea,
+    ...suburbsLeft(campaign),
+    ...nearbyAreasLeft(campaign),
+  ].filter((area, index, areas) => areas.indexOf(area) === index);
   const base = {
     campaignId: campaign.id,
     remainingTarget,
@@ -289,6 +332,8 @@ export function continuationFor(
     recommendedAdditionalBudgetUsd,
     estimatedPages,
     estimatedCostUsd,
+    nextAreas: nextAreas.slice(0, 6),
+    continuingInArea,
   };
   if (suburbs.length && pagesAtProviderCeiling > 0) {
     return { ...base, state: "ready", message: null, suburbs };
@@ -317,7 +362,8 @@ export function continuationFor(
   }
   if (
     campaign.endReason !== "provider_repeat" &&
-    campaign.endReason !== "approved_budget"
+    campaign.endReason !== "approved_budget" &&
+    additionalTarget === 0
   ) {
     return null;
   }

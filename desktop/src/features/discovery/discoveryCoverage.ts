@@ -5,6 +5,8 @@ import type {
 } from "./discoveryProvider";
 import { QUERY_PLACE_CEILING } from "./discoverySearch";
 
+export const MAX_COVERAGE_STREAMS = 256;
+
 /**
  * Page boundaries this device has durably saved for each exact provider query
  * (business type, tag and area), so a later search does not buy the same pages
@@ -34,19 +36,18 @@ export function advanceCoverage(
   nextSkip: number,
   terminalReason: DiscoveryQueryEndReason | null,
 ): DiscoveryCoverage[] {
-  const next = coverage.map((entry) =>
-    entry.queryKey === queryKey
-      ? {
-          ...entry,
-          nextSkip: Math.max(entry.nextSkip, nextSkip),
-          terminalReason: terminalReason ?? entry.terminalReason,
-        }
-      : { ...entry },
-  );
-  if (!next.some((entry) => entry.queryKey === queryKey)) {
-    next.push({ queryKey, nextSkip, terminalReason });
-  }
-  return next;
+  const previous = coverage.find((entry) => entry.queryKey === queryKey);
+  const updated = {
+    queryKey,
+    nextSkip: Math.max(previous?.nextSkip ?? 0, nextSkip),
+    terminalReason: terminalReason ?? previous?.terminalReason ?? null,
+  };
+  return [
+    ...coverage
+      .filter((entry) => entry.queryKey !== queryKey)
+      .map((entry) => ({ ...entry })),
+    updated,
+  ].slice(-MAX_COVERAGE_STREAMS);
 }
 
 /**
