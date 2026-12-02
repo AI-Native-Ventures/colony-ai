@@ -32,6 +32,7 @@ import {
   MAX_PAGES,
   PAGE_BUDGET_USD,
   roundUsd,
+  validFindMoreCount,
 } from "./discoveryCampaignContinuation";
 import {
   enterNextArea,
@@ -464,7 +465,7 @@ export function createDiscoveryController(
         const campaign = findCampaign(state, run.campaignId);
         if (!campaign) return;
         // The search ran out before the target: the next word, the next
-        // suburb of the chosen city, or (after a yes) the next nearby area.
+        // in-place area, or (after a yes) the next nearby area.
         if (nextSearchFor(campaign, coveredQuery)) {
           ahead.stop(campaign.id);
           patch(run.campaignId, (it) => nextSearchFor(it, coveredQuery) ?? it);
@@ -486,7 +487,7 @@ export function createDiscoveryController(
         // a hard ceiling on searches, short suburb pages included.
         if (
           !campaign.pendingPage &&
-          (campaign.pagesFetched >= MAX_PAGES ||
+          (campaign.pagesInRound >= MAX_PAGES ||
             campaign.spentUsd + PAGE_BUDGET_USD > campaign.budgetUsd + 0.0001)
         ) {
           patch(run.campaignId, (existing) => ({
@@ -618,6 +619,7 @@ export function createDiscoveryController(
             skip: next ?? existing.skip + SEARCH_PAGE_SIZE,
             exhausted,
             pagesFetched: existing.pagesFetched + 1,
+            pagesInRound: existing.pagesInRound + 1,
             spentUsd:
               Math.round(
                 (existing.spentUsd + response.estimatedCostUsd) * 10_000,
@@ -770,9 +772,15 @@ export function createDiscoveryController(
   async function continueCampaign(
     campaignId: string,
     additionalBudgetUsd?: number,
+    additionalTarget = 0,
   ): Promise<void> {
+    if (additionalTarget !== 0 && !validFindMoreCount(additionalTarget)) {
+      throw new Error("Choose 1 to 2,000 more prospects.");
+    }
     const target = findCampaign(state, campaignId);
-    const continuation = target ? continuationFor(target) : null;
+    const continuation = target
+      ? continuationFor(target, additionalTarget)
+      : null;
     if (!target || !continuation) return;
     if (continuation.state === "unavailable") {
       throw new Error(continuation.message ?? plainDiscoveryReason(undefined));
@@ -796,7 +804,9 @@ export function createDiscoveryController(
     if (disposed) return;
     ensureOwner(context.pubkey);
     const fresh = findCampaign(state, target.id);
-    const freshContinuation = fresh ? continuationFor(fresh) : null;
+    const freshContinuation = fresh
+      ? continuationFor(fresh, additionalTarget)
+      : null;
     if (
       !fresh ||
       !freshContinuation ||
@@ -812,20 +822,23 @@ export function createDiscoveryController(
             tagCursors: [...fresh.tagCursors],
             coverage: fresh.coverage.map((entry) => ({ ...entry })),
           };
-    // Continuing a campaign whose area ran out is the owner's yes to nearby;
-    // an older campaign that ran out on the whole city goes on to its suburbs.
+    // Continuing after nearby areas ran out needs the owner's yes. An older
+    // campaign whose selected place ran out goes on to its in-place areas.
     const suburbs = (freshContinuation.suburbs?.length ?? 0) > 0;
     const nearby = (freshContinuation.nearbyAreas?.length ?? 0) > 0;
     if (nearby || suburbs) ahead.stop(fresh.id);
     patch(fresh.id, (campaign) => {
       const resumed: StoredCampaign = {
         ...campaign,
+        target: campaign.target + additionalTarget,
         budgetUsd: roundUsd(campaign.budgetUsd + requestedAdditional),
         status: "running",
         failureReason: null,
         exhausted: false,
         endReason: null,
         endNote: null,
+        pagesInRound: additionalTarget > 0 ? 0 : campaign.pagesInRound,
+        nearbyApproved: campaign.nearbyApproved || additionalTarget > 0,
         skip: cursorState.skip,
         tagCursors: cursorState.tagCursors,
         coverage: cursorState.coverage,
@@ -895,13 +908,13 @@ export function createDiscoveryController(
   const controller: DiscoveryController = {
     getCurrent: current,
     getCampaigns: () => state.campaigns.map(toPublicCampaign),
-    getContinuation: () => {
+    getContinuation: (additionalTarget) => {
       const campaign = findCampaign(state, state.currentId);
-      return campaign ? continuationFor(campaign) : null;
+      return campaign ? continuationFor(campaign, additionalTarget) : null;
     },
-    getContinuationFor: (campaignId) => {
+    getContinuationFor: (campaignId, additionalTarget) => {
       const campaign = findCampaign(state, campaignId);
-      return campaign ? continuationFor(campaign) : null;
+      return campaign ? continuationFor(campaign, additionalTarget) : null;
     },
     continueCampaign: (additionalBudgetUsd) => {
       const campaignId = state.currentId;
@@ -911,6 +924,12 @@ export function createDiscoveryController(
     },
     continueCampaignFor: (campaignId, additionalBudgetUsd) =>
       continueCampaign(campaignId, additionalBudgetUsd),
+    findMoreFor: (campaignId, additionalTarget) => {
+      if (!validFindMoreCount(additionalTarget)) {
+        return Promise.reject(new Error("Choose 1 to 2,000 more prospects."));
+      }
+      return continueCampaign(campaignId, undefined, additionalTarget);
+    },
 
     async select(campaignId) {
       if (state.currentId === campaignId) return;
@@ -1065,6 +1084,7 @@ export function createDiscoveryController(
         tagCursors: initialTagCursors,
         pendingTagCursors: first?.tagCursors ?? null,
         pagesFetched: 0,
+        pagesInRound: 0,
         exhausted: !hasProviderPage,
         endNote: null,
         pendingPost: false,

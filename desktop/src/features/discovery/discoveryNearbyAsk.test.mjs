@@ -12,27 +12,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { nearbyAreas } from "./discoveryCampaignAreas.ts";
 import { parseStoredState } from "./discoveryCampaignStore.ts";
 import { createDiscoveryController } from "./realDiscoveryProvider.ts";
 
 const OWNER = "a".repeat(64);
 
-function suburb(label, latitude, longitude) {
-  return {
-    label,
-    latitude,
-    longitude,
-    countryCode: "ZA",
-    region: "KwaZulu-Natal",
-    kind: "suburb",
-    boundingBox: null,
-  };
-}
-
 const RICHARDS_BAY = "Richards Bay, KwaZulu-Natal, South Africa";
-const MEERENSEE = "Meerensee, KwaZulu-Natal, South Africa";
-const EMPANGENI = "Empangeni, KwaZulu-Natal, South Africa";
-const MTUNZINI = "Mtunzini, KwaZulu-Natal, South Africa";
 
 const INPUT = {
   name: "Richards Bay estate agents",
@@ -50,24 +36,90 @@ const INPUT = {
     region: "KwaZulu-Natal",
     kind: "city",
     boundingBox: null,
-    // The order the geocoder offered them in, which is not by distance.
+    // The South African bundle takes precedence over this older picker list.
     nearby: [
-      suburb(MTUNZINI, -28.95, 31.75),
-      suburb(MEERENSEE, -28.77, 32.083),
-      suburb(EMPANGENI, -28.762, 31.893),
+      {
+        label: "Mtunzini, KwaZulu-Natal, South Africa",
+        latitude: -28.95,
+        longitude: 31.75,
+        countryCode: "ZA",
+        region: "KwaZulu-Natal",
+        kind: "suburb",
+        boundingBox: null,
+      },
     ],
   },
   target: 200,
   criteria: "",
 };
 
+const NEARBY_AREAS = nearbyAreas({
+  location: INPUT.location,
+  locationSelection: INPUT.locationSelection,
+});
+const [FIRST_NEARBY, SECOND_NEARBY, THIRD_NEARBY] = NEARBY_AREAS.map(
+  (area) => area.label,
+);
+
 /** How many businesses Maps lists for the search in each area. */
 const LISTED = {
   [RICHARDS_BAY]: 107,
-  [MEERENSEE]: 30,
-  [EMPANGENI]: 60,
-  [MTUNZINI]: 100,
+  [FIRST_NEARBY]: 30,
+  [SECOND_NEARBY]: 60,
+  [THIRD_NEARBY]: 100,
 };
+
+const NON_ZA_LOCATION = "Rotorua, Bay of Plenty, New Zealand";
+const NON_ZA_SELECTION = {
+  label: NON_ZA_LOCATION,
+  latitude: -38.1368,
+  longitude: 176.2497,
+  countryCode: "NZ",
+  region: "Bay of Plenty",
+  kind: "city",
+  boundingBox: null,
+  nearby: [
+    {
+      label: "Ngongotaha, Bay of Plenty, New Zealand",
+      latitude: -38.08,
+      longitude: 176.21,
+      countryCode: "NZ",
+      region: "Bay of Plenty",
+      kind: "suburb",
+      boundingBox: null,
+    },
+    {
+      label: "Lake Okareka, Bay of Plenty, New Zealand",
+      latitude: -38.2,
+      longitude: 176.32,
+      countryCode: "NZ",
+      region: "Bay of Plenty",
+      kind: "suburb",
+      boundingBox: null,
+    },
+    {
+      label: "Mamaku, Bay of Plenty, New Zealand",
+      latitude: -38.09,
+      longitude: 176,
+      countryCode: "NZ",
+      region: "Bay of Plenty",
+      kind: "suburb",
+      boundingBox: null,
+    },
+  ],
+};
+const NON_ZA_INPUT = {
+  ...INPUT,
+  location: NON_ZA_LOCATION,
+  locationSelection: NON_ZA_SELECTION,
+};
+const NON_ZA_NEARBY = nearbyAreas({
+  location: NON_ZA_LOCATION,
+  locationSelection: NON_ZA_SELECTION,
+});
+const [NON_ZA_FIRST, NON_ZA_SECOND, NON_ZA_THIRD] = NON_ZA_NEARBY.map(
+  (area) => area.label,
+);
 
 function place(area, n) {
   const short = area.split(",")[0];
@@ -198,14 +250,17 @@ test("the chosen place runs out: the search stops and asks, and searches no othe
   assert.deepEqual(ended.areasSearched, [RICHARDS_BAY]);
   assert.deepEqual(
     ended.nearbyAreasLeft,
-    [MEERENSEE, EMPANGENI, MTUNZINI],
-    "nearby areas are offered nearest first",
+    NEARBY_AREAS.slice(0, 6).map((area) => area.label),
+    "the bundled South African places are offered nearest first",
   );
   assert.equal(stored(storageMap).campaigns[0].nearbyApproved, false);
 
   const ask = controller.getContinuation();
   assert.equal(ask.state, "ready");
-  assert.deepEqual(ask.nearbyAreas, [MEERENSEE, EMPANGENI, MTUNZINI]);
+  assert.deepEqual(
+    ask.nearbyAreas,
+    NEARBY_AREAS.slice(0, 6).map((area) => area.label),
+  );
   assert.equal(ask.remainingTarget, 93);
 
   // Opening the app again must not turn the question into a yes.
@@ -225,8 +280,8 @@ test("one yes continues in the same campaign through the nearby areas, nearest f
   await controller.continueCampaign();
   await controller.whenIdle();
 
-  // The yes covers the pages the other 93 need: five. Two finish Meerensee,
-  // three finish Empangeni, then the approved results are used.
+  // The yes covers the pages the other 93 need: five. Two finish the nearest
+  // place, three finish the second, then the approved results are used.
   const paused = controller.getCurrent();
   assert.equal(paused.id, campaignId, "no second campaign is created");
   assert.equal(stored(storageMap).campaigns.length, 1);
@@ -235,15 +290,19 @@ test("one yes continues in the same campaign through the nearby areas, nearest f
   assert.equal(paused.count, 107 + 30 + 60);
   assert.deepEqual(
     areasAsked(log),
-    [MEERENSEE, EMPANGENI],
-    "Meerensee ran out and Empangeni followed without a second question",
+    [FIRST_NEARBY, SECOND_NEARBY],
+    "the nearest area ran out and the second followed without another question",
   );
-  assert.equal(pagesAsked(log, MEERENSEE)[0], 0, "a new area starts at page 1");
-  assert.equal(pagesAsked(log, EMPANGENI)[0], 0);
+  assert.equal(
+    pagesAsked(log, FIRST_NEARBY)[0],
+    0,
+    "a new area starts at page 1",
+  );
+  assert.equal(pagesAsked(log, SECOND_NEARBY)[0], 0);
   assert.deepEqual(
     paused.areasSearched,
-    [RICHARDS_BAY, MEERENSEE, EMPANGENI],
-    "Mtunzini is next, but no page was fetched there, so it is not listed",
+    [RICHARDS_BAY, FIRST_NEARBY, SECOND_NEARBY],
+    "the third area is next, but no page was fetched there, so it is not listed",
   );
   // Pages that listed businesses. Each area also has one empty page for each
   // of the type's other search words, which these tests give no results.
@@ -253,13 +312,13 @@ test("one yes continues in the same campaign through the nearby areas, nearest f
       .map((entry) => entry.area),
     [
       ...Array(6).fill(RICHARDS_BAY),
-      ...Array(2).fill(MEERENSEE),
-      ...Array(3).fill(EMPANGENI),
+      ...Array(2).fill(FIRST_NEARBY),
+      ...Array(3).fill(SECOND_NEARBY),
     ],
   );
 
   // The approved results are used, so it asks again. That yes continues in
-  // Mtunzini until the 200 are found.
+  // the third nearby area until the 200 are found.
   log.searches.length = 0;
   await controller.continueCampaign();
   await controller.whenIdle();
@@ -268,20 +327,20 @@ test("one yes continues in the same campaign through the nearby areas, nearest f
   assert.equal(done.status, "complete");
   assert.equal(done.endReason, "target_reached");
   assert.equal(done.count, 200);
-  // The approved results ran out before Empangeni's other search words were
-  // asked. They are asked first (Maps lists nothing for them here), then Mtunzini.
-  assert.deepEqual(areasAsked(log), [EMPANGENI, MTUNZINI]);
+  // The approved results ran out before the second area's other search words
+  // were asked. They are asked first, then the third nearby area.
+  assert.deepEqual(areasAsked(log), [SECOND_NEARBY, THIRD_NEARBY]);
   assert.deepEqual(
-    pagesAsked(log, EMPANGENI),
+    pagesAsked(log, SECOND_NEARBY),
     [],
-    "no Empangeni page is bought twice",
+    "no second-area page is bought twice",
   );
-  assert.equal(pagesAsked(log, MTUNZINI)[0], 0);
+  assert.equal(pagesAsked(log, THIRD_NEARBY)[0], 0);
   assert.deepEqual(done.areasSearched, [
     RICHARDS_BAY,
-    MEERENSEE,
-    EMPANGENI,
-    MTUNZINI,
+    FIRST_NEARBY,
+    SECOND_NEARBY,
+    THIRD_NEARBY,
   ]);
 
   const ids = log.publishes.map((changes) => changes.prospectId);
@@ -291,7 +350,7 @@ test("one yes continues in the same campaign through the nearby areas, nearest f
 
 test("after a restart the campaign continues in the nearby area it had reached", async () => {
   // Empangeni lists 100 here, so the approved pages run out in the middle of it.
-  const listed = { ...LISTED, [EMPANGENI]: 100 };
+  const listed = { ...LISTED, [SECOND_NEARBY]: 100 };
   const first = harness({ listed });
   await first.controller.start(INPUT);
   await first.controller.whenIdle();
@@ -299,8 +358,8 @@ test("after a restart the campaign continues in the nearby area it had reached",
   await first.controller.whenIdle();
   assert.deepEqual(first.controller.getCurrent().areasSearched, [
     RICHARDS_BAY,
-    MEERENSEE,
-    EMPANGENI,
+    FIRST_NEARBY,
+    SECOND_NEARBY,
   ]);
   first.controller.dispose();
 
@@ -313,15 +372,15 @@ test("after a restart the campaign continues in the nearby area it had reached",
   const reopened = second.controller.getCurrent();
   assert.deepEqual(reopened.areasSearched, [
     RICHARDS_BAY,
-    MEERENSEE,
-    EMPANGENI,
+    FIRST_NEARBY,
+    SECOND_NEARBY,
   ]);
   assert.equal(reopened.endReason, "approved_budget");
   assert.deepEqual(second.log.searches, [], "reopening searches nothing");
 
   await second.controller.continueCampaign();
   await second.controller.whenIdle();
-  assert.equal(second.log.searches[0].location, EMPANGENI);
+  assert.equal(second.log.searches[0].location, SECOND_NEARBY);
   assert.equal(second.log.searches[0].skip, 60);
   assert.equal(
     second.log.searches[0].coordinates,
@@ -336,9 +395,14 @@ test("after a restart the campaign continues in the nearby area it had reached",
 
 test("when every nearby area has run out too, the search says so and offers nothing more", async () => {
   // 107 + 30 + 20 + 10 is fewer than the 200 asked for.
-  const listed = { ...LISTED, [EMPANGENI]: 20, [MTUNZINI]: 10 };
+  const listed = {
+    [NON_ZA_LOCATION]: 107,
+    [NON_ZA_FIRST]: 30,
+    [NON_ZA_SECOND]: 20,
+    [NON_ZA_THIRD]: 10,
+  };
   const { controller, log } = harness({ listed });
-  await controller.start(INPUT);
+  await controller.start(NON_ZA_INPUT);
   await controller.whenIdle();
   await controller.continueCampaign();
   await controller.whenIdle();
@@ -347,7 +411,11 @@ test("when every nearby area has run out too, the search says so and offers noth
   assert.equal(done.status, "complete");
   assert.equal(done.endReason, "provider_end");
   assert.equal(done.count, 167);
-  assert.deepEqual(areasAsked(log).slice(1), [MEERENSEE, EMPANGENI, MTUNZINI]);
+  assert.deepEqual(areasAsked(log).slice(1), [
+    NON_ZA_FIRST,
+    NON_ZA_SECOND,
+    NON_ZA_THIRD,
+  ]);
   assert.deepEqual(done.nearbyAreasLeft, []);
   const ask = controller.getContinuation();
   assert.equal(ask.state, "unavailable");
@@ -356,11 +424,11 @@ test("when every nearby area has run out too, the search says so and offers noth
   await assert.rejects(controller.continueCampaign(), /nearby areas/);
 });
 
-test("a place with no nearby areas ends as before, with nothing to continue into", async () => {
+test("a non-South-African place without geocoder nearby areas offers nothing more", async () => {
   const { controller, log } = harness();
   await controller.start({
-    ...INPUT,
-    locationSelection: { ...INPUT.locationSelection, nearby: undefined },
+    ...NON_ZA_INPUT,
+    locationSelection: { ...NON_ZA_SELECTION, nearby: undefined },
   });
   await controller.whenIdle();
 
@@ -368,17 +436,17 @@ test("a place with no nearby areas ends as before, with nothing to continue into
   assert.equal(done.endReason, "provider_end");
   assert.deepEqual(done.nearbyAreasLeft, []);
   assert.equal(controller.getContinuation().state, "unavailable");
-  assert.deepEqual(areasAsked(log), [RICHARDS_BAY]);
+  assert.deepEqual(areasAsked(log), [NON_ZA_LOCATION]);
 });
 
 test("a nearby area an earlier search already finished is not bought again", async () => {
   const { controller, log } = harness();
-  // The owner searched Meerensee by itself first, to its end.
+  // The owner searched the nearest area by itself first, to its end.
   await controller.start({
     ...INPUT,
-    name: "Meerensee estate agents",
-    location: MEERENSEE,
-    locationSelection: suburb(MEERENSEE, -28.77, 32.083),
+    name: `${FIRST_NEARBY.split(",")[0]} estate agents`,
+    location: FIRST_NEARBY,
+    locationSelection: NEARBY_AREAS[0],
     target: 100,
   });
   await controller.whenIdle();
@@ -391,12 +459,12 @@ test("a nearby area an earlier search already finished is not bought again", asy
   await controller.whenIdle();
 
   assert.ok(
-    log.searches.every((request) => request.location !== MEERENSEE),
-    "Meerensee was covered to its end, so the yes goes straight to Empangeni",
+    log.searches.every((request) => request.location !== FIRST_NEARBY),
+    "the nearest area was covered to its end, so the yes goes to the next place",
   );
-  assert.equal(log.searches[0].location, EMPANGENI);
+  assert.equal(log.searches[0].location, SECOND_NEARBY);
   assert.ok(
-    !controller.getCurrent().areasSearched.includes(MEERENSEE),
+    !controller.getCurrent().areasSearched.includes(FIRST_NEARBY),
     "an area this campaign fetched nothing from is not listed as searched",
   );
 });

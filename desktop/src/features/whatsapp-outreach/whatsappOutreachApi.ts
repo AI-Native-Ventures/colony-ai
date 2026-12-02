@@ -30,6 +30,7 @@ import {
   parseWhatsAppContact,
   parseWhatsAppDraft,
   parseWhatsAppMessage,
+  parseWhatsAppNotContactedPage,
   parseWhatsAppStageCounts,
   parseWhatsAppStatus,
   parseWhatsAppTemplate,
@@ -39,6 +40,7 @@ import {
   type WhatsAppContact,
   type WhatsAppDraft,
   type WhatsAppMessage,
+  type WhatsAppNotContactedPage,
   type WhatsAppStageCounts,
   type WhatsAppStatus,
   type WhatsAppTemplate,
@@ -48,7 +50,7 @@ import {
   parseWhatsAppSafetyLedger,
   type WhatsAppSafetyLedger,
 } from "./whatsappOutreachSafety";
-import { WhatsAppRelayError } from "./whatsappRelayError";
+import { relayErrorDetails, WhatsAppRelayError } from "./whatsappRelayError";
 
 const NIP98_KIND = 27235;
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -70,6 +72,7 @@ const RELAY_CAPABILITIES = [
 export const WHATSAPP_THREAD_VISIBLE_LIMIT = 200;
 /** Contacts per page; the relay clamps a page to 200. */
 const CONTACT_PAGE_LIMIT = 200;
+const NOT_CONTACTED_PAGE_LIMIT = 50;
 /** Pages one contact load follows (5,000 contacts), so a relay fault cannot loop for ever. */
 export const WHATSAPP_CONTACT_MAX_PAGES = 25;
 
@@ -99,6 +102,7 @@ type WhatsAppQuery =
   | { what: "batch"; batchId: string }
   | { what: "drafts"; limit?: number }
   | { what: "contacts"; limit?: number; before?: string; counts?: boolean }
+  | { what: "not_contacted"; limit?: number; before?: string; search?: string }
   | { what: "inbox"; limit?: number }
   | { what: "call_closers" }
   | { what: "designers" }
@@ -372,7 +376,7 @@ export async function loadWhatsAppTemplatesForNumber(
  * `waId` (it moved between pages while loading); contacts inside one page are all kept, in
  * order, even with equal `waId`s.
  */
-function contactLoad(
+export function contactLoad(
   contacts: WhatsAppContact[],
   truncated: boolean,
 ): WhatsAppContactLoad {
@@ -502,6 +506,41 @@ export async function loadWhatsAppStageCounts(
       dependencies,
     ),
   );
+}
+
+function isNotContactedQueryUnsupported(error: unknown): boolean {
+  const { status } = relayErrorDetails(error);
+  return (
+    status === 404 ||
+    (status === 400 &&
+      error instanceof Error &&
+      /^unknown query\b/iu.test(error.message.trim()))
+  );
+}
+
+/** Reads one bounded page. Older relays hide the new Pipeline column gracefully. */
+export async function loadWhatsAppNotContactedPage(
+  relayUrl: string,
+  options: { before?: string | null; search?: string } = {},
+  dependencies?: ApiDependencies,
+): Promise<WhatsAppNotContactedPage> {
+  try {
+    return parseWhatsAppNotContactedPage(
+      await queryWhatsApp(
+        relayUrl,
+        {
+          what: "not_contacted",
+          limit: NOT_CONTACTED_PAGE_LIMIT,
+          ...(options.before ? { before: options.before } : {}),
+          ...(options.search ? { search: options.search } : {}),
+        },
+        dependencies,
+      ),
+    );
+  } catch (error) {
+    if (!isNotContactedQueryUnsupported(error)) throw error;
+    return { supported: false, notContacted: 0, leads: [], nextCursor: null };
+  }
 }
 
 export async function loadWhatsAppBatches(

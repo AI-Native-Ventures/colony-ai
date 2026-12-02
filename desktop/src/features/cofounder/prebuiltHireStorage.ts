@@ -10,6 +10,8 @@ export type PrebuiltHireChoice = {
 export type PrebuiltHireProgress = {
   hireId: string;
   functionId: FunctionId;
+  /** Present only for a specialist. Head hires retain the S1 function-only key. */
+  jobId?: string;
   agentId: string;
   introductionChannelId: string;
   choice: PrebuiltHireChoice;
@@ -27,6 +29,8 @@ export type PrebuiltHireProgress = {
 export type PrebuiltHireCompletion = {
   hireId: string;
   functionId: FunctionId;
+  /** Present only for a specialist. Head hires retain the S1 function-only key. */
+  jobId?: string;
   agentId: string;
   employeePubkey: string;
   directChannelId: string;
@@ -44,6 +48,7 @@ export type PrebuiltHireStartup = {
   error?: string;
   functionId: FunctionId;
   hireId: string;
+  jobId?: string;
   status: "starting" | "failed";
 };
 
@@ -71,16 +76,32 @@ function choiceKey(communityId: string) {
   return `${CHOICE_KEY_PREFIX}${communityId}`;
 }
 
-function progressKey(communityId: string, functionId: FunctionId) {
-  return `${PROGRESS_KEY_PREFIX}${communityId}:${functionId}`;
+function scopedFunctionKey(functionId: FunctionId, jobId?: string | null) {
+  return jobId ? `${functionId}:${jobId}` : functionId;
 }
 
-function completionKey(communityId: string, functionId: FunctionId) {
-  return `${COMPLETION_KEY_PREFIX}${communityId}:${functionId}`;
+function progressKey(
+  communityId: string,
+  functionId: FunctionId,
+  jobId?: string | null,
+) {
+  return `${PROGRESS_KEY_PREFIX}${communityId}:${scopedFunctionKey(functionId, jobId)}`;
 }
 
-function startupKey(communityId: string, functionId: FunctionId) {
-  return `${STARTUP_KEY_PREFIX}${communityId}:${functionId}`;
+function completionKey(
+  communityId: string,
+  functionId: FunctionId,
+  jobId?: string | null,
+) {
+  return `${COMPLETION_KEY_PREFIX}${communityId}:${scopedFunctionKey(functionId, jobId)}`;
+}
+
+function startupKey(
+  communityId: string,
+  functionId: FunctionId,
+  jobId?: string | null,
+) {
+  return `${STARTUP_KEY_PREFIX}${communityId}:${scopedFunctionKey(functionId, jobId)}`;
 }
 
 function nonEmptyString(value: unknown): value is string {
@@ -157,9 +178,10 @@ export function writePrebuiltHireChoice(
 export function readPrebuiltHireProgress(
   communityId: string | null | undefined,
   functionId: FunctionId,
+  jobId?: string | null,
 ): PrebuiltHireProgress | null {
   if (!communityId) return null;
-  const raw = readJson(progressKey(communityId, functionId));
+  const raw = readJson(progressKey(communityId, functionId, jobId));
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return null;
   }
@@ -170,6 +192,7 @@ export function readPrebuiltHireProgress(
       (key) =>
         key !== "hireId" &&
         key !== "functionId" &&
+        key !== "jobId" &&
         key !== "agentId" &&
         key !== "introductionChannelId" &&
         key !== "choice" &&
@@ -181,6 +204,7 @@ export function readPrebuiltHireProgress(
     ) ||
     !nonEmptyString(record.hireId) ||
     record.functionId !== functionId ||
+    (jobId ? record.jobId !== jobId : record.jobId !== undefined) ||
     !FUNCTION_IDS.has(record.functionId as FunctionId) ||
     !nonEmptyString(record.agentId) ||
     !nonEmptyString(record.introductionChannelId) ||
@@ -203,6 +227,7 @@ export function readPrebuiltHireProgress(
   return {
     hireId: record.hireId.trim(),
     functionId,
+    ...(jobId ? { jobId } : {}),
     agentId: record.agentId.trim(),
     introductionChannelId: record.introductionChannelId.trim(),
     choice,
@@ -228,13 +253,18 @@ export function writePrebuiltHireProgress(
   progress: PrebuiltHireProgress,
 ) {
   if (!communityId || !readableProgress(progress)) return false;
-  return writeJson(progressKey(communityId, progress.functionId), progress);
+  return writeJson(
+    progressKey(communityId, progress.functionId, progress.jobId),
+    progress,
+  );
 }
 
 function readableProgress(value: PrebuiltHireProgress): boolean {
   return (
     nonEmptyString(value.hireId) &&
     FUNCTION_IDS.has(value.functionId) &&
+    (value.jobId === undefined || nonEmptyString(value.jobId)) &&
+    (value.jobId === undefined || nonEmptyString(value.jobId)) &&
     nonEmptyString(value.agentId) &&
     nonEmptyString(value.introductionChannelId) &&
     parseChoice(value.choice) !== null &&
@@ -253,6 +283,7 @@ function readableCompletion(value: PrebuiltHireCompletion): boolean {
   return (
     nonEmptyString(value.hireId) &&
     FUNCTION_IDS.has(value.functionId) &&
+    (value.jobId === undefined || nonEmptyString(value.jobId)) &&
     nonEmptyString(value.agentId) &&
     nonEmptyString(value.employeePubkey) &&
     nonEmptyString(value.directChannelId) &&
@@ -276,9 +307,10 @@ function readableStartup(value: PrebuiltHireStartup): boolean {
 export function readPrebuiltHireCompletion(
   communityId: string | null | undefined,
   functionId: FunctionId,
+  jobId?: string | null,
 ): PrebuiltHireCompletion | null {
   if (!communityId) return null;
-  const raw = readJson(completionKey(communityId, functionId));
+  const raw = readJson(completionKey(communityId, functionId, jobId));
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return null;
   }
@@ -288,6 +320,7 @@ export function readPrebuiltHireCompletion(
       (key) =>
         key !== "hireId" &&
         key !== "functionId" &&
+        key !== "jobId" &&
         key !== "agentId" &&
         key !== "employeePubkey" &&
         key !== "directChannelId" &&
@@ -295,6 +328,7 @@ export function readPrebuiltHireCompletion(
         key !== "firstMessage",
     ) ||
     record.functionId !== functionId ||
+    (jobId ? record.jobId !== jobId : record.jobId !== undefined) ||
     !FUNCTION_IDS.has(record.functionId as FunctionId) ||
     !nonEmptyString(record.hireId) ||
     !nonEmptyString(record.agentId) ||
@@ -308,6 +342,7 @@ export function readPrebuiltHireCompletion(
   return {
     hireId: record.hireId.trim(),
     functionId,
+    ...(jobId ? { jobId } : {}),
     agentId: record.agentId.trim(),
     employeePubkey: record.employeePubkey.trim(),
     directChannelId: record.directChannelId.trim(),
@@ -322,7 +357,7 @@ export function writePrebuiltHireCompletion(
 ) {
   if (!communityId || !readableCompletion(completion)) return false;
   return writeJson(
-    completionKey(communityId, completion.functionId),
+    completionKey(communityId, completion.functionId, completion.jobId),
     completion,
   );
 }
@@ -331,9 +366,10 @@ export function writePrebuiltHireCompletion(
 export function readPrebuiltHireStartup(
   communityId: string | null | undefined,
   functionId: FunctionId,
+  jobId?: string | null,
 ): PrebuiltHireStartup | null {
   if (!communityId) return null;
-  const raw = readJson(startupKey(communityId, functionId));
+  const raw = readJson(startupKey(communityId, functionId, jobId));
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return null;
   }
@@ -344,12 +380,14 @@ export function readPrebuiltHireStartup(
       (key) =>
         key !== "hireId" &&
         key !== "functionId" &&
+        key !== "jobId" &&
         key !== "agentId" &&
         key !== "employeePubkey" &&
         key !== "status" &&
         key !== "error",
     ) ||
     record.functionId !== functionId ||
+    (jobId ? record.jobId !== jobId : record.jobId !== undefined) ||
     !FUNCTION_IDS.has(record.functionId as FunctionId) ||
     !nonEmptyString(record.hireId) ||
     !nonEmptyString(record.agentId) ||
@@ -363,6 +401,7 @@ export function readPrebuiltHireStartup(
   return {
     hireId: record.hireId.trim(),
     functionId,
+    ...(jobId ? { jobId } : {}),
     agentId: record.agentId.trim(),
     employeePubkey: record.employeePubkey.trim(),
     status,
@@ -376,17 +415,21 @@ export function writePrebuiltHireStartup(
   startup: PrebuiltHireStartup,
 ) {
   if (!communityId || !readableStartup(startup)) return false;
-  return writeJson(startupKey(communityId, startup.functionId), startup);
+  return writeJson(
+    startupKey(communityId, startup.functionId, startup.jobId),
+    startup,
+  );
 }
 
 /** Removes a stale detached-start status after a successful host start. */
 export function clearPrebuiltHireStartup(
   communityId: string | null | undefined,
   functionId: FunctionId,
+  jobId?: string | null,
 ) {
   if (!communityId) return;
   try {
-    storage()?.removeItem(startupKey(communityId, functionId));
+    storage()?.removeItem(startupKey(communityId, functionId, jobId));
   } catch {
     // The hire is complete even when a stale startup notice cannot be cleared.
   }
@@ -395,10 +438,11 @@ export function clearPrebuiltHireStartup(
 export function clearPrebuiltHireProgress(
   communityId: string | null | undefined,
   functionId: FunctionId,
+  jobId?: string | null,
 ) {
   if (!communityId) return;
   try {
-    storage()?.removeItem(progressKey(communityId, functionId));
+    storage()?.removeItem(progressKey(communityId, functionId, jobId));
   } catch {
     // Local recovery is optional. A storage failure must not hide the hire UI.
   }

@@ -253,7 +253,8 @@ export function buildSearchRequest(input: {
   /**
    * Search the named area as a whole. The request then carries no point, so
    * Maps covers the place the text names instead of one small window around
-   * its centre (a province searched from its centre point found 8 places).
+   * its centre. Province campaigns continue through their listed towns after
+   * the province-wide search runs out.
    */
   wholeArea?: boolean;
 }): DiscoverySearchRequest {

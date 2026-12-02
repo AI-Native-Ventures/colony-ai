@@ -1,3 +1,4 @@
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useAvailableAcpRuntimes,
@@ -14,6 +15,10 @@ import { useIdentityQuery } from "@/shared/api/hooks";
 import { fetchCurrentCompanyHireHead } from "@/features/company-hiring/hireRelay";
 import { useProfileQuery, useUsersBatchQuery } from "@/features/profile/hooks";
 import { useMyRelayMembershipQuery } from "@/features/community-members/hooks";
+import { useCompanyJobHeadsQuery } from "../jobAssignments";
+import type { PrebuiltAgent } from "../prebuiltAgents";
+import { buildOwnCompanyAgent, newOwnAgentDraft } from "../ownAgentJobs";
+import type { OwnAgentDraft } from "../ownAgentJobs";
 import {
   useCofounderSettingsQuery,
   useFunctionSlotsQuery,
@@ -38,6 +43,7 @@ import { findRecoverablePrebuiltHire } from "../prebuiltHireRecovery";
 import { startPrebuiltHireAgent } from "../prebuiltHireStartup";
 
 import { CompanyMapBoard } from "./companyMap/CompanyMapBoard";
+import { HireHeadChooserDialog } from "./HireHeadChooserDialog";
 import { PrebuiltHeadHireDialog } from "./PrebuiltHeadHireDialog";
 import { useCompanyMapHeadChat } from "./companyMap/useCompanyMapHeadChat";
 import type { CompanyMapWindowJob } from "../companyMapJobRoutes";
@@ -67,6 +73,8 @@ export function CompanyMapScreen({
   });
   const settingsQuery = useCofounderSettingsQuery(activeCommunity?.id ?? null);
   const slots = useFunctionSlotsQuery(activeCommunity?.id ?? null);
+  const companyJobHeadsQuery = useCompanyJobHeadsQuery(communityId);
+  const companyJobHeads = companyJobHeadsQuery.data ?? [];
   const teamQuery = useCompanyTeamQuery(Boolean(activeCommunity));
   const profileQuery = useProfileQuery(Boolean(activeCommunity));
   const identityQuery = useIdentityQuery();
@@ -92,9 +100,35 @@ export function CompanyMapScreen({
     [members, profiles],
   );
   const companyName = activeCommunity?.name ?? "Company";
-  const [hireFunctionId, setHireFunctionId] = useState<
+  const [baseHireFunctionId, setHireFunctionId] = useState<
     (typeof FUNCTION_ORDER)[number] | null
   >(null);
+  // Team > Hire an agent arrives as `?hire=1`: open the chooser, then clear it so a reload
+  // does not open it again.
+  const navigate = useNavigate();
+  const hireRequested = useSearch({
+    strict: false,
+    select: (search) => (search as { hire?: unknown }).hire === "1",
+  });
+  const [hireChooserOpen, setHireChooserOpen] = useState(false);
+  const [hireAgentOverride, setHireAgentOverride] =
+    useState<PrebuiltAgent | null>(null);
+  const [hireJobId, setHireJobId] = useState<string | null>(null);
+  const [ownAgentDraft, setOwnAgentDraft] = useState<OwnAgentDraft | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!hireRequested) return;
+    setHireChooserOpen(true);
+    void navigate({
+      to: ".",
+      search: (previous: Record<string, unknown>) => ({
+        ...previous,
+        hire: undefined,
+      }),
+      replace: true,
+    } as never);
+  }, [hireRequested, navigate]);
   const [automaticHire, setAutomaticHire] = useState<{
     functionId: (typeof FUNCTION_ORDER)[number];
     hireId: string;
@@ -104,7 +138,7 @@ export function CompanyMapScreen({
     Partial<Record<(typeof FUNCTION_ORDER)[number], PrebuiltHireCompletion>>
   >({});
   const [prebuiltHireStartups, setPrebuiltHireStartups] = useState<
-    Partial<Record<(typeof FUNCTION_ORDER)[number], PrebuiltHireStartup>>
+    Partial<Record<string, PrebuiltHireStartup>>
   >({});
   useEffect(() => {
     attemptedAutomaticHiresRef.current.clear();
@@ -112,9 +146,7 @@ export function CompanyMapScreen({
     const restored: Partial<
       Record<(typeof FUNCTION_ORDER)[number], PrebuiltHireCompletion>
     > = {};
-    const restoredStartups: Partial<
-      Record<(typeof FUNCTION_ORDER)[number], PrebuiltHireStartup>
-    > = {};
+    const restoredStartups: Partial<Record<string, PrebuiltHireStartup>> = {};
     for (const functionId of FUNCTION_ORDER) {
       const completion = readPrebuiltHireCompletion(
         activeCommunity?.id,
@@ -124,19 +156,31 @@ export function CompanyMapScreen({
       const startup = readPrebuiltHireStartup(activeCommunity?.id, functionId);
       if (startup) restoredStartups[functionId] = startup;
     }
+    for (const head of companyJobHeads) {
+      if (head.state !== "filled" || !head.jobName) continue;
+      const startup = readPrebuiltHireStartup(
+        activeCommunity?.id,
+        head.functionId,
+        head.jobId,
+      );
+      if (startup)
+        restoredStartups[`${head.functionId}:${head.jobId}`] = startup;
+    }
     setRecentPrebuiltHires(restored);
     setPrebuiltHireStartups(restoredStartups);
-  }, [activeCommunity?.id]);
+  }, [activeCommunity?.id, companyJobHeads]);
   const receivePrebuiltHireStartupStatus = useCallback(
     (
       functionId: (typeof FUNCTION_ORDER)[number],
+      jobId: string | null,
       status: PrebuiltHireStartup | null,
     ) => {
+      const key = jobId ? `${functionId}:${jobId}` : functionId;
       setPrebuiltHireStartups((current) => {
-        if (status) return { ...current, [functionId]: status };
-        if (!current[functionId]) return current;
+        if (status) return { ...current, [key]: status };
+        if (!current[key]) return current;
         const next = { ...current };
-        delete next[functionId];
+        delete next[key];
         return next;
       });
     },
@@ -146,18 +190,19 @@ export function CompanyMapScreen({
     (
       sourceCommunityId: string,
       functionId: (typeof FUNCTION_ORDER)[number],
+      jobId: string | null,
       status: PrebuiltHireStartup | null,
     ) => {
       if (activeCommunityIdRef.current !== sourceCommunityId) return;
-      receivePrebuiltHireStartupStatus(functionId, status);
+      receivePrebuiltHireStartupStatus(functionId, jobId, status);
     },
     [receivePrebuiltHireStartupStatus],
   );
   const retryPrebuiltHireStart = useCallback(
-    (functionId: (typeof FUNCTION_ORDER)[number]) => {
+    (functionId: (typeof FUNCTION_ORDER)[number], jobId?: string | null) => {
       const startup =
-        prebuiltHireStartups[functionId] ??
-        readPrebuiltHireStartup(communityId, functionId);
+        prebuiltHireStartups[jobId ? `${functionId}:${jobId}` : functionId] ??
+        readPrebuiltHireStartup(communityId, functionId, jobId);
       const signerPubkey = identityQuery.data?.pubkey;
       if (!startup || !communityId || !relayUrl || !signerPubkey) return;
       startPrebuiltHireAgent({
@@ -166,8 +211,14 @@ export function CompanyMapScreen({
         employeePubkey: startup.employeePubkey,
         functionId,
         hireId: startup.hireId,
+        jobId: startup.jobId,
         onStatus: (status) =>
-          publishPrebuiltHireStartupStatus(communityId, functionId, status),
+          publishPrebuiltHireStartupStatus(
+            communityId,
+            functionId,
+            jobId ?? null,
+            status,
+          ),
         relayUrl,
         signerPubkey,
       });
@@ -247,12 +298,12 @@ export function CompanyMapScreen({
     managedAgentsQuery.isPending,
   ]);
   useEffect(() => {
-    if (!automaticHire || hireFunctionId !== null || !communityId) return;
+    if (!automaticHire || baseHireFunctionId !== null || !communityId) return;
     const attemptKey = `${communityId}:${automaticHire.hireId}`;
     if (attemptedAutomaticHiresRef.current.has(attemptKey)) return;
     attemptedAutomaticHiresRef.current.add(attemptKey);
     setHireFunctionId(automaticHire.functionId);
-  }, [automaticHire, communityId, hireFunctionId]);
+  }, [automaticHire, baseHireFunctionId, communityId]);
   const scoutChannelId = useMemo(
     () => companyMapScoutChannelId(channelsQuery.data, scoutPubkey),
     [channelsQuery.data, scoutPubkey],
@@ -314,6 +365,33 @@ export function CompanyMapScreen({
   }
   const ownerName = profileQuery.data?.displayName?.trim() || "Owner";
   const canHirePrebuiltHeads = membershipQuery.data?.role === "owner";
+  const hireFunctionId = ownAgentDraft?.functionId ?? baseHireFunctionId;
+  const hireDepartmentSlot = slots.find(
+    (slot) => slot.functionId === hireFunctionId,
+  );
+  const hireManager =
+    hireDepartmentSlot?.state === "filled" && hireDepartmentSlot.leadPubkey
+      ? (() => {
+          const member = members.find(
+            (candidate) =>
+              candidate.pubkey.toLowerCase() ===
+              hireDepartmentSlot.leadPubkey?.toLowerCase(),
+          );
+          return {
+            name:
+              member?.managedAgent?.name?.trim() ||
+              member?.fallbackName?.trim() ||
+              "Department head",
+            pubkey: hireDepartmentSlot.leadPubkey,
+          };
+        })()
+      : { name: "Scout", pubkey: scoutPubkey };
+  const ownAgent = ownAgentDraft
+    ? buildOwnCompanyAgent(ownAgentDraft, companyName, hireManager.name)
+    : null;
+  const dialogAgentOverride = ownAgent ?? hireAgentOverride;
+  const dialogJobId = ownAgentDraft?.jobId ?? hireJobId;
+  const dialogDefaultChannelId = scoutChannelId;
   const inheritedProvider = agentDefaults.inheritedDefaults.provider.value;
   const inheritedEnvVars = agentDefaults.inheritedEnvVars;
 
@@ -348,10 +426,12 @@ export function CompanyMapScreen({
         scoutPubkey={scoutPubkey}
         canHirePrebuiltHeads={canHirePrebuiltHeads}
         onHireHead={setHireFunctionId}
+        onHireAgent={() => setHireChooserOpen(true)}
         onRetryPrebuiltHireStart={retryPrebuiltHireStart}
         recentPrebuiltHires={recentPrebuiltHires}
         prebuiltHireStartups={prebuiltHireStartups}
         slots={slots}
+        companyJobHeads={companyJobHeads}
         liveFunctionIds={liveFunctionIds}
         mapWindowDepth={mapWindowDepth}
         mapWindowJob={mapWindowJob}
@@ -361,18 +441,62 @@ export function CompanyMapScreen({
         summary={needsYouSummary.data}
         whatsAppChannelId={whatsappStatus.data?.outreachChannelId}
       />
+      <HireHeadChooserDialog
+        canHire={canHirePrebuiltHeads}
+        companyJobHeads={companyJobHeads}
+        members={members}
+        onChooseHead={(functionId) => {
+          setHireChooserOpen(false);
+          setOwnAgentDraft(null);
+          setHireAgentOverride(null);
+          setHireJobId(null);
+          setHireFunctionId(functionId);
+        }}
+        onChooseSpecialist={(functionId, agent, jobId) => {
+          setHireChooserOpen(false);
+          setOwnAgentDraft(null);
+          setHireAgentOverride(agent);
+          setHireJobId(jobId);
+          setHireFunctionId(functionId);
+        }}
+        onChooseOwnAgent={(functionId) => {
+          setHireChooserOpen(false);
+          setHireAgentOverride(null);
+          setHireJobId(null);
+          const draft = newOwnAgentDraft(functionId);
+          setOwnAgentDraft(draft);
+          setHireFunctionId(functionId);
+        }}
+        onOpenChange={setHireChooserOpen}
+        open={hireChooserOpen}
+        slots={slots}
+      />
       <PrebuiltHeadHireDialog
         autoFinishHireId={
           automaticHire?.functionId === hireFunctionId
             ? automaticHire.hireId
             : null
         }
-        defaultChannelId={scoutChannelId}
+        agent={dialogAgentOverride}
+        defaultChannelId={dialogDefaultChannelId}
         functionId={hireFunctionId}
-        managerPubkey={scoutPubkey}
-        onAgentStartupStatus={(functionId, status) => {
+        jobId={dialogJobId}
+        managerName={hireManager.name}
+        managerPubkey={hireManager.pubkey}
+        whatsappOutreachChannelId={whatsappStatus.data?.outreachChannelId}
+        onOwnAgentDraftChange={(draft) => {
+          setOwnAgentDraft(draft);
+          setHireFunctionId(draft.functionId);
+        }}
+        ownAgentDraft={ownAgentDraft}
+        onAgentStartupStatus={(functionId, jobId, status) => {
           if (!communityId) return;
-          publishPrebuiltHireStartupStatus(communityId, functionId, status);
+          publishPrebuiltHireStartupStatus(
+            communityId,
+            functionId,
+            jobId,
+            status,
+          );
         }}
         onCompleted={(completion) => {
           if (completion) {
@@ -384,10 +508,18 @@ export function CompanyMapScreen({
           setAutomaticHire((current) =>
             current?.functionId === completion?.functionId ? null : current,
           );
+          setHireAgentOverride(null);
+          setHireJobId(null);
+          setOwnAgentDraft(null);
           setHireFunctionId(null);
         }}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setHireFunctionId(null);
+          if (!nextOpen) {
+            setHireAgentOverride(null);
+            setHireJobId(null);
+            setOwnAgentDraft(null);
+            setHireFunctionId(null);
+          }
         }}
         open={hireFunctionId !== null}
         ownerName={ownerName}

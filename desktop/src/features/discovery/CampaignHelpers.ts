@@ -2,6 +2,7 @@ import type { ProspectStage } from "./businessRecordContract";
 import type { BusinessRecords } from "./businessRecordRelay";
 import { shortAreaName } from "./discoveryCampaignAreas";
 import { MAX_PAGES } from "./discoveryCampaignContinuation";
+import { provinceFor } from "./discoveryProvinceAreas";
 import type {
   DiscoveryCampaign,
   DiscoveryRunStatus,
@@ -47,8 +48,10 @@ function stoppedShortOfRequest(
   return campaign.status === "complete" && campaign.count < campaign.target;
 }
 
-function atPageLimit(campaign: Pick<DiscoveryCampaign, "pagesFetched">) {
-  return (campaign.pagesFetched ?? 0) >= MAX_PAGES;
+function atPageLimit(
+  campaign: Pick<DiscoveryCampaign, "pagesFetched" | "pagesInRound">,
+) {
+  return (campaign.pagesInRound ?? campaign.pagesFetched ?? 0) >= MAX_PAGES;
 }
 
 function areaRanOut(campaign: Pick<DiscoveryCampaign, "endReason">) {
@@ -59,21 +62,21 @@ function areaRanOut(campaign: Pick<DiscoveryCampaign, "endReason">) {
 }
 
 /**
- * Whether the card offers Find more: the search stopped short and can go on,
- * either in the same area or, once the owner says so, in its nearby areas.
+ * Completed campaigns can always raise their target and ask for another
+ * bounded round. Paused runs keep Resume and failed runs keep Retry.
  */
 export function canFindMore(campaign: DiscoveryCampaign): boolean {
-  if (!stoppedShortOfRequest(campaign) || atPageLimit(campaign)) return false;
-  if (areaRanOut(campaign)) {
-    return (
-      (campaign.suburbsLeft ?? []).length > 0 ||
-      (campaign.nearbyAreasLeft ?? []).length > 0
-    );
-  }
-  return (
-    campaign.endReason === "provider_repeat" ||
-    campaign.endReason === "approved_budget"
-  );
+  return campaign.status === "complete";
+}
+
+/** First in-place then nearby areas, matching the campaign's search order. */
+export function findMoreAreaPreview(
+  campaign: Pick<DiscoveryCampaign, "suburbsLeft" | "nearbyAreasLeft">,
+): string[] {
+  return [
+    ...(campaign.suburbsLeft ?? []),
+    ...(campaign.nearbyAreasLeft ?? []),
+  ].slice(0, 6);
 }
 
 function counted(count: number, one: string, many: string): string {
@@ -83,15 +86,17 @@ function counted(count: number, one: string, many: string): string {
 /** "Umhlanga and Pinetown", or "Umhlanga, Pinetown and 2 more nearby areas". */
 function areaList(
   labels: readonly string[],
-  kind: "nearby" | "suburb" = "nearby",
+  kind: "nearby" | "suburb" | "area" = "nearby",
 ): string {
   const names = labels.map(shortAreaName);
   if (names.length <= 2) return names.join(" and ");
   const more = names.length - 2;
   const noun =
-    kind === "suburb"
-      ? counted(more, "more suburb", "more suburbs")
-      : counted(more, "more nearby area", "more nearby areas");
+    kind === "area"
+      ? counted(more, "more area", "more areas")
+      : kind === "suburb"
+        ? counted(more, "more suburb", "more suburbs")
+        : counted(more, "more nearby area", "more nearby areas");
   return `${names[0]}, ${names[1]} and ${noun}`;
 }
 
@@ -101,8 +106,17 @@ export function searchedAreasLabel(campaign: DiscoveryCampaign): string {
   const suburbs = campaign.suburbsSearched ?? 0;
   const nearby = Math.max(0, searched.length - 1 - suburbs);
   if (!suburbs && !nearby) return campaign.location;
-  const parts = [shortAreaName(searched[0] ?? campaign.location)];
-  if (suburbs) parts.push(counted(suburbs, "suburb", "suburbs"));
+  const placeName = provinceFor(campaign.locationSelection)
+    ? campaign.location
+    : (searched[0] ?? campaign.location);
+  const parts = [shortAreaName(placeName)];
+  if (suburbs) {
+    parts.push(
+      provinceFor(campaign.locationSelection)
+        ? counted(suburbs, "area", "areas")
+        : counted(suburbs, "suburb", "suburbs"),
+    );
+  }
   if (nearby) parts.push(counted(nearby, "nearby area", "nearby areas"));
   return parts.join(" + ");
 }
@@ -117,26 +131,40 @@ function stoppedShortLine(campaign: DiscoveryCampaign): string {
     : [campaign.location];
   const here = shortAreaName(searched.at(-1) ?? campaign.location);
   const remaining = campaign.target - campaign.count;
+  const province = provinceFor(campaign.locationSelection);
   if (atPageLimit(campaign)) {
-    return `This search reached its limit of ${MAX_PAGES} pages. Try another business type or area.`;
+    return `This search round reached its limit of ${MAX_PAGES} pages. Find more starts another round.`;
+  }
+  if (province && campaign.endReason === "provider_repeat") {
+    return "Results started repeating. Find more tries the next page.";
   }
   if (areaRanOut(campaign)) {
-    const city = shortAreaName(searched[0] ?? campaign.location);
+    const city = shortAreaName(
+      province ? campaign.location : (searched[0] ?? campaign.location),
+    );
     const suburbsLeft = campaign.suburbsLeft ?? [];
     if (suburbsLeft.length) {
+      if (province) {
+        return `The ${city}-wide search ended. Still to search in ${areaList(suburbsLeft, "area")}.`;
+      }
       return `${city} has no more in one search. Find more in ${areaList(suburbsLeft, "suburb")}?`;
     }
     const suburbs = campaign.suburbsSearched ?? 0;
     const nearbySearched = searched.length - 1 - suburbs > 0;
     const left = campaign.nearbyAreasLeft ?? [];
     if (left.length) {
-      const ranOut = suburbs
-        ? `${city} and its suburbs have no more.`
-        : `${here} has no more.`;
+      const ranOut = province
+        ? `${city} has no more.`
+        : suburbs
+          ? `${city} and its suburbs have no more.`
+          : `${here} has no more.`;
       return `${ranOut} Find more in ${areaList(left)}?`;
     }
     if (nearbySearched) {
       return `${city} and its nearby areas have no more. Try another business type.`;
+    }
+    if (province) {
+      return `${city} has no more. Try another business type or area.`;
     }
     return suburbs
       ? `${city} and its suburbs have no more. Try another business type.`

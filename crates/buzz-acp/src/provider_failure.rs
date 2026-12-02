@@ -25,6 +25,73 @@ pub(crate) fn is_free_limit_text(text: &str) -> bool {
     text.to_ascii_lowercase().contains(FREE_LIMIT_PHRASE)
 }
 
+/// Phrases used by Claude Code and Codex when the signed-in plan is exhausted.
+/// Keep these specific: short-lived provider rate limits must remain retryable.
+const PLAN_LIMIT_PHRASES: [&str; 4] = [
+    "you've hit your weekly limit",
+    "you've hit your session limit",
+    "you've hit your usage limit",
+    "5-hour limit",
+];
+
+fn find_ascii_case_insensitive(text: &str, needle: &str) -> Option<usize> {
+    let needle = needle.as_bytes();
+    if needle.is_empty() || text.len() < needle.len() {
+        return None;
+    }
+    text.as_bytes()
+        .windows(needle.len())
+        .position(|candidate| candidate.eq_ignore_ascii_case(needle))
+}
+
+fn is_plan_limit_text(text: &str) -> bool {
+    PLAN_LIMIT_PHRASES
+        .iter()
+        .any(|phrase| find_ascii_case_insensitive(text, phrase).is_some())
+}
+
+/// Keep a short, plain reset value from the provider message without echoing
+/// arbitrary trailing error text into the conversation.
+fn plan_limit_reset_time(text: &str) -> Option<&str> {
+    let marker = find_ascii_case_insensitive(text, "resets")?;
+    let value_start = marker + "resets".len();
+    let separator = text.get(value_start..)?.chars().next()?;
+    if !separator.is_whitespace() && separator != ':' {
+        return None;
+    }
+
+    let value = text
+        .get(value_start..)?
+        .trim_start_matches(|character: char| character.is_whitespace() || character == ':');
+    let value = value.split(['.', '\n', '\r', ';', '|']).next()?.trim();
+    let character_count = value.chars().count();
+    if value.is_empty()
+        || character_count > 64
+        || value.split_whitespace().count() > 8
+        || !value.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || character.is_whitespace()
+                || matches!(character, ':' | ',' | '/' | '-' | '+')
+        })
+    {
+        return None;
+    }
+    Some(value)
+}
+
+fn plan_limit_notice(text: &str) -> Option<String> {
+    if !is_plan_limit_text(text) {
+        return None;
+    }
+    Some(match plan_limit_reset_time(text) {
+        Some(reset_time) => format!(
+            "⚠️ My AI plan hit its limit (resets {reset_time}). Switch me to free AI in my profile, or re-send after it resets."
+        ),
+        None => "⚠️ My AI plan hit its limit. Switch me to free AI in my profile, or re-send later."
+            .to_owned(),
+    })
+}
+
 /// How much of a log file's end is searched for the quota error.
 const LOG_TAIL_BYTES: u64 = 32 * 1024;
 /// Only the newest few logs can belong to the failing run.
@@ -95,6 +162,9 @@ pub(crate) fn notice(error: &AcpError) -> Option<String> {
     let AcpError::AgentError { code, message } = error else {
         return None;
     };
+    if let Some(notice) = plan_limit_notice(message) {
+        return Some(notice);
+    }
     if is_free_limit_text(message) {
         return Some(format!("⚠️ {FREE_LIMIT_COPY}"));
     }

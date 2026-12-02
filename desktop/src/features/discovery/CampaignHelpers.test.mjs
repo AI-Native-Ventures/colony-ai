@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   canFindMore,
+  findMoreAreaPreview,
   runDescription,
   runTitle,
   searchedAreasLabel,
@@ -94,13 +95,13 @@ test("part way through the nearby areas the card names the area that just ran ou
   );
 });
 
-test("when nothing is left to search the card says so and offers no Find more", () => {
+test("when no areas remain the card says so and still offers Find more", () => {
   const alone = campaign({ endReason: "provider_end" });
   assert.equal(
     runDescription(alone),
     "Durban has no more. Try another business type or area.",
   );
-  assert.equal(canFindMore(alone), false);
+  assert.equal(canFindMore(alone), true);
 
   const everywhere = campaign({
     endReason: "provider_end",
@@ -110,7 +111,7 @@ test("when nothing is left to search the card says so and offers no Find more", 
     runDescription(everywhere),
     "Durban and its nearby areas have no more. Try another business type.",
   );
-  assert.equal(canFindMore(everywhere), false);
+  assert.equal(canFindMore(everywhere), true);
 });
 
 test("the approved results are used: leads already owned are free, and the card asks for the rest", () => {
@@ -128,7 +129,7 @@ test("the approved results are used: leads already owned are free, and the card 
   );
 });
 
-test("the page limit ends a search whatever else is left", () => {
+test("a page limit ends this round but Find more can start another", () => {
   const capped = campaign({
     pagesFetched: MAX_PAGES,
     endReason: "provider_end",
@@ -137,9 +138,9 @@ test("the page limit ends a search whatever else is left", () => {
 
   assert.equal(
     runDescription(capped),
-    `This search reached its limit of ${MAX_PAGES} pages. Try another business type or area.`,
+    `This search round reached its limit of ${MAX_PAGES} pages. Find more starts another round.`,
   );
-  assert.equal(canFindMore(capped), false);
+  assert.equal(canFindMore(capped), true);
 });
 
 test("repeating results can be tried again from the next page", () => {
@@ -161,7 +162,7 @@ test("a search that found everything asked for is complete", () => {
 
   assert.equal(runTitle(full), "Search complete");
   assert.equal(runDescription(full), "100 prospects found · 100 requested");
-  assert.equal(canFindMore(full), false);
+  assert.equal(canFindMore(full), true);
 });
 
 test("an older saved search without a recorded reason keeps its saved note", () => {
@@ -169,7 +170,7 @@ test("an older saved search without a recorded reason keeps its saved note", () 
 
   assert.equal(runTitle(legacy), "Found 50 of 100");
   assert.equal(runDescription(legacy), "Saved note.");
-  assert.equal(canFindMore(legacy), false);
+  assert.equal(canFindMore(legacy), true);
 });
 
 test("every other run state keeps its own title", () => {
@@ -184,6 +185,30 @@ test("every other run state keeps its own title", () => {
     assert.equal(runTitle(campaign({ status })), title, status);
     assert.equal(canFindMore(campaign({ status })), false, status);
   }
+});
+
+test("Find more previews in-place areas before nearby areas", () => {
+  assert.deepEqual(
+    findMoreAreaPreview({
+      suburbsLeft: ["Benoni, Gauteng, South Africa"],
+      nearbyAreasLeft: [
+        "Springs, Gauteng, South Africa",
+        "Soweto, Gauteng, South Africa",
+      ],
+    }),
+    [
+      "Benoni, Gauteng, South Africa",
+      "Springs, Gauteng, South Africa",
+      "Soweto, Gauteng, South Africa",
+    ],
+  );
+  assert.equal(
+    findMoreAreaPreview({
+      suburbsLeft: Array.from({ length: 8 }, (_, index) => `Town ${index}`),
+      nearbyAreasLeft: ["Nearby"],
+    }).length,
+    6,
+  );
 });
 
 test("a city searched suburb by suburb: the card counts the suburbs apart from nearby areas", () => {
@@ -223,7 +248,7 @@ test("a city searched suburb by suburb: the card counts the suburbs apart from n
     runDescription(done),
     "Johannesburg and its suburbs have no more. Try another business type.",
   );
-  assert.equal(canFindMore(done), false);
+  assert.equal(canFindMore(done), true);
   const old = campaign({
     ...base,
     areasSearched: [jhb],
@@ -235,4 +260,90 @@ test("a city searched suburb by suburb: the card counts the suburbs apart from n
     "Johannesburg has no more in one search. Find more in Sandton, Randburg and 1 more suburb?",
   );
   assert.equal(canFindMore(old), true);
+});
+
+test("a province with areas left reports remaining towns, not a false province end", () => {
+  const gauteng = "Gauteng, South Africa";
+  const unfinished = campaign({
+    location: gauteng,
+    locationSelection: {
+      label: gauteng,
+      latitude: -26.27,
+      longitude: 28.12,
+      countryCode: "ZA",
+      region: "Gauteng",
+      kind: "region",
+      boundingBox: null,
+    },
+    endReason: "provider_end",
+    areasSearched: ["Kempton Park, Gauteng, South Africa"],
+    suburbsLeft: [
+      "Johannesburg, Gauteng, South Africa",
+      "Soweto, Gauteng, South Africa",
+      "Sandton, Gauteng, South Africa",
+    ],
+    suburbsSearched: 0,
+  });
+
+  assert.equal(
+    runDescription(unfinished),
+    "The Gauteng-wide search ended. Still to search in Johannesburg, Soweto and 1 more area.",
+  );
+  assert.doesNotMatch(runDescription(unfinished), /Gauteng has no more/);
+  assert.equal(searchedAreasLabel(unfinished), gauteng);
+  assert.equal(canFindMore(unfinished), true);
+});
+
+test("a finished province keeps its existing no-more wording and labels its areas accurately", () => {
+  const gauteng = "Gauteng, South Africa";
+  const done = campaign({
+    location: gauteng,
+    locationSelection: {
+      label: gauteng,
+      latitude: -26.27,
+      longitude: 28.12,
+      countryCode: "ZA",
+      region: "Gauteng",
+      kind: "region",
+      boundingBox: null,
+    },
+    endReason: "provider_end",
+    areasSearched: [
+      "Randfontein, Gauteng, South Africa",
+      "Benoni, Gauteng, South Africa",
+      "Boksburg, Gauteng, South Africa",
+    ],
+    suburbsLeft: [],
+    suburbsSearched: 2,
+  });
+
+  assert.equal(
+    runDescription(done),
+    "Gauteng has no more. Try another business type or area.",
+  );
+  assert.equal(searchedAreasLabel(done), "Gauteng + 2 areas");
+  assert.equal(canFindMore(done), true);
+});
+
+test("a repeating province query reports the paging issue while areas remain", () => {
+  const gauteng = "Gauteng, South Africa";
+  assert.equal(
+    runDescription(
+      campaign({
+        location: gauteng,
+        locationSelection: {
+          label: gauteng,
+          latitude: -26.27,
+          longitude: 28.12,
+          countryCode: "ZA",
+          region: "Gauteng",
+          kind: "region",
+          boundingBox: null,
+        },
+        endReason: "provider_repeat",
+        suburbsLeft: ["Johannesburg, Gauteng, South Africa"],
+      }),
+    ),
+    "Results started repeating. Find more tries the next page.",
+  );
 });

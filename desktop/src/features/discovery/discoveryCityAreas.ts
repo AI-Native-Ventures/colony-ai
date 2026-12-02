@@ -2,7 +2,7 @@ import cityAreaData from "./data/city-areas.json";
 import { distanceKm, type DiscoveryLocation } from "./discoveryLocation";
 
 /**
- * The suburbs a whole-city campaign searches, inside the city the owner chose.
+ * The suburbs a city campaign searches, inside the city the owner chose.
  *
  * Google Maps ends one search at about 100 to 150 places, however big the
  * place it names. On 18 Nov 2026 the owner's whole-city campaigns stopped
@@ -13,8 +13,8 @@ import { distanceKm, type DiscoveryLocation } from "./discoveryLocation";
  * Nearby places outside it are still only searched after the owner's yes.
  *
  * The lists live in `data/city-areas.json` (built by `build_city_areas.py`).
- * A place that is not one of those cities has no suburbs here and searches
- * the way it always did.
+ * Province areas are configured separately in `discoveryProvinceAreas.ts`.
+ * Other places that are not one of these cities keep their existing search.
  */
 
 type CityAreaEntry = {

@@ -7,6 +7,7 @@ import { buildAccessActionEvent } from "./accessRecords.ts";
 import {
   prebuiltBuiltInRole,
   prebuiltHeadForFunction,
+  prebuiltSpecialistForJob,
   materializePrebuiltAgent,
   PREBUILT_AGENTS,
 } from "./prebuiltAgents.ts";
@@ -17,17 +18,39 @@ import {
   buildPrebuiltHireCreateAction,
   buildPrebuiltHireDenyAction,
   buildPrebuiltHireProposal,
+  buildPrebuiltJobHireSetAction,
   buildPrebuiltSlotHireSetAction,
   prebuiltFirstMessageText,
   prebuiltHireIntroductionMarker,
   prebuiltHireFirstMessageMarker,
   prebuiltIntroductionText,
 } from "./prebuiltHireModels.ts";
+import { buildCompanyJobActionEvent } from "./jobAssignments.ts";
 
 const wireFixture = JSON.parse(
   readFileSync(
     new URL(
       "../../../../test-fixtures/company-hire/prebuilt-head-finance.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+
+const specialistWireFixture = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../../test-fixtures/company-hire/prebuilt-specialist-follow-ups.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+
+const ownAgentWireFixture = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../../test-fixtures/company-hire/own-agent-operations.json",
       import.meta.url,
     ),
     "utf8",
@@ -171,6 +194,28 @@ test("the channel introduction and owner-visible first message use distinct dura
   );
 });
 
+test("own-agent hire intent uses the desktop job name and generated job id", () => {
+  const action = buildPrebuiltJobHireSetAction({
+    functionId: "operations",
+    hireId: "00000000-0000-4000-8000-000000000022",
+    jobId: "00000000-0000-4000-8000-000000000021",
+    jobName: "Designer",
+  });
+  assert.deepEqual(action, {
+    action: "hire_set",
+    functionId: "operations",
+    jobId: "00000000-0000-4000-8000-000000000021",
+    jobName: "Designer",
+    hireId: "00000000-0000-4000-8000-000000000022",
+    expectedHeadEventId: null,
+  });
+  const event = buildCompanyJobActionEvent(action);
+  assert.deepEqual(JSON.parse(event.content), ownAgentWireFixture.jobHireSet);
+  assert.deepEqual(event.tags, [
+    ["d", "company:job-hire:00000000-0000-4000-8000-000000000022"],
+  ]);
+});
+
 test("the prebuilt Finance hire sends the shared relay contract", () => {
   const agent = prebuiltHeadForFunction("finance");
   assert.ok(agent);
@@ -232,4 +277,44 @@ test("the prebuilt Finance hire sends the shared relay contract", () => {
     }),
     wireFixture.complete,
   );
+});
+
+test("the specialist hire records a separate additive job intent", () => {
+  const agent = prebuiltSpecialistForJob("sales", "follow-ups");
+  assert.ok(agent);
+  const proposal = buildPrebuiltHireProposal({
+    agent,
+    choice: {
+      runtimeId: "codex",
+      providerId: "openai",
+      modelId: "gpt-6",
+    },
+    hireId: specialistWireFixture.create.hireId,
+    introductionChannelId:
+      specialistWireFixture.create.proposal.introductionChannelId,
+    managerPubkey: specialistWireFixture.create.proposal.managerPubkey,
+    personaId: specialistWireFixture.create.proposal.rolePack.personaId,
+  });
+  assert.deepEqual(
+    buildPrebuiltHireCreateAction(proposal),
+    specialistWireFixture.create,
+  );
+  assert.equal(proposal.title, "Follow-ups");
+  const jobHireSet = buildPrebuiltJobHireSetAction({
+    functionId: "sales",
+    hireId: specialistWireFixture.create.hireId,
+    jobId: "follow-ups",
+  });
+  assert.deepEqual(jobHireSet, {
+    action: "hire_set",
+    functionId: "sales",
+    jobId: "follow-ups",
+    hireId: specialistWireFixture.create.hireId,
+    expectedHeadEventId: null,
+  });
+  const wire = buildCompanyJobActionEvent(jobHireSet);
+  assert.deepEqual(JSON.parse(wire.content), specialistWireFixture.jobHireSet);
+  assert.deepEqual(wire.tags, [
+    ["d", `company:job-hire:${specialistWireFixture.create.hireId}`],
+  ]);
 });

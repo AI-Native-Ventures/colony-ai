@@ -53,6 +53,7 @@ function campaign(id, overrides = {}) {
     tagCursors: [],
     pendingTagCursors: null,
     pagesFetched: 1,
+    pagesInRound: 1,
     exhausted: false,
     pendingPost: false,
     postState: "posted",
@@ -159,6 +160,7 @@ test("legacy storage receives safe continuation defaults", () => {
     coverage,
     ...legacyCampaign
   } = campaign("legacy");
+  delete legacyCampaign.pagesInRound;
   const restored = parseStoredState(
     JSON.stringify({
       version: 1,
@@ -174,6 +176,7 @@ test("legacy storage receives safe continuation defaults", () => {
   assert.equal(restored.endReason, null);
   assert.deepEqual(restored.pageLog, []);
   assert.deepEqual(restored.coverage, []);
+  assert.equal(restored.pagesInRound, restored.pagesFetched);
 });
 
 test("a version-two provider-repeat campaign keeps its resumable cursor", () => {

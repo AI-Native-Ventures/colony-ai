@@ -8,7 +8,6 @@ import type {
   FunctionId,
   FunctionSlotView,
 } from "@/features/cofounder/cofounderRecords";
-import { companyMapJobDoer } from "@/features/cofounder/companyMapAssignments";
 import {
   COMPANY_MAP_JOBS,
   FUNCTION_DESCRIPTIONS,
@@ -23,8 +22,10 @@ import {
   getCompanyMapJobRoute,
 } from "@/features/cofounder/companyMapJobRoutes";
 import { companyMapPartClickAction } from "@/features/cofounder/companyMapPartAction";
+import { ownAgentJobsForMap } from "@/features/cofounder/ownAgentJobs";
 import { prebuiltHeadForFunction } from "@/features/cofounder/prebuiltAgents";
 import { prebuiltAgentAvatarDataUrl } from "@/features/cofounder/prebuiltAgentAvatar";
+import { JobAssignmentAvatar, JobAssignmentSpot } from "../JobAssignmentSpot";
 import type {
   PrebuiltHireCompletion,
   PrebuiltHireStartup,
@@ -33,6 +34,7 @@ import type {
 import type { CompanyMapBoardProps, ProfileLookup } from "./companyMapTypes";
 import {
   PrebuiltHeadPreview,
+  OwnAgentHireStartupNotice,
   PrebuiltHireStartupNotice,
   PrebuiltHiredHeadPreview,
   PrebuiltJustHiredContent,
@@ -176,22 +178,25 @@ function LeadAvatar({
   size: "part" | "job";
 }) {
   const className = `company-map-phone-${size}-avatar`;
-  const jobDoer = jobName === undefined ? null : companyMapJobDoer(slot);
-  if (slot.state === "covered_by_scout" || jobDoer?.kind === "scout") {
+  if (jobName !== undefined) {
+    return (
+      <JobAssignmentAvatar
+        className={className}
+        functionId={slot.functionId}
+        jobName={jobName}
+      />
+    );
+  }
+  if (slot.state === "covered_by_scout") {
     return <PersonAvatar className={className} profiles={profiles} scout />;
   }
   const member =
-    jobDoer?.kind === "head" || jobDoer?.kind === "specialist"
+    slot.state === "filled" && slot.leadPubkey
       ? members.find(
           (candidate) =>
-            candidate.pubkey.toLowerCase() === jobDoer.pubkey.toLowerCase(),
+            candidate.pubkey.toLowerCase() === slot.leadPubkey?.toLowerCase(),
         )
-      : slot.state === "filled" && slot.leadPubkey
-        ? members.find(
-            (candidate) =>
-              candidate.pubkey.toLowerCase() === slot.leadPubkey?.toLowerCase(),
-          )
-        : undefined;
+      : undefined;
   if (!member)
     return (
       <span
@@ -331,6 +336,8 @@ function PhoneActionCard({
   prebuiltHireStartups,
   onClose,
   onHireHead,
+  onHireAgent,
+  companyJobHeads,
   onRetryPrebuiltHireStart,
 }: {
   activePart: FunctionId | null;
@@ -341,10 +348,15 @@ function PhoneActionCard({
   members: CompanyMapBoardProps["members"];
   profiles: ProfileLookup;
   recentPrebuiltHires?: Partial<Record<FunctionId, PrebuiltHireCompletion>>;
-  prebuiltHireStartups?: Partial<Record<FunctionId, PrebuiltHireStartup>>;
+  prebuiltHireStartups?: Partial<Record<string, PrebuiltHireStartup>>;
   onClose: () => void;
   onHireHead: (functionId: FunctionId) => void;
-  onRetryPrebuiltHireStart: (functionId: FunctionId) => void;
+  onHireAgent: () => void;
+  onRetryPrebuiltHireStart: (
+    functionId: FunctionId,
+    jobId?: string | null,
+  ) => void;
+  companyJobHeads: CompanyMapBoardProps["companyJobHeads"];
 }) {
   const firstName = ownerName.trim().split(/\s+/)[0] || "there";
   if (!activePart) {
@@ -377,6 +389,16 @@ function PhoneActionCard({
             See them
           </Link>
         ) : null}
+        {canHirePrebuiltHeads ? (
+          <button
+            className="company-map-secondary-action"
+            data-testid="cofounder-map-phone-hire-agent"
+            onClick={onHireAgent}
+            type="button"
+          >
+            Hire an agent
+          </button>
+        ) : null}
       </section>
     );
   }
@@ -403,7 +425,7 @@ function PhoneActionCard({
     slot.state === "covered_by_scout"
       ? `Scout runs ${detail.name} for now.`
       : lead
-        ? `${fullName(lead, profiles)} runs ${detail.name}.`
+        ? `${fullName(lead, profiles)} runs ${detail.name}. ${fullName(lead, profiles)} does every job here that has no specialist of its own.`
         : slot.state === "filled"
           ? `The assigned lead runs ${detail.name}.`
           : `Scout runs ${detail.name} for now.`;
@@ -473,6 +495,21 @@ function PhoneActionCard({
       {slot.state !== "filled" ? (
         <PrebuiltHeadPreview functionId={activePart} />
       ) : null}
+      {ownAgentJobsForMap(companyJobHeads ?? [], members)
+        .filter((job) => job.functionId === activePart)
+        .map((job) => {
+          const startup = prebuiltHireStartups?.[`${activePart}:${job.jobId}`];
+          return startup ? (
+            <OwnAgentHireStartupNotice
+              functionId={activePart}
+              jobId={job.jobId}
+              jobName={job.name}
+              key={job.jobId}
+              onRetry={() => onRetryPrebuiltHireStart(activePart, job.jobId)}
+              startup={startup}
+            />
+          ) : null;
+        })}
       {startup && prebuiltHead ? (
         <PrebuiltHireStartupNotice
           head={prebuiltHead}
@@ -528,12 +565,18 @@ export function CompanyMapPhone({
   whatsAppChannelId,
   canHirePrebuiltHeads = false,
   onHireHead = () => undefined,
+  onHireAgent = () => undefined,
+  companyJobHeads = [],
   onOpenHeadChat = () => undefined,
   onRetryPrebuiltHireStart = () => undefined,
   recentPrebuiltHires,
   prebuiltHireStartups,
 }: CompanyMapBoardProps) {
   const [activePart, setActivePart] = useState<FunctionId | null>(null);
+  const [selectedJob, setSelectedJob] = useState<{
+    functionId: FunctionId;
+    jobName: string;
+  } | null>(null);
   return (
     <div className="company-map-phone" data-testid="cofounder-map-phone">
       <div className="company-map-phone-hub">
@@ -576,6 +619,9 @@ export function CompanyMapPhone({
           const count = countForPart(summary, functionId);
           const expanded = activePart === functionId;
           const jobs = COMPANY_MAP_JOBS[functionId];
+          const ownJobs = ownAgentJobsForMap(companyJobHeads, members).filter(
+            (job) => job.functionId === functionId,
+          );
           const action = companyMapPartClickAction({
             functionId,
             headStartFailed:
@@ -597,10 +643,12 @@ export function CompanyMapPhone({
                 onClick={() => {
                   if (action.kind === "open-head-chat") {
                     setActivePart(null);
+                    setSelectedJob(null);
                     void onOpenHeadChat(functionId, action.headPubkey);
                     return;
                   }
                   setActivePart(expanded ? null : functionId);
+                  setSelectedJob(null);
                 }}
                 type="button"
               >
@@ -642,38 +690,107 @@ export function CompanyMapPhone({
                       : "+"}
                 </span>
               </button>
-              {expanded && jobs.length > 0 ? (
+              {expanded && (jobs.length > 0 || ownJobs.length > 0) ? (
                 <div className="company-map-phone-jobs">
                   {jobs.map((jobName) => {
                     const jobCount = countForJob(summary, functionId, jobName);
+                    const jobSelected =
+                      selectedJob?.functionId === functionId &&
+                      selectedJob.jobName === jobName;
                     return (
-                      <PhoneJobLink
-                        count={jobCount}
-                        functionId={functionId}
-                        jobName={jobName}
-                        key={jobName}
-                        whatsappChannelId={whatsAppChannelId}
+                      <div className="company-map-phone-job-row" key={jobName}>
+                        <PhoneJobLink
+                          count={jobCount}
+                          functionId={functionId}
+                          jobName={jobName}
+                          whatsappChannelId={whatsAppChannelId}
+                        >
+                          <span className="company-map-phone-job">
+                            <span className="company-map-phone-job-disc">
+                              <LeadAvatar
+                                jobName={jobName}
+                                members={members}
+                                profiles={profiles}
+                                size="job"
+                                slot={slot}
+                              />
+                              {jobCount > 0 ? (
+                                <span
+                                  aria-hidden="true"
+                                  className="company-map-needs-badge"
+                                  data-testid={`cofounder-map-phone-job-needs-${functionId}-${jobName.toLowerCase().replaceAll(" ", "-")}`}
+                                >
+                                  {jobCount}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span data-built="true">{jobName}</span>
+                            <span
+                              aria-hidden="true"
+                              className="company-map-phone-job-arrow"
+                            >
+                              ›
+                            </span>
+                          </span>
+                        </PhoneJobLink>
+                        <button
+                          aria-expanded={jobSelected}
+                          className="company-map-phone-job-spot-toggle"
+                          data-testid={`cofounder-map-phone-job-spot-${functionId}-${jobName.toLowerCase().replaceAll(" ", "-")}`}
+                          onClick={() =>
+                            setSelectedJob(
+                              jobSelected ? null : { functionId, jobName },
+                            )
+                          }
+                          type="button"
+                        >
+                          Who does this?
+                        </button>
+                        {jobSelected ? (
+                          <JobAssignmentSpot
+                            functionId={functionId}
+                            jobName={jobName}
+                            presentation="inline"
+                          />
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {ownJobs.map((job) => {
+                    const member = members.find(
+                      (candidate) =>
+                        candidate.pubkey.toLowerCase() ===
+                        job.assigneePubkey?.toLowerCase(),
+                    );
+                    const agentName =
+                      member?.managedAgent?.name?.trim() ||
+                      member?.fallbackName?.trim() ||
+                      job.name ||
+                      "Company agent";
+                    return (
+                      <button
+                        aria-label={`${job.name}. Open ${agentName}'s chat.`}
+                        className="company-map-job-link"
+                        data-testid={`cofounder-map-phone-own-job-${functionId}-${job.jobId}`}
+                        key={job.jobId}
+                        onClick={() => {
+                          if (!job.assigneePubkey) return;
+                          setActivePart(null);
+                          setSelectedJob(null);
+                          void onOpenHeadChat(functionId, job.assigneePubkey);
+                        }}
+                        type="button"
                       >
                         <span className="company-map-phone-job">
                           <span className="company-map-phone-job-disc">
-                            <LeadAvatar
-                              jobName={jobName}
-                              members={members}
+                            <PersonAvatar
+                              className="company-map-phone-job-avatar"
+                              member={member}
+                              name={agentName}
                               profiles={profiles}
-                              size="job"
-                              slot={slot}
                             />
-                            {jobCount > 0 ? (
-                              <span
-                                aria-hidden="true"
-                                className="company-map-needs-badge"
-                                data-testid={`cofounder-map-phone-job-needs-${functionId}-${jobName.toLowerCase().replaceAll(" ", "-")}`}
-                              >
-                                {jobCount}
-                              </span>
-                            ) : null}
                           </span>
-                          <span data-built="true">{jobName}</span>
+                          <span>{job.name}</span>
                           <span
                             aria-hidden="true"
                             className="company-map-phone-job-arrow"
@@ -681,7 +798,7 @@ export function CompanyMapPhone({
                             ›
                           </span>
                         </span>
-                      </PhoneJobLink>
+                      </button>
                     );
                   })}
                 </div>
@@ -696,11 +813,13 @@ export function CompanyMapPhone({
         members={members}
         onClose={() => setActivePart(null)}
         onHireHead={onHireHead}
+        onHireAgent={onHireAgent}
         onRetryPrebuiltHireStart={onRetryPrebuiltHireStart}
         ownerName={ownerName}
         profiles={profiles}
         recentPrebuiltHires={recentPrebuiltHires}
         prebuiltHireStartups={prebuiltHireStartups}
+        companyJobHeads={companyJobHeads}
         slots={slots}
         summary={summary}
       />

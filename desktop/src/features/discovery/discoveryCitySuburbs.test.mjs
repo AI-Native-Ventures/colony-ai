@@ -254,14 +254,21 @@ test("the whole city runs out: the search goes on suburb by suburb, each word th
   // The card: where it searched, and the one question left.
   assert.equal(ended.suburbsSearched, SUBURBS.length);
   assert.deepEqual(ended.suburbsLeft, []);
-  assert.deepEqual(
-    ended.nearbyAreasLeft,
-    [KEMPTON],
-    "Sandton was offered as nearby, but it is a suburb and already searched",
+  assert.deepEqual(ended.nearbyAreasLeft, [
+    "Marshalltown, Gauteng, South Africa",
+    "Fairview, Gauteng, South Africa",
+    "Hillbrow, Gauteng, South Africa",
+    "Selby, Gauteng, South Africa",
+    "Johannesburg CBD, Gauteng, South Africa",
+    "Newtown, Gauteng, South Africa",
+  ]);
+  assert.ok(
+    !ended.nearbyAreasLeft.includes(SANDTON),
+    "the curated Sandton suburb was searched before nearby areas",
   );
   assert.equal(
     runDescription(ended),
-    "Johannesburg and its suburbs have no more. Find more in Kempton Park?",
+    "Johannesburg and its suburbs have no more. Find more in Marshalltown, Fairview and 4 more nearby areas?",
   );
   assert.equal(canFindMore(ended), true);
   const saved = parseStoredState(storageMap.get("test-key") ?? null);
@@ -376,8 +383,8 @@ test("a search with businesses everywhere stops at the page cap, however many ye
   assert.equal(done.endReason, "approved_budget");
   assert.equal(
     done.endNote,
-    `This search reached its limit of ${MAX_PAGES} pages. Search a nearby area or use another business type.`,
+    `This search round reached its limit of ${MAX_PAGES} pages. Find more starts another round.`,
   );
   assert.equal(controller.getContinuation().state, "unavailable");
-  assert.equal(canFindMore(done), false);
+  assert.equal(canFindMore(done), true);
 });

@@ -15,9 +15,10 @@ import {
 } from "@/shared/ui/dialog";
 
 import type { FunctionId } from "../cofounderRecords";
-import { FUNCTION_DETAILS } from "../functions";
+import { FUNCTION_DETAILS, FUNCTION_ORDER } from "../functions";
 import { prebuiltAgentAvatarDataUrl } from "../prebuiltAgentAvatar";
 import type { PrebuiltAgent } from "../prebuiltAgents";
+import type { OwnAgentDraft } from "../ownAgentJobs";
 
 type Choice = {
   effortLevel: string;
@@ -39,9 +40,12 @@ type PrebuiltHeadHireDialogFormProps = {
   inheritedEnvVars: Record<string, string>;
   inheritedProvider: string;
   isOwner: boolean;
+  managerCopy: string;
+  ownAgentDraft: OwnAgentDraft | null;
   modelRequired: boolean;
   onEffortChange: (effortLevel: string) => void;
   onModelChange: (modelId: string) => void;
+  onOwnAgentDraftChange?: (draft: OwnAgentDraft) => void;
   onOpenChange: (open: boolean) => void;
   onOptions: (
     runtimeId: string,
@@ -108,9 +112,12 @@ export function PrebuiltHeadHireDialogForm({
   inheritedEnvVars,
   inheritedProvider,
   isOwner,
+  managerCopy,
+  ownAgentDraft,
   modelRequired,
   onEffortChange,
   onModelChange,
+  onOwnAgentDraftChange,
   onOpenChange,
   onOptions,
   onRetry,
@@ -141,46 +148,124 @@ export function PrebuiltHeadHireDialogForm({
           </p>
           <DialogTitle className="mt-1">{agent.name}</DialogTitle>
           <DialogDescription id="prebuilt-hire-description">
-            Scout hands {FUNCTION_DETAILS[functionId].name} over the moment you
-            hire.
+            {managerCopy}
           </DialogDescription>
         </div>
+
+        {ownAgentDraft ? (
+          <section className="grid gap-3 rounded-xl border border-border bg-muted/30 p-4">
+            <label
+              className="grid gap-1.5 text-sm font-bold"
+              htmlFor="own-agent-name"
+            >
+              Name
+              <input
+                autoComplete="off"
+                className="h-11 rounded-xl border border-input bg-background px-3 text-sm font-medium"
+                data-testid="own-agent-name"
+                disabled={!isOwner || submitting}
+                id="own-agent-name"
+                maxLength={40}
+                onChange={(event) =>
+                  onOwnAgentDraftChange?.({
+                    ...ownAgentDraft,
+                    name: event.currentTarget.value,
+                  })
+                }
+                required
+                value={ownAgentDraft.name}
+              />
+            </label>
+            <label
+              className="grid gap-1.5 text-sm font-bold"
+              htmlFor="own-agent-description"
+            >
+              What it does
+              <textarea
+                className="min-h-20 resize-y rounded-xl border border-input bg-background px-3 py-2 text-sm font-medium"
+                data-testid="own-agent-description"
+                disabled={!isOwner || submitting}
+                id="own-agent-description"
+                onChange={(event) =>
+                  onOwnAgentDraftChange?.({
+                    ...ownAgentDraft,
+                    description: event.currentTarget.value,
+                  })
+                }
+                required
+                rows={2}
+                value={ownAgentDraft.description}
+              />
+            </label>
+            <label
+              className="grid gap-1.5 text-sm font-bold"
+              htmlFor="own-agent-department"
+            >
+              Department
+              <select
+                className="h-11 rounded-xl border border-input bg-background px-3 text-sm font-medium"
+                data-testid="own-agent-department"
+                disabled={!isOwner || submitting}
+                id="own-agent-department"
+                onChange={(event) =>
+                  onOwnAgentDraftChange?.({
+                    ...ownAgentDraft,
+                    functionId: event.currentTarget.value as FunctionId,
+                  })
+                }
+                value={ownAgentDraft.functionId}
+              >
+                {FUNCTION_ORDER.map((candidate) => (
+                  <option key={candidate} value={candidate}>
+                    {FUNCTION_DETAILS[candidate].name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </section>
+        ) : null}
 
         <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/30 p-3">
           <EmployeeAvatar
             className="size-11 rounded-full"
             instance={prebuiltAgentAvatarDataUrl(agent)}
             name={agent.name}
-            role={`Head of ${FUNCTION_DETAILS[functionId].name}`}
+            role={agent.job ?? `Head of ${FUNCTION_DETAILS[functionId].name}`}
           />
           <div>
             <p className="text-sm font-extrabold">{agent.name}</p>
-            <p className="text-xs text-muted-foreground">Pre-built agent.</p>
+            <p className="text-xs text-muted-foreground">
+              {ownAgentDraft
+                ? `Works in ${FUNCTION_DETAILS[functionId].name}.`
+                : "Pre-built agent."}
+            </p>
           </div>
         </div>
 
-        <section className="rounded-xl border border-border bg-muted/30 p-4">
-          <div>
-            <p className="text-2xs font-extrabold uppercase tracking-[0.12em] text-muted-foreground">
-              What it does
-            </p>
-            <ul className="mt-2 grid list-disc gap-1 pl-5 text-sm text-muted-foreground">
-              {agent.does.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </div>
-          <div className="mt-4 border-t border-border pt-4">
-            <p className="text-2xs font-extrabold uppercase tracking-[0.12em] text-muted-foreground">
-              What it asks of you
-            </p>
-            <ul className="mt-2 grid list-disc gap-1 pl-5 text-sm text-muted-foreground">
-              {agent.asks.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </div>
-        </section>
+        {!ownAgentDraft ? (
+          <section className="rounded-xl border border-border bg-muted/30 p-4">
+            <div>
+              <p className="text-2xs font-extrabold uppercase tracking-[0.12em] text-muted-foreground">
+                What it does
+              </p>
+              <ul className="mt-2 grid list-disc gap-1 pl-5 text-sm text-muted-foreground">
+                {agent.does.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="mt-4 border-t border-border pt-4">
+              <p className="text-2xs font-extrabold uppercase tracking-[0.12em] text-muted-foreground">
+                What it asks of you
+              </p>
+              <ul className="mt-2 grid list-disc gap-1 pl-5 text-sm text-muted-foreground">
+                {agent.asks.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          </section>
+        ) : null}
 
         {runtimes.map((runtime) => (
           <WorkerModelProbe

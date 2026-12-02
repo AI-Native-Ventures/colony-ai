@@ -18,6 +18,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { canFindMore, runDescription } from "./CampaignHelpers.ts";
 import { parseStoredState } from "./discoveryCampaignStore.ts";
 import { createDiscoveryController } from "./realDiscoveryProvider.ts";
 
@@ -140,6 +141,7 @@ function harness(options = {}) {
     resolveContext: async () => context,
     search: async (request) => {
       log.searches.push(request);
+      if (options.search) return options.search(request);
       return maps(request, options.listed);
     },
     prospectId: async (candidate) => `id-${candidate.placeId}`,
@@ -233,7 +235,7 @@ test("one page of businesses already found does not end a word that has new ones
   );
 });
 
-test("when every word runs out before the target the search ends honestly, each word asked once", async () => {
+test("after province-wide words run out the campaign searches towns within its approved budget", async () => {
   const listed = {
     "furniture upholstery repair": range("A", 1, 12),
     upholsterers: [...range("A", 1, 12), ...range("U", 1, 5)],
@@ -246,24 +248,66 @@ test("when every word runs out before the target the search ends honestly, each 
   await controller.whenIdle();
   const done = controller.getCurrent();
   assert.equal(done.status, "complete");
-  assert.equal(done.count, 12 + 5 + 9);
-  assert.equal(done.endReason, "provider_end");
-  assert.deepEqual(wordsAsked(log), [
+  assert.ok(done.count < done.target);
+  assert.equal(done.endReason, "approved_budget");
+  assert.deepEqual(wordsAsked(log).slice(0, 5), [
     "Furniture Upholstery Repair",
     "upholsterers",
     "furniture reupholstery",
     "furniture repairers",
     "furniture restoration",
   ]);
-  assert.deepEqual(
-    log.searches.map((request) => `${request.query} @${request.skip}`),
-    [
-      "Furniture Upholstery Repair @0",
-      "upholsterers @0",
-      "furniture reupholstery @0",
-      "furniture repairers @0",
-      "furniture restoration @0",
-    ],
-    "five short lists are five requests: none asked twice, none asked ahead",
+  assert.ok(
+    log.searches.some(
+      (request) => request.location === "Johannesburg, Gauteng, South Africa",
+    ),
+    "the campaign enters the province's first town after its broad words run out",
   );
+  assert.ok(done.suburbsLeft.length > 0, "unsearched province areas remain");
+  assert.doesNotMatch(runDescription(done), /Gauteng has no more/);
+});
+
+test("the owner's Gauteng campaign at 82 of 1,000 offers an unsearched real town first", async () => {
+  const provinceResults = {
+    "furniture upholstery repair": range("A", 1, 40),
+    upholsterers: range("B", 1, 22),
+    "furniture reupholstery": range("C", 1, 20),
+    "furniture repairers": [],
+    "furniture restoration": [],
+  };
+  const { controller, log } = harness({
+    search: (request) => {
+      const response =
+        request.location === GAUTENG
+          ? page(
+              provinceResults[request.query.toLowerCase()] ?? [],
+              request.skip,
+            )
+          : page([], request.skip);
+      return { ...response, estimatedCostUsd: 0.6 };
+    },
+  });
+  const started = await controller.start({ ...INPUT, target: 1_000 });
+  await controller.whenIdle();
+
+  const done = controller.getCurrent();
+  assert.equal(done.id, started.id);
+  assert.equal(done.status, "complete");
+  assert.equal(done.count, 82);
+  assert.equal(done.target, 1_000);
+  assert.equal(done.endReason, "approved_budget");
+  assert.equal(canFindMore(done), true);
+
+  const continuation = controller.getContinuationFor(done.id, 100);
+  assert.equal(continuation.state, "ready");
+  assert.equal(
+    continuation.nextAreas[0],
+    "Johannesburg, Gauteng, South Africa",
+  );
+  assert.ok(
+    !done.areasSearched.includes(continuation.nextAreas[0]),
+    "the first real Gauteng place has not already been searched",
+  );
+  assert.equal(done.pagesFetched, 5);
+  assert.ok(log.searches.every((request) => request.location === GAUTENG));
 });

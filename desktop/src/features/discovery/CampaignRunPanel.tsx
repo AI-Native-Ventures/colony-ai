@@ -40,6 +40,7 @@ export function CampaignRunPanel({
   onNewSearch,
   onOpenDetails,
   onOpenSettings,
+  showFindMore = true,
   showHeading = true,
 }: {
   campaign: DiscoveryCampaign;
@@ -49,6 +50,8 @@ export function CampaignRunPanel({
   onNewSearch: () => void;
   onOpenDetails: () => void;
   onOpenSettings: () => void;
+  /** Group summaries do not have one campaign to continue. */
+  showFindMore?: boolean;
   /** A local multi-city group supplies its own shared heading. */
   showHeading?: boolean;
 }) {
@@ -168,7 +171,7 @@ export function CampaignRunPanel({
               </button>
             ) : (
               <>
-                {canFindMore(campaign) ? (
+                {showFindMore && canFindMore(campaign) ? (
                   <button
                     className="c3d-btn c3d-btn--ink c3d-btn--md"
                     onClick={onFindMore}
@@ -202,7 +205,10 @@ export function CampaignRunPanel({
           <span>
             <PinGlyph /> {searchedAreasLabel(campaign)}
           </span>
-          <span>{campaign.count} prospects</span>
+          <span className="!text-xs">
+            {campaign.count.toLocaleString()} of{" "}
+            {campaign.target.toLocaleString()} found
+          </span>
           <span>
             Search cost ·{" "}
             {formatCustomerPrice(newProspectsCostUsd(campaign.count))} of{" "}

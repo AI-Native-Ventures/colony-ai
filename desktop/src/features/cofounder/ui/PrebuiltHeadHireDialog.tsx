@@ -51,14 +51,13 @@ import {
 } from "@/features/company-hiring/ui/hireConfigureModels";
 
 import type { FunctionId } from "../cofounderRecords";
+import { FUNCTION_DETAILS } from "../functions";
 import {
   materializePrebuiltAgent,
   prebuiltHeadForFunction,
 } from "../prebuiltAgents";
-import {
-  findRecoverablePrebuiltHire,
-  isPrebuiltHeadHireForFunction,
-} from "../prebuiltHireRecovery";
+import type { PrebuiltAgent } from "../prebuiltAgents";
+import { isPrebuiltHeadHireForFunction } from "../prebuiltHireRecovery";
 import { materializePersonaAndReadHireHead } from "../prebuiltHireParallel";
 import {
   claimPrebuiltHireRun,
@@ -73,6 +72,7 @@ import {
   buildPrebuiltHireCreateAction,
   buildPrebuiltHireDenyAction,
   buildPrebuiltHireProposal,
+  buildPrebuiltJobHireSetAction,
   buildPrebuiltSlotHireSetAction,
   prebuiltFirstMessageText,
   prebuiltHireIntroductionMarker,
@@ -81,10 +81,14 @@ import {
 } from "../prebuiltHireModels";
 import { prebuiltAgentAvatarDataUrl } from "../prebuiltAgentAvatar";
 import {
+  companyJobHeadsQueryKey,
+  fetchCompanyJobHireIntent,
+  useJobAssignmentCapability,
+  usePublishCompanyJobAction,
+} from "../jobAssignments";
+import {
   clearPrebuiltHireStartup,
   clearPrebuiltHireProgress,
-  readPrebuiltHireChoice,
-  readPrebuiltHireProgress,
   writePrebuiltHireCompletion,
   writePrebuiltHireChoice,
   writePrebuiltHireProgress,
@@ -96,19 +100,19 @@ import type {
   PrebuiltHireStartup,
 } from "../prebuiltHireStorage";
 import { PrebuiltHeadHireDialogForm } from "./PrebuiltHeadHireDialogForm";
+import { sameProposal } from "./prebuiltHireDialogHelpers";
+import {
+  type ChoiceDraft,
+  usePrebuiltHireRecovery,
+} from "./usePrebuiltHireRecovery";
+import { ownAgentDraftIsReady } from "../ownAgentJobs";
+import type { OwnAgentDraft } from "../ownAgentJobs";
 
 type ModelChoice = {
   runtimeId: string;
   providerId: string;
   modelId: string;
   label: string;
-};
-
-type ChoiceDraft = {
-  runtimeId: string;
-  providerId: string;
-  modelId: string;
-  effortLevel: string;
 };
 
 type HireRecoveryState =
@@ -151,9 +155,15 @@ function errorText(error: unknown) {
 }
 
 export function PrebuiltHeadHireDialog({
+  agent: agentOverride = null,
   autoFinishHireId = null,
   defaultChannelId,
   functionId,
+  jobId = null,
+  managerName = null,
+  ownAgentDraft = null,
+  onOwnAgentDraftChange,
+  whatsappOutreachChannelId = null,
   managerPubkey,
   onAgentStartupStatus,
   onCompleted,
@@ -161,12 +171,20 @@ export function PrebuiltHeadHireDialog({
   open,
   ownerName,
 }: {
+  /** A prebuilt specialist or owner-defined agent reuses the same hire path. */
+  agent?: PrebuiltAgent | null;
   autoFinishHireId?: string | null;
   defaultChannelId?: string | null;
   functionId: FunctionId | null;
+  jobId?: string | null;
+  managerName?: string | null;
+  ownAgentDraft?: OwnAgentDraft | null;
+  onOwnAgentDraftChange?: (draft: OwnAgentDraft) => void;
+  whatsappOutreachChannelId?: string | null;
   managerPubkey?: string | null;
   onAgentStartupStatus?: (
     functionId: FunctionId,
+    jobId: string | null,
     status: PrebuiltHireStartup | null,
   ) => void;
   onCompleted: (completion: PrebuiltHireCompletion | null) => void;
@@ -189,6 +207,8 @@ export function PrebuiltHeadHireDialog({
   const openDm = useOpenDmMutation();
   const accessQuery = useCompanyAccessQuery(communityId);
   const publishAccessAction = usePublishAccessAction();
+  const jobAssignmentCapability = useJobAssignmentCapability();
+  const publishJobAction = usePublishCompanyJobAction();
   const hireAction = useCompanyHireActionMutation();
   const [choice, setChoice] = React.useState<ChoiceDraft>(EMPTY_CHOICE);
   const [channelId, setChannelId] = React.useState("");
@@ -203,7 +223,9 @@ export function PrebuiltHeadHireDialog({
   const submittingRef = React.useRef(false);
   const autoFinishAttemptedRef = React.useRef<string | null>(null);
   const finishHireRef = React.useRef<(() => void) | null>(null);
-  const agent = functionId ? prebuiltHeadForFunction(functionId) : null;
+  const agent =
+    agentOverride ?? (functionId ? prebuiltHeadForFunction(functionId) : null);
+  const isJobHire = Boolean(jobId && agent?.job);
   const headQuery = useCompanyHireHeadQuery(progress?.hireId ?? null);
   const agentDefaults = useAgentDialogDefaults({
     open,
@@ -290,7 +312,9 @@ export function PrebuiltHeadHireDialog({
   const selectionReady = Boolean(
     selectedRuntime &&
       selectedModel &&
+      (!ownAgentDraft || ownAgentDraftIsReady(ownAgentDraft)) &&
       (recoveryState === "ready" || recoveryState === "employee_removed") &&
+      (!isJobHire || jobAssignmentCapability.data === true) &&
       (!requiresEffort || effortOptions.includes(choice.effortLevel)) &&
       validChannels.some((channel) => channel.id === channelId),
   );
@@ -318,205 +342,40 @@ export function PrebuiltHeadHireDialog({
     [effortOptions],
   );
 
-  React.useEffect(() => {
-    if (!open || !communityId || !functionId) return;
-    const savedProgress = readPrebuiltHireProgress(communityId, functionId);
-    const savedChoice = readPrebuiltHireChoice(communityId) ?? null;
-    const preferredChoice = savedProgress?.choice ?? savedChoice;
-    setProgress(savedProgress);
-    // Saved browser state is only a recovery hint. Keep the action disabled
-    // until its current relay head and local employee state are checked.
-    setRecoveryState("checking");
-    setHasSavedChoice(savedChoice !== null);
-    setChoice(
-      preferredChoice
-        ? {
-            runtimeId: preferredChoice.runtimeId,
-            providerId: preferredChoice.providerId,
-            modelId: preferredChoice.modelId,
-            effortLevel: preferredChoice.effortLevel ?? "",
-          }
-        : EMPTY_CHOICE,
-    );
-    setChannelId(
-      savedProgress?.introductionChannelId ?? defaultChannelId ?? "",
-    );
-    setFailure(null);
-  }, [communityId, defaultChannelId, functionId, open]);
-
-  React.useEffect(() => {
-    if (
-      !open ||
-      !communityId ||
-      !functionId ||
-      !agent ||
-      progress ||
-      recoveryState !== "checking"
-    ) {
-      return;
-    }
-    if (accessQuery.isPending || managedAgentsQuery.isPending) return;
-    if (accessQuery.isError || managedAgentsQuery.isError) {
-      setRecoveryState("failed");
-      setFailure(
-        "Colony could not check for an unfinished hire, so it will not start another one. Close this and try again.",
-      );
-      return;
-    }
-    let cancelled = false;
-    const recover = async () => {
-      try {
-        const recovered = await findRecoverablePrebuiltHire(
-          accessQuery.data?.slotHires ?? [],
-          functionId,
-          fetchCurrentCompanyHireHead,
-        );
-        if (cancelled) return;
-        if (!recovered) {
-          setRecoveryState("ready");
-          return;
-        }
-        const proposal = recovered.head.head.proposal;
-        if (!proposal.modelId) {
-          setRecoveryState("failed");
-          setFailure(
-            "This unfinished hire has no model selected. Choose a model before hiring. Colony will not create another agent without one.",
-          );
-          return;
-        }
-        const savedChoice = readPrebuiltHireChoice(communityId);
-        const preservedEffort =
-          savedChoice?.runtimeId === proposal.runtimeId &&
-          savedChoice.providerId === (proposal.providerId ?? "") &&
-          savedChoice.modelId === proposal.modelId
-            ? savedChoice.effortLevel
-            : undefined;
-        const recoveredChoice: PrebuiltHireChoice = {
-          runtimeId: proposal.runtimeId,
-          providerId: proposal.providerId ?? "",
-          modelId: proposal.modelId,
-          ...(preservedEffort ? { effortLevel: preservedEffort } : {}),
-        };
-        const recoveredProgress: PrebuiltHireProgress = {
-          hireId: proposal.hireId,
-          functionId,
-          agentId: agent.id,
-          introductionChannelId: proposal.introductionChannelId,
-          choice: recoveredChoice,
-          ...(recovered.head.head.employeePubkey
-            ? { employeePubkey: recovered.head.head.employeePubkey }
-            : {}),
-        };
-        writePrebuiltHireChoice(communityId, recoveredChoice);
-        writePrebuiltHireProgress(communityId, recoveredProgress);
-        setChoice({
-          ...recoveredChoice,
-          effortLevel: recoveredChoice.effortLevel ?? "",
-        });
-        setChannelId(proposal.introductionChannelId);
-        setHasSavedChoice(true);
-        setProgress(recoveredProgress);
-        const attachedEmployee = recovered.head.head.employeePubkey;
-        const hasLocalEmployee = Boolean(
-          attachedEmployee &&
-            managedAgentsQuery.data?.some(
-              (candidate) =>
-                candidate.pubkey.toLowerCase() ===
-                attachedEmployee.toLowerCase(),
-            ),
-        );
-        setRecoveryState(
-          recovered.head.head.status === "approved" &&
-            attachedEmployee &&
-            !hasLocalEmployee
-            ? "employee_removed"
-            : "ready",
-        );
-      } catch {
-        if (cancelled) return;
-        setRecoveryState("failed");
-        setFailure(
-          "Colony found an unfinished hire but could not read it, so it will not start another one. Close this and try again.",
-        );
-      }
-    };
-    void recover();
-    return () => {
-      cancelled = true;
-    };
-  }, [
+  usePrebuiltHireRecovery({
+    accessQuery: {
+      data: accessQuery.data,
+      isError: accessQuery.isError,
+      isPending: accessQuery.isPending,
+    },
     agent,
-    accessQuery.data?.slotHires,
-    accessQuery.isError,
-    accessQuery.isPending,
     communityId,
+    defaultChannelId,
+    emptyChoice: EMPTY_CHOICE,
     functionId,
-    managedAgentsQuery.data,
-    managedAgentsQuery.isError,
-    managedAgentsQuery.isPending,
-    open,
-    progress,
-    recoveryState,
-  ]);
-
-  React.useEffect(() => {
-    if (!open || !progress || submitting) return;
-    if (headQuery.isPending || managedAgentsQuery.isPending) return;
-    if (headQuery.isError) {
-      if (recoveryState === "checking") {
-        setRecoveryState("failed");
-        setFailure(
-          "Colony found an unfinished hire but could not read it, so it will not start another one. Close this and try again.",
-        );
-      }
-      return;
-    }
-    if (!headQuery.data) {
-      // A previous window can stop after writing its local progress but before
-      // its first relay create. That is still resumable, including the
-      // Operations persona-only interruption.
-      if (recoveryState === "checking") setRecoveryState("ready");
-      return;
-    }
-    if (managedAgentsQuery.isError) {
-      setRecoveryState("failed");
-      setFailure(
-        "Colony could not check this employee on this Mac. Close this and try again.",
-      );
-      return;
-    }
-    const attachedEmployee = headQuery.data.head.employeePubkey;
-    const hasLocalEmployee = Boolean(
-      attachedEmployee &&
-        managedAgentsQuery.data?.some(
-          (candidate) =>
-            candidate.pubkey.toLowerCase() === attachedEmployee.toLowerCase(),
-        ),
-    );
-    if (
-      headQuery.data.head.status === "approved" &&
-      attachedEmployee &&
-      !hasLocalEmployee
-    ) {
-      setRecoveryState("employee_removed");
-    } else if (
-      recoveryState === "checking" ||
-      recoveryState === "employee_removed"
-    ) {
-      setRecoveryState("ready");
-    }
-  }, [
-    headQuery.data,
-    headQuery.isError,
-    headQuery.isPending,
-    managedAgentsQuery.data,
-    managedAgentsQuery.isError,
-    managedAgentsQuery.isPending,
+    headQuery: {
+      data: headQuery.data,
+      isError: headQuery.isError,
+      isPending: headQuery.isPending,
+    },
+    isJobHire,
+    jobId,
+    managedAgentsQuery: {
+      data: managedAgentsQuery.data,
+      isError: managedAgentsQuery.isError,
+      isPending: managedAgentsQuery.isPending,
+    },
+    onChoiceChange: setChoice,
+    onChannelChange: setChannelId,
+    onFailureChange: setFailure,
+    onHasSavedChoiceChange: setHasSavedChoice,
+    onProgressChange: setProgress,
+    onRecoveryStateChange: setRecoveryState,
     open,
     progress,
     recoveryState,
     submitting,
-  ]);
+  });
 
   React.useEffect(() => {
     if (!open) return;
@@ -611,6 +470,43 @@ export function PrebuiltHeadHireDialog({
     [accessQuery, publishAccessAction],
   );
 
+  const ensureJobIntent = React.useCallback(
+    async (
+      hireId: string,
+      selectedFunctionId: FunctionId,
+      selectedJobId: string,
+    ) => {
+      const current = await fetchCompanyJobHireIntent(hireId);
+      if (
+        current?.functionId === selectedFunctionId &&
+        current.jobId === selectedJobId
+      ) {
+        return;
+      }
+      if (current) {
+        throw new Error("This saved hire belongs to a different company job.");
+      }
+      await publishJobAction.mutateAsync(
+        buildPrebuiltJobHireSetAction({
+          functionId: selectedFunctionId,
+          hireId,
+          jobId: selectedJobId,
+          ...(ownAgentDraft?.jobId === selectedJobId
+            ? { jobName: ownAgentDraft.name.trim() }
+            : {}),
+        }),
+      );
+      const confirmed = await fetchCompanyJobHireIntent(hireId);
+      if (
+        confirmed?.functionId !== selectedFunctionId ||
+        confirmed.jobId !== selectedJobId
+      ) {
+        throw new Error("The relay did not reserve this job. Try again.");
+      }
+    },
+    [ownAgentDraft, publishJobAction],
+  );
+
   const finishHire = async () => {
     if (
       submittingRef.current ||
@@ -619,7 +515,8 @@ export function PrebuiltHeadHireDialog({
       !communityId ||
       !relayUrl ||
       !identityQuery.data?.pubkey ||
-      !isOwner
+      !isOwner ||
+      (isJobHire && jobAssignmentCapability.data !== true)
     ) {
       return;
     }
@@ -693,7 +590,11 @@ export function PrebuiltHeadHireDialog({
             "The earlier hire changed before Colony could replace it. Close this and try again.",
           );
         }
-        clearPrebuiltHireProgress(communityId, progress.functionId);
+        clearPrebuiltHireProgress(
+          communityId,
+          progress.functionId,
+          progress.jobId,
+        );
         removeHireDraft(relayUrl, progress.hireId);
         setProgress(null);
         setRecoveryState("ready");
@@ -705,6 +606,7 @@ export function PrebuiltHeadHireDialog({
         hireId,
         functionId,
         agentId: agent.id,
+        ...(jobId ? { jobId } : {}),
         introductionChannelId: channelId,
         choice: selectedChoice,
         ...(resumedProgress?.employeePubkey
@@ -757,15 +659,19 @@ export function PrebuiltHeadHireDialog({
       });
 
       let current = initialHead;
+      const matchesHire = (record: CompanyHireHeadRecord | null) =>
+        isJobHire
+          ? sameProposal(record, hireId, agent)
+          : isPrebuiltHeadHireForFunction(record, hireId, functionId);
       assertCurrentRun();
       if (!current) {
         current = await publishAndConfirm(
           buildPrebuiltHireCreateAction(proposal),
-          (record) => isPrebuiltHeadHireForFunction(record, hireId, functionId),
+          matchesHire,
         );
       }
       assertCurrentRun();
-      if (!isPrebuiltHeadHireForFunction(current, hireId, functionId)) {
+      if (!matchesHire(current)) {
         throw new Error(
           "A different hire already uses this saved recovery record.",
         );
@@ -780,7 +686,11 @@ export function PrebuiltHeadHireDialog({
         current.head.status === "awaiting_founder"
       ) {
         assertCurrentRun();
-        await ensureSlotIntent(hireId, functionId);
+        if (isJobHire && jobId) {
+          await ensureJobIntent(hireId, functionId, jobId);
+        } else {
+          await ensureSlotIntent(hireId, functionId);
+        }
         assertCurrentRun();
         current = await publishAndConfirm(
           buildPrebuiltHireApproveAction({
@@ -884,6 +794,19 @@ export function PrebuiltHeadHireDialog({
           writePrebuiltHireProgress(communityId, flow);
           setProgress(flow);
         }
+        if (
+          ownAgentDraft &&
+          whatsappOutreachChannelId &&
+          whatsappOutreachChannelId !== introductionChannelId
+        ) {
+          assertCurrentRun();
+          await attachManagedAgentToChannel(whatsappOutreachChannelId, {
+            agent: managedAgent,
+            role: "bot",
+            ensureRunning: false,
+          });
+          assertCurrentRun();
+        }
         assertCurrentRun();
         let startWasDetached = false;
         await attachManagedAgentToChannel(introductionChannelId, {
@@ -902,15 +825,17 @@ export function PrebuiltHeadHireDialog({
             employeePubkey,
             functionId,
             hireId,
-            onStatus: (status) => onAgentStartupStatus?.(functionId, status),
+            jobId: flow.jobId,
+            onStatus: (status) =>
+              onAgentStartupStatus?.(functionId, flow.jobId ?? null, status),
             relayUrl,
             signerPubkey: identityQuery.data.pubkey,
           });
         } else {
           // Recovery can find an employee that is already running. A former
           // failed-start notice is no longer true once that path succeeds.
-          clearPrebuiltHireStartup(communityId, functionId);
-          onAgentStartupStatus?.(functionId, null);
+          clearPrebuiltHireStartup(communityId, functionId, flow.jobId);
+          onAgentStartupStatus?.(functionId, flow.jobId ?? null, null);
         }
         if (!flow.introductionEventId) {
           assertCurrentRun();
@@ -1004,6 +929,7 @@ export function PrebuiltHeadHireDialog({
           ? {
               hireId: flow.hireId,
               functionId: flow.functionId,
+              ...(flow.jobId ? { jobId: flow.jobId } : {}),
               agentId: flow.agentId,
               employeePubkey: flow.employeePubkey,
               directChannelId: flow.directChannelId,
@@ -1013,7 +939,7 @@ export function PrebuiltHeadHireDialog({
           : null;
       assertCurrentRun();
       if (completion) writePrebuiltHireCompletion(communityId, completion);
-      clearPrebuiltHireProgress(communityId, functionId);
+      clearPrebuiltHireProgress(communityId, functionId, jobId);
       removeHireDraft(relayUrl, hireId);
       assertCurrentRun();
       // These cache refreshes must not hold the completed-hire affordance
@@ -1028,6 +954,9 @@ export function PrebuiltHeadHireDialog({
         }),
         queryClient.invalidateQueries({
           queryKey: companyAccessQueryKey(communityId, relayUrl),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: companyJobHeadsQueryKey(communityId, relayUrl),
         }),
         queryClient.invalidateQueries({ queryKey: channelsQueryKey }),
       ]);
@@ -1088,7 +1017,11 @@ export function PrebuiltHeadHireDialog({
     try {
       const current = await fetchCurrentCompanyHireHead(progress.hireId);
       if (!current || current.head.status === "denied") {
-        clearPrebuiltHireProgress(communityId, progress.functionId);
+        clearPrebuiltHireProgress(
+          communityId,
+          progress.functionId,
+          progress.jobId,
+        );
         removeHireDraft(relayUrl, progress.hireId);
         setProgress(null);
         onOpenChange(false);
@@ -1107,7 +1040,11 @@ export function PrebuiltHeadHireDialog({
         }),
         (record) => record?.head.status === "denied",
       );
-      clearPrebuiltHireProgress(communityId, progress.functionId);
+      clearPrebuiltHireProgress(
+        communityId,
+        progress.functionId,
+        progress.jobId,
+      );
       removeHireDraft(relayUrl, progress.hireId);
       setProgress(null);
       onOpenChange(false);
@@ -1128,6 +1065,8 @@ export function PrebuiltHeadHireDialog({
   return (
     <PrebuiltHeadHireDialogForm
       agent={agent}
+      ownAgentDraft={ownAgentDraft}
+      onOwnAgentDraftChange={onOwnAgentDraftChange}
       canUndoUnapprovedHire={Boolean(
         progress && headQuery.data?.head.status === "proposed",
       )}
@@ -1146,6 +1085,13 @@ export function PrebuiltHeadHireDialog({
       inheritedProvider={inheritedProvider}
       isOwner={Boolean(isOwner)}
       modelRequired={modelRequired}
+      managerCopy={
+        isJobHire
+          ? managerName
+            ? `${managerName} leads the rest of ${FUNCTION_DETAILS[functionId].name}.`
+            : `Scout leads ${FUNCTION_DETAILS[functionId].name} until you hire its head.`
+          : `Scout hands ${FUNCTION_DETAILS[functionId].name} over the moment you hire.`
+      }
       onEffortChange={(effortLevel) =>
         setChoice((current) => ({ ...current, effortLevel }))
       }
