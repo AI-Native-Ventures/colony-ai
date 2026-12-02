@@ -855,10 +855,9 @@ pub const KIND_COFOUNDER_LEAD_HEAD: u32 = 30680;
 pub const KIND_QUALIFY_OBSERVATION_HEAD: u32 = 30681;
 /// Member or agent qualification observation write, brokered by the business relay.
 pub const KIND_QUALIFY_OBSERVATION_ACTION: u32 = 47070;
-
 // Cloud agents: where a managed agent works ("This Mac" or "Cloud").
-// Contract: docs/superpowers/plans/2026-11-25-cloud-agents.md. These two numbers were
-// reserved by the outreach-lists block ("30682 to 30683 and 47071 to 47074 stay free").
+// Contract: docs/superpowers/plans/2026-11-25-cloud-agents.md. These numbers were
+// left free by the outreach-lists block and are now assigned to cloud placement.
 /// Relay-authored agent placement head (`d` = the agent's pubkey hex; one per agent).
 pub const KIND_AGENT_PLACEMENT_HEAD: u32 = 30682;
 /// Owner-signed agent placement command (flip home, retry wake, set cloud model), brokered by the relay.
@@ -880,9 +879,17 @@ pub const KIND_MONEY_CONNECTION_HEAD: u32 = 30687;
 /// Member or owned-agent money rails connection command (recipes, notice map, default).
 pub const KIND_MONEY_CONNECTION_ACTION: u32 = 47078;
 
+// Company job assignments and own-agent jobs (community-wide).
+// Agent placement owns 30682 and 47071. Money rails keeps 30688 to 30689 and
+// 47079 reserved for its next records, so company jobs use the next free pair.
+/// Relay-authored company job assignment or hire-intent head (community-wide).
+pub const KIND_COMPANY_JOB_HEAD: u32 = 30690;
+/// Member company job assignment or hire-intent write, brokered and community-wide.
+pub const KIND_COMPANY_JOB_ACTION: u32 = 47080;
+
 // Outreach lists and shared Discovery campaigns (Sales channel scope, business broker).
-// Contract: docs/outreach-lists-contract.md. 30683 and 47072 to 47074 stay free (agent placement owns 30682 and 47071);
-// money rails owns 30686, 30687, 47077 and 47078.
+// Contract: docs/outreach-lists-contract.md. 30683 and 47072 to 47074 stay free;
+// cloud placement owns 30682 and 47071; money rails owns 30686, 30687, 47077 and 47078.
 /// Relay-authored outreach list head (business channel, one per list; `d` = the list's coordinate).
 pub const KIND_OUTREACH_LIST_HEAD: u32 = 30684;
 /// Member or agent outreach list change (create, rename, add or remove leads, archive), brokered.
@@ -949,6 +956,7 @@ pub const COMPANY_RECORD_KINDS: &[u32] = &[
     KIND_LESSON_HEAD,
     KIND_COFOUNDER_HEAD,
     KIND_COMPANY_FUNCTION_HEAD,
+    KIND_COMPANY_JOB_HEAD,
     KIND_EMPLOYEE_AI_ALLOWANCE_HEAD,
     KIND_AI_SPEND_RECORD_HEAD,
     KIND_GOAL_ACTION,
@@ -968,6 +976,7 @@ pub const COMPANY_RECORD_KINDS: &[u32] = &[
     KIND_LESSON_ACTION,
     KIND_COFOUNDER_ACTION,
     KIND_COMPANY_FUNCTION_ACTION,
+    KIND_COMPANY_JOB_ACTION,
     KIND_EMPLOYEE_AI_ALLOWANCE_ACTION,
     KIND_AI_SPEND_RECORD_ACTION,
     KIND_WORKER_RUN_HEAD,
@@ -1010,6 +1019,7 @@ pub const fn is_company_command_kind(kind: u32) -> bool {
             | KIND_LESSON_ACTION
             | KIND_COFOUNDER_ACTION
             | KIND_COMPANY_FUNCTION_ACTION
+            | KIND_COMPANY_JOB_ACTION
             | KIND_EMPLOYEE_AI_ALLOWANCE_ACTION
             | KIND_AI_SPEND_RECORD_ACTION
             | KIND_WORKER_RUN_ACTION
@@ -1048,9 +1058,11 @@ pub const fn is_company_global_kind(kind: u32) -> bool {
             | KIND_LESSON_HEAD
             | KIND_COFOUNDER_HEAD
             | KIND_COMPANY_FUNCTION_HEAD
+            | KIND_COMPANY_JOB_HEAD
             | KIND_LESSON_ACTION
             | KIND_COFOUNDER_ACTION
             | KIND_COMPANY_FUNCTION_ACTION
+            | KIND_COMPANY_JOB_ACTION
             | KIND_EMPLOYEE_AI_ALLOWANCE_HEAD
             | KIND_EMPLOYEE_AI_ALLOWANCE_ACTION
             | KIND_AI_SPEND_RECORD_HEAD
@@ -1384,6 +1396,7 @@ pub const ALL_KINDS: &[u32] = &[
     KIND_LESSON_HEAD,
     KIND_COFOUNDER_HEAD,
     KIND_COMPANY_FUNCTION_HEAD,
+    KIND_COMPANY_JOB_HEAD,
     KIND_FACTORY_RUN_ACTION,
     KIND_EMPLOYEE_AI_ALLOWANCE_HEAD,
     KIND_AI_SPEND_RECORD_HEAD,
@@ -1402,6 +1415,7 @@ pub const ALL_KINDS: &[u32] = &[
     KIND_LESSON_ACTION,
     KIND_COFOUNDER_ACTION,
     KIND_COMPANY_FUNCTION_ACTION,
+    KIND_COMPANY_JOB_ACTION,
     KIND_WORKER_RUN_HEAD,
     KIND_WORKER_RUN_ACTION,
     KIND_COMPANY_ACCESS_HEAD,
@@ -1529,6 +1543,7 @@ pub const fn is_command_kind(kind: u32) -> bool {
             | KIND_LESSON_ACTION
             | KIND_COFOUNDER_ACTION
             | KIND_COMPANY_FUNCTION_ACTION
+            | KIND_COMPANY_JOB_ACTION
             | KIND_EMPLOYEE_AI_ALLOWANCE_ACTION
             | KIND_AI_SPEND_RECORD_ACTION
             | KIND_WORKER_RUN_ACTION
@@ -1594,6 +1609,7 @@ pub const fn is_relay_only_kind(kind: u32) -> bool {
             | KIND_LESSON_HEAD
             | KIND_COFOUNDER_HEAD
             | KIND_COMPANY_FUNCTION_HEAD
+            | KIND_COMPANY_JOB_HEAD
             | KIND_EMPLOYEE_AI_ALLOWANCE_HEAD
             | KIND_AI_SPEND_RECORD_HEAD
             | KIND_WORKER_RUN_HEAD
@@ -1652,6 +1668,7 @@ const _: () = assert!(is_parameterized_replaceable(KIND_AI_SPEND_RECORD_HEAD)); 
 const _: () = assert!(is_parameterized_replaceable(KIND_TOOL_PERMISSION_HEAD)); // 30646 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_COFOUNDER_HEAD)); // 30670 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_COMPANY_FUNCTION_HEAD)); // 30671 ∈ 30000–39999
+const _: () = assert!(is_parameterized_replaceable(KIND_COMPANY_JOB_HEAD)); // 30690 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_PROSPECT_HEAD)); // 30644 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_MONEY_FOLLOW_UP_HEAD)); // 30645 ∈ 30000–39999
 const _: () = assert!(is_parameterized_replaceable(KIND_WORKER_RUN_HEAD)); // 30672 ∈ 30000–39999
@@ -1838,6 +1855,7 @@ mod tests {
             (KIND_LESSON_HEAD, KIND_LESSON_ACTION),
             (KIND_COFOUNDER_HEAD, KIND_COFOUNDER_ACTION),
             (KIND_COMPANY_FUNCTION_HEAD, KIND_COMPANY_FUNCTION_ACTION),
+            (KIND_COMPANY_JOB_HEAD, KIND_COMPANY_JOB_ACTION),
             (KIND_COMPANY_ACCESS_HEAD, KIND_COMPANY_ACCESS_ACTION),
             (KIND_BRIEF_HEAD, KIND_BRIEF_ACTION),
             (KIND_ONBOARDING_HEAD, KIND_ONBOARDING_ACTION),
@@ -1851,6 +1869,14 @@ mod tests {
             assert!(is_command_kind(action));
             assert!(!is_relay_only_kind(action));
         }
+    }
+
+    #[test]
+    fn company_job_kinds_use_the_free_pair_after_cloud_and_money_rails() {
+        assert_eq!(KIND_COMPANY_JOB_HEAD, 30690);
+        assert_eq!(KIND_COMPANY_JOB_ACTION, 47080);
+        assert!(is_parameterized_replaceable(KIND_COMPANY_JOB_HEAD));
+        assert!(is_company_command_kind(KIND_COMPANY_JOB_ACTION));
     }
 
     #[test]

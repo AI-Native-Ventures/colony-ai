@@ -88,6 +88,11 @@ export function summarizeDescription(description: string | undefined): string {
 export function DiscoveryScreen() {
   const navigate = useNavigate();
   const { campaign, provider } = useDiscoveryCampaign();
+  const [runningCampaignCount, setRunningCampaignCount] = React.useState(
+    () =>
+      provider?.getCampaigns().filter(({ status }) => status === "running")
+        .length ?? 0,
+  );
   const { coordinator } = useMultiCityDiscovery(provider);
   const currentRunner = useCurrentRunner();
   const [mode, setMode] = React.useState<"businesses" | "people">("businesses");
@@ -99,6 +104,20 @@ export function DiscoveryScreen() {
   const [campaignDialogOpen, setCampaignDialogOpen] = React.useState(false);
   // The tag layer loads once when Discovery opens; the open search re-runs when it lands.
   const [tagsLoaded, setTagsLoaded] = React.useState(false);
+  React.useEffect(() => {
+    if (!provider) {
+      setRunningCampaignCount(0);
+      return;
+    }
+    const refreshRunningCampaignCount = () =>
+      setRunningCampaignCount(
+        provider.getCampaigns().filter(({ status }) => status === "running")
+          .length,
+      );
+    const unsubscribe = provider.subscribe(refreshRunningCampaignCount);
+    refreshRunningCampaignCount();
+    return unsubscribe;
+  }, [provider]);
   React.useEffect(() => {
     let live = true;
     void loadVerticalTags().then((loaded) => {
@@ -230,6 +249,16 @@ export function DiscoveryScreen() {
                   Explore a market. Find the right people. Start a conversation.
                 </p>
               </div>
+              <button
+                className="c3d-text-link"
+                onClick={() => void navigate({ to: "/discovery/campaigns" })}
+                type="button"
+              >
+                Campaigns
+                {runningCampaignCount > 0
+                  ? ` · ${runningCampaignCount.toLocaleString()} running`
+                  : null}
+              </button>
               <fieldset className="c3d-segment">
                 <legend className="sr-only">Search for</legend>
                 <button
@@ -290,12 +319,7 @@ export function DiscoveryScreen() {
             </label>
           </section>
 
-          {campaign && !compact ? (
-            <ResumeSection
-              campaign={campaign}
-              onAll={() => void navigate({ to: "/discovery/campaigns" })}
-            />
-          ) : null}
+          {campaign && !compact ? <ResumeSection campaign={campaign} /> : null}
 
           <section aria-label="Discovery catalogue" className="c3d-section">
             {mode === "businesses" ? (
@@ -440,22 +464,13 @@ function statusTone(status: DiscoveryCampaign["status"]): string {
 }
 
 /** "Pick up where you left off": the campaign the last search belongs to. */
-function ResumeSection({
-  campaign,
-  onAll,
-}: {
-  campaign: DiscoveryCampaign;
-  onAll: () => void;
-}) {
+function ResumeSection({ campaign }: { campaign: DiscoveryCampaign }) {
   return (
     <section aria-labelledby="resume-title" className="c3d-section">
       <div className="c3d-section-head">
         <h2 className="c3d-section-title" id="resume-title">
           Pick up where you left off
         </h2>
-        <button className="c3d-text-link" onClick={onAll} type="button">
-          All campaigns <span aria-hidden="true">→</span>
-        </button>
       </div>
       <a className="c3d-resume" href="#/campaign">
         <span className="c3d-resume-copy">

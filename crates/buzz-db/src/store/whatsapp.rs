@@ -2342,6 +2342,36 @@ impl Db {
         rows.iter().map(row_to_contact).collect()
     }
 
+    /// Contacts linked to any of the supplied lead ids or WhatsApp numbers, newest activity
+    /// first. `limit` is clamped so one broad lookup cannot return an unbounded history.
+    pub async fn whatsapp_list_outreach_contacts(
+        &self,
+        community: CommunityId,
+        wa_ids: &[String],
+        lead_ids: &[String],
+        limit: i64,
+    ) -> Result<Vec<WhatsappContact>> {
+        if wa_ids.is_empty() && lead_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "SELECT wa_id, display_name, lead_id, owner_pubkey, thread_root_event_id, \
+                    last_inbound_at, last_outbound_at, outbound_since_inbound, opted_out_at, \
+                    opt_out_reason, paused_at, pause_reason, retry_after, created_at, connection_id \
+             FROM whatsapp_contacts WHERE community_id = $1 \
+               AND (wa_id = ANY($2) OR lead_id = ANY($3)) \
+             ORDER BY GREATEST(last_inbound_at, last_outbound_at, created_at) DESC, wa_id DESC \
+             LIMIT $4",
+        )
+        .bind(community.as_uuid())
+        .bind(wa_ids)
+        .bind(lead_ids)
+        .bind(limit.clamp(1, 5_001))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_contact).collect()
+    }
+
     /// Every message of the company that is part of a chat (not dropped, not a
     /// draft, rejected or skipped), oldest first, for the customer records.
     pub async fn whatsapp_messages_bulk(
@@ -2868,6 +2898,28 @@ impl Db {
         rows.iter()
             .map(|row| Ok((row.try_get("wa_id")?, row_to_business_stop(row)?)))
             .collect()
+    }
+
+    /// Active business-stop identities among the supplied lead ids. This also covers a lead
+    /// that has not yet produced a WhatsApp contact row.
+    pub async fn whatsapp_active_business_stop_ids(
+        &self,
+        community: CommunityId,
+        business_ids: &[String],
+    ) -> Result<Vec<String>> {
+        if business_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = concat!(
+            "SELECT b.business_id FROM whatsapp_business_stops b \
+             WHERE b.community_id = $1 AND b.business_id = ANY($2) AND ",
+            active_whatsapp_business_stop_predicate!(),
+        );
+        Ok(sqlx::query_scalar(query)
+            .bind(community.as_uuid())
+            .bind(business_ids)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     /// Return active decisions that match the caller-provided identities. This intentionally

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef } from "react";
+import { Fragment, useEffect, useMemo, useRef } from "react";
 import type { CSSProperties, FocusEvent, ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { Link } from "@tanstack/react-router";
@@ -9,9 +9,7 @@ import type {
   FunctionId,
   FunctionSlotView,
 } from "@/features/cofounder/cofounderRecords";
-import { companyMapJobDoer } from "@/features/cofounder/companyMapAssignments";
 import {
-  companyMapPartHasJobs,
   FUNCTION_DETAILS,
   FUNCTION_ORDER,
 } from "@/features/cofounder/functions";
@@ -20,13 +18,16 @@ import {
   COMPANY_MAP_CENTER,
   COMPANY_MAP_LAYOUT,
   COMPANY_MAP_SIZE,
-  type CompanyMapJobPosition,
+  buildCompanyMapLayout,
+  type CompanyMapLayout,
   type CompanyMapPartPosition,
   type CompanyMapPoint,
   mapPercent,
 } from "@/features/cofounder/companyMapLayout";
 import { prebuiltAgentAvatarDataUrl } from "@/features/cofounder/prebuiltAgentAvatar";
 import { prebuiltHeadForFunction } from "@/features/cofounder/prebuiltAgents";
+import { ownAgentJobsForMap } from "@/features/cofounder/ownAgentJobs";
+import { JobAssignmentAvatar } from "../JobAssignmentSpot";
 import {
   companyMapJobKey,
   companyMapJobNeedsCount,
@@ -57,10 +58,7 @@ import type {
 import "./companyMap.css";
 type StageStyle = CSSProperties & { "--company-map-transform": string };
 
-type CompanyMapLayoutSurface = {
-  jobs: readonly CompanyMapJobPosition[];
-  parts: readonly CompanyMapPartPosition[];
-};
+type CompanyMapLayoutSurface = CompanyMapLayout;
 
 function partInLayout(
   layout: CompanyMapLayoutSurface,
@@ -131,40 +129,32 @@ function DoerForPart({
 }
 
 function JobDoer({
-  slot,
-  members,
+  functionId,
+  jobName,
+  customAgentMember,
   profiles,
 }: {
-  slot: FunctionSlotView;
-  members: TeamMember[];
+  functionId: FunctionId;
+  jobName: string;
+  customAgentMember?: TeamMember;
   profiles: ProfileLookup;
 }) {
-  const assigned = companyMapJobDoer(slot);
-  if (assigned.kind === "scout") {
-    return <MapDoer className="company-map-job-avatar" scout />;
-  }
-  const member = members.find(
-    (candidate) =>
-      candidate.pubkey.toLowerCase() === assigned.pubkey.toLowerCase(),
-  );
-  if (member) {
-    const name = fullName(member, profiles);
-    const prebuiltHead = prebuiltHeadForFunction(slot.functionId);
+  if (customAgentMember) {
     return (
       <MapDoer
-        avatarUrl={profiles[member.pubkey.toLowerCase()]?.avatarUrl}
         className="company-map-job-avatar"
-        fallbackInstance={
-          prebuiltHead && name === prebuiltHead.name
-            ? prebuiltAgentAvatarDataUrl(prebuiltHead)
-            : null
-        }
-        member={member}
-        name={name}
+        member={customAgentMember}
+        name={fullName(customAgentMember, profiles)}
       />
     );
   }
-  return <MapDoer className="company-map-job-avatar" scout />;
+  return (
+    <JobAssignmentAvatar
+      className="company-map-job-avatar"
+      functionId={functionId}
+      jobName={jobName}
+    />
+  );
 }
 
 function JobLink({
@@ -437,36 +427,86 @@ function JobNode({
   functionId,
   name,
   count,
-  slot,
   side,
   point,
-  members,
-  profiles,
   whatsappChannelId,
   onGroupFocus,
   onGroupBlur,
   onGroupMouseEnter,
   onGroupMouseLeave,
+  customAgentPubkey,
+  customAgentMember,
+  customJobId,
+  profiles,
+  onOpenAgent,
 }: {
   functionId: FunctionId;
   name: string;
   count: number;
-  slot: FunctionSlotView;
   side: -1 | 1;
   point: CompanyMapPoint;
-  members: TeamMember[];
-  profiles: ProfileLookup;
   whatsappChannelId?: string | null;
   onGroupFocus: (functionId: FunctionId) => void;
   onGroupBlur: (event: FocusEvent<HTMLElement>, functionId: FunctionId) => void;
   onGroupMouseEnter: (functionId: FunctionId) => void;
   onGroupMouseLeave: () => void;
+  customAgentPubkey?: string;
+  customAgentMember?: TeamMember;
+  customJobId?: string;
+  profiles: ProfileLookup;
+  onOpenAgent?: (pubkey: string) => void;
 }) {
   const left = side === 1 ? point.x - 24 : point.x + 24 - 232;
   const style = {
     left: mapPercent(left, COMPANY_MAP_SIZE.width),
     top: mapPercent(point.y - 24, COMPANY_MAP_SIZE.height),
   };
+  const content = (
+    <span className="company-map-job-row" data-side={side}>
+      <span
+        className="company-map-job-disc"
+        data-testid={
+          customJobId
+            ? `cofounder-map-job-disc-${functionId}-${customJobId}`
+            : `cofounder-map-job-disc-${functionId}-${name.toLowerCase().replaceAll(" ", "-")}`
+        }
+      >
+        <JobDoer
+          customAgentMember={customAgentMember}
+          functionId={functionId}
+          jobName={name}
+          profiles={profiles}
+        />
+        <NeedsBadge
+          count={count}
+          testId={`cofounder-map-job-needs-${functionId}-${name.toLowerCase().replaceAll(" ", "-")}`}
+        />
+      </span>
+      <span className="company-map-job-name" data-built="true">
+        {name}
+      </span>
+    </span>
+  );
+  if (customAgentPubkey) {
+    return (
+      <button
+        aria-label={`${name}. Open ${name}'s chat.`}
+        className="company-map-job-link"
+        data-map-group={functionId}
+        data-job={`${functionId}:${customJobId ?? name}`}
+        data-testid={`cofounder-map-own-job-${functionId}-${customJobId ?? name.toLowerCase().replaceAll(" ", "-")}`}
+        onBlur={(event) => onGroupBlur(event, functionId)}
+        onClick={() => onOpenAgent?.(customAgentPubkey)}
+        onFocus={() => onGroupFocus(functionId)}
+        onMouseEnter={() => onGroupMouseEnter(functionId)}
+        onMouseLeave={onGroupMouseLeave}
+        style={style}
+        type="button"
+      >
+        {content}
+      </button>
+    );
+  }
   return (
     <JobLink
       functionId={functionId}
@@ -479,21 +519,7 @@ function JobNode({
       onMouseEnter={() => onGroupMouseEnter(functionId)}
       onMouseLeave={onGroupMouseLeave}
     >
-      <span className="company-map-job-row" data-side={side}>
-        <span
-          className="company-map-job-disc"
-          data-testid={`cofounder-map-job-disc-${functionId}-${name.toLowerCase().replaceAll(" ", "-")}`}
-        >
-          <JobDoer members={members} profiles={profiles} slot={slot} />
-          <NeedsBadge
-            count={count}
-            testId={`cofounder-map-job-needs-${functionId}-${name.toLowerCase().replaceAll(" ", "-")}`}
-          />
-        </span>
-        <span className="company-map-job-name" data-built="true">
-          {name}
-        </span>
-      </span>
+      {content}
     </JobLink>
   );
 }
@@ -513,12 +539,14 @@ function PartNode({
   onMouseEnter,
   onMouseLeave,
   opensChat,
+  hasJobs,
 }: {
   functionId: FunctionId;
   active: boolean;
   faded: boolean;
   /** Pressing the part opens the chat with its head. */
   opensChat: boolean;
+  hasJobs: boolean;
   count: number;
   slot: FunctionSlotView;
   point: CompanyMapPoint;
@@ -535,7 +563,6 @@ function PartNode({
     left: mapPercent(point.x - 80, COMPANY_MAP_SIZE.width),
     top: mapPercent(point.y - 44, COMPANY_MAP_SIZE.height),
   };
-  const hasJobs = companyMapPartHasJobs(functionId);
   const ownerText =
     slot.state === "covered_by_scout"
       ? "covered by Scout"
@@ -594,10 +621,12 @@ function CompanyMapDesktop({
   scoutPubkey,
   canHirePrebuiltHeads = false,
   onHireHead = () => undefined,
+  onHireAgent = () => undefined,
   onOpenHeadChat = () => undefined,
   onRetryPrebuiltHireStart = () => undefined,
   recentPrebuiltHires,
   prebuiltHireStartups,
+  companyJobHeads = [],
   members,
   profiles,
   slots,
@@ -619,7 +648,14 @@ function CompanyMapDesktop({
     togglePinnedPart,
   } = useCompanyMapDesktopOpenPart();
   const activePart = mapWindowJob?.functionId ?? interactiveActivePart;
-  const layout: CompanyMapLayoutSurface = COMPANY_MAP_LAYOUT;
+  const customJobs = useMemo(
+    () => ownAgentJobsForMap(companyJobHeads, members),
+    [companyJobHeads, members],
+  );
+  const layout: CompanyMapLayoutSurface = useMemo(
+    () => buildCompanyMapLayout(customJobs),
+    [customJobs],
+  );
   const mapWindowOpen = mapWindowJob !== null;
   // Closing the map window also closes the arm that opened it.
   const previousMapWindowJob = useRef(mapWindowJob);
@@ -642,12 +678,15 @@ function CompanyMapDesktop({
     }
     togglePinnedPart(functionId);
   }
-  // Only Sales has an arm to open on hover or focus; the other parts are
-  // people, so pointing at one changes nothing until it is pressed.
+  // Parts with jobs open their arm on hover or keyboard focus.
   const armFocus = (functionId: FunctionId) =>
-    companyMapPartHasJobs(functionId) ? focusPart(functionId) : undefined;
+    layout.jobs.some((job) => job.functionId === functionId)
+      ? focusPart(functionId)
+      : undefined;
   const armEnter = (functionId: FunctionId) =>
-    companyMapPartHasJobs(functionId) ? enterPart(functionId) : undefined;
+    layout.jobs.some((job) => job.functionId === functionId)
+      ? enterPart(functionId)
+      : undefined;
   const {
     camera,
     fitCamera,
@@ -684,7 +723,7 @@ function CompanyMapDesktop({
         )
       : [];
   const mapHint =
-    "Point at Sales to open its jobs, or press a part to talk to its head.";
+    "Point at a part to see its jobs, or press a part to talk to its head.";
 
   return (
     <div className="company-map-desktop" data-testid="cofounder-map-desktop">
@@ -784,6 +823,9 @@ function CompanyMapDesktop({
                   count={countForPart(summary, functionId)}
                   faded={activePart !== null && activePart !== functionId}
                   functionId={functionId}
+                  hasJobs={layout.jobs.some(
+                    (job) => job.functionId === functionId,
+                  )}
                   members={members}
                   onBlur={(event) => blurPart(event, functionId)}
                   onClick={() => pressPart(functionId)}
@@ -808,22 +850,36 @@ function CompanyMapDesktop({
                     <JobNode
                       count={countForJob(summary, job.functionId, job.name)}
                       functionId={job.functionId}
-                      key={`${job.functionId}:${job.name}`}
-                      members={members}
+                      key={job.jobId ?? `${job.functionId}:${job.name}`}
                       name={job.name}
+                      customAgentPubkey={job.assigneePubkey}
+                      customAgentMember={
+                        job.assigneePubkey
+                          ? members.find(
+                              (member) =>
+                                member.pubkey.toLowerCase() ===
+                                job.assigneePubkey?.toLowerCase(),
+                            )
+                          : undefined
+                      }
+                      customJobId={job.jobId}
+                      profiles={profiles}
+                      onOpenAgent={(pubkey) => {
+                        clearOpenPart();
+                        void onOpenHeadChat(job.functionId, pubkey);
+                      }}
                       onGroupBlur={blurPart}
                       onGroupFocus={focusPart}
                       onGroupMouseEnter={enterPart}
                       onGroupMouseLeave={closeHoverSoon}
                       point={job.point}
-                      profiles={profiles}
                       side={job.side}
-                      slot={slotForFunction(job.functionId, slots)}
                       whatsappChannelId={whatsappChannelId}
                     />
                   ))}
                 <CompanyMapHoverBridge
                   functionId={functionId}
+                  layout={layout}
                   onEnter={() => enterPart(functionId)}
                   onLeave={closeHoverSoon}
                   onClick={clearOpenPart}
@@ -843,6 +899,7 @@ function CompanyMapDesktop({
             <CompanyMapPartCard
               activePart={activePart}
               canHirePrebuiltHeads={canHirePrebuiltHeads}
+              companyJobHeads={companyJobHeads}
               members={members}
               onClose={clearOpenPart}
               onGroupBlur={blurPart}
@@ -850,6 +907,7 @@ function CompanyMapDesktop({
               onGroupMouseEnter={enterPart}
               onGroupMouseLeave={closeHoverSoon}
               onHireHead={onHireHead}
+              onHireAgent={onHireAgent}
               onRetryPrebuiltHireStart={onRetryPrebuiltHireStart}
               ownerName={ownerName}
               profiles={profiles}

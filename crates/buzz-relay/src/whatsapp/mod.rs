@@ -10,6 +10,7 @@ pub mod desk;
 pub mod graph;
 pub mod inbound;
 pub mod media;
+pub mod not_contacted;
 pub mod numbers;
 pub mod policy;
 pub mod queue;

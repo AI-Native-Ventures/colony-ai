@@ -2258,6 +2258,12 @@ pub(crate) async fn remove_leaving_member(
     match remove_result {
         buzz_db::relay_members::RemoveResult::Removed => {}
         buzz_db::relay_members::RemoveResult::NotFound => {
+            crate::handlers::company_jobs::clear_job_assignments_for_removed_member(
+                tenant, state, sender_hex, sender_hex,
+            )
+            .await?;
+            crate::handlers::company_functions::reconcile_function_slots(tenant, state, sender_hex)
+                .await?;
             return Err(IngestError::Rejected(
                 "invalid: you are not a relay member".into(),
             ));
@@ -2290,6 +2296,11 @@ pub(crate) async fn remove_leaving_member(
         super::member_agents::Snapshot::WhenChanged,
     )
     .await;
+
+    crate::handlers::company_jobs::clear_job_assignments_for_removed_member(
+        tenant, state, sender_hex, sender_hex,
+    )
+    .await?;
 
     // A member who left cannot keep leading a function slot. A failure is
     // returned, not swallowed; the next slot write or removal retries it.

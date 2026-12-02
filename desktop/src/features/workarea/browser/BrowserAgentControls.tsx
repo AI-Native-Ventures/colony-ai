@@ -450,7 +450,7 @@ function Confirmation({
     <div
       aria-describedby={textId}
       aria-labelledby={titleId}
-      className="flex flex-col gap-2 rounded border border-border p-2"
+      className="flex flex-col gap-2 rounded border border-border bg-popover p-2"
       role="alertdialog"
       data-colony-inline-browser-confirmation="true"
       ref={dialogRef}
