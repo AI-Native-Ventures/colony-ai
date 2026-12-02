@@ -1309,7 +1309,10 @@ test.describe("Outreach lists", () => {
     await expect(campaign.getByText(RUN_FINISHED_TITLE)).toBeVisible();
     await expect(
       campaign.getByRole("button", { name: "Find more" }),
-    ).toHaveCount(0);
+    ).toHaveCount(1);
+    await expect(
+      campaign.getByRole("button", { name: "Find more" }),
+    ).toBeVisible();
     await expect(campaign.getByLabel("Filter prospects")).toHaveCount(1);
     await expect(campaign.getByLabel("Export visible prospects")).toHaveCount(
       1,

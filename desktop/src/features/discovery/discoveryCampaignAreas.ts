@@ -2,6 +2,11 @@ import type { StoredCampaign } from "./discoveryCampaignStore";
 import { suburbsOf } from "./discoveryCityAreas";
 import { provinceAreasOf } from "./discoveryProvinceAreas";
 import { distanceKm, type DiscoveryLocation } from "./discoveryLocation";
+import {
+  cacheNearbyAreas,
+  cachedNearbyAreas,
+} from "./discoveryNearbyAreaCache";
+import { southAfricanPlaces } from "./discoverySouthAfricanPlaces";
 import type { DiscoveryCoverage } from "./discoveryProvider";
 import {
   cursorHasPages,
@@ -20,7 +25,9 @@ import {
  * nearby area after the owner said yes.
  */
 type AreaCampaign = Pick<StoredCampaign, "location" | "locationSelection"> &
-  Partial<Pick<StoredCampaign, "areaIndex" | "suburbIndex">>;
+  Partial<Pick<StoredCampaign, "areaIndex" | "suburbIndex" | "pageLog">>;
+
+const MAX_NEARBY_AREAS_PREVIEW = 6;
 
 function withoutNearby(place: DiscoveryLocation): DiscoveryLocation {
   const { nearby: _nearby, ...rest } = place;
@@ -39,12 +46,70 @@ function areaName(label: string): string {
   return shortAreaName(label).toLocaleLowerCase();
 }
 
+function normalizedName(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function regionFromLabel(label: string): string {
+  const parts = label.split(",").map((part) => part.trim());
+  return parts.length >= 3 ? (parts.at(-2) ?? "") : "";
+}
+
+function placeKey(place: Pick<DiscoveryLocation, "label" | "region">): string {
+  const region = place.region || regionFromLabel(place.label);
+  return `${normalizedName(shortAreaName(place.label))}|${normalizedName(region)}`;
+}
+
+function placeKeyFromLabel(label: string): string {
+  return placeKey({ label, region: regionFromLabel(label) });
+}
+
 /**
  * Nearby areas of the chosen place, nearest first. A nearby area that is one
  * of the city's own suburbs is left out: the suburb search already covers it.
  */
-export function nearbyAreas(campaign: AreaCampaign): DiscoveryLocation[] {
+export function nearbyAreas(
+  campaign: AreaCampaign,
+): readonly DiscoveryLocation[] {
   const chosen = campaign.locationSelection;
+  if (chosen?.countryCode === "ZA") {
+    const cached = cachedNearbyAreas(chosen);
+    if (cached) return cached;
+    const inPlace = new Set(suburbAreas(campaign).map(placeKey));
+    const chosenKey = placeKey(chosen);
+    const closestByName = new Map<
+      string,
+      { place: DiscoveryLocation; order: number; distance: number }
+    >();
+
+    southAfricanPlaces.forEach((place, order) => {
+      const key = placeKey(place);
+      if (key === chosenKey || inPlace.has(key)) return;
+      const candidate = {
+        place,
+        order,
+        distance: distanceKm(chosen, place),
+      };
+      const current = closestByName.get(key);
+      if (!current || candidate.distance < current.distance) {
+        closestByName.set(key, candidate);
+      }
+    });
+
+    const result = [...closestByName.values()]
+      .sort(
+        (left, right) =>
+          left.distance - right.distance || left.order - right.order,
+      )
+      .map((entry) => entry.place);
+    cacheNearbyAreas(chosen, result);
+    return result;
+  }
   if (!chosen?.nearby?.length) return [];
   const suburbs = new Set(
     suburbAreas(campaign).map((place) => areaName(place.label)),
@@ -63,10 +128,34 @@ export function nearbyAreas(campaign: AreaCampaign): DiscoveryLocation[] {
     .map((entry) => entry.place);
 }
 
-function areaIndexOf(campaign: AreaCampaign): number {
+function areaIndexOf(
+  campaign: AreaCampaign,
+  areaCount = nearbyAreas(campaign).length,
+): number {
   const index = Math.floor(campaign.areaIndex ?? 0);
   if (!Number.isFinite(index) || index < 0) return 0;
-  return Math.min(index, nearbyAreas(campaign).length);
+  return Math.min(index, areaCount);
+}
+
+function searchedNearbyKeys(campaign: AreaCampaign): Set<string> {
+  return new Set(
+    (campaign.pageLog ?? [])
+      .map((entry) => entry.area)
+      .filter((area): area is string => area !== undefined)
+      .map(placeKeyFromLabel),
+  );
+}
+
+function nextNearbyAreaIndex(
+  campaign: AreaCampaign,
+  areas = nearbyAreas(campaign),
+): number {
+  const searched = searchedNearbyKeys(campaign);
+  let index = areaIndexOf(campaign, areas.length);
+  while (index < areas.length && searched.has(placeKey(areas[index]))) {
+    index += 1;
+  }
+  return index;
 }
 
 /**
@@ -97,13 +186,18 @@ function suburbIndexOf(campaign: AreaCampaign): number {
 export function nextNearbyArea(
   campaign: AreaCampaign,
 ): DiscoveryLocation | null {
-  return nearbyAreas(campaign)[areaIndexOf(campaign)] ?? null;
+  const areas = nearbyAreas(campaign);
+  return areas[nextNearbyAreaIndex(campaign, areas)] ?? null;
 }
 
 /** Labels of the nearby areas not searched yet, nearest first. */
 export function nearbyAreasLeft(campaign: AreaCampaign): string[] {
-  return nearbyAreas(campaign)
-    .slice(areaIndexOf(campaign))
+  const areas = nearbyAreas(campaign);
+  const searched = searchedNearbyKeys(campaign);
+  return areas
+    .slice(nextNearbyAreaIndex(campaign, areas))
+    .filter((place) => !searched.has(placeKey(place)))
+    .slice(0, MAX_NEARBY_AREAS_PREVIEW)
     .map((place) => place.label);
 }
 
@@ -333,7 +427,9 @@ export function enterNextArea(
   campaign: StoredCampaign,
   covered: (queryKey: string) => DiscoveryCoverage,
 ): StoredCampaign {
-  const area = nextNearbyArea(campaign);
+  const areas = nearbyAreas(campaign);
+  const nextIndex = nextNearbyAreaIndex(campaign, areas);
+  const area = areas[nextIndex];
   if (!area) return campaign;
   // A nearby area starts again with the campaign's first search word.
   const { skip, tagCursors, hasPage } = freshCursors(
@@ -344,7 +440,7 @@ export function enterNextArea(
   );
   return {
     ...campaign,
-    areaIndex: areaIndexOf(campaign) + 1,
+    areaIndex: nextIndex + 1,
     wordIndex: 0,
     skip,
     tagCursors,

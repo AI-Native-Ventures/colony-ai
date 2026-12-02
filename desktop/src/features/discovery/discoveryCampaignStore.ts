@@ -22,6 +22,7 @@ import {
   suburbsSearched,
 } from "./discoveryCampaignAreas";
 import { parseDiscoveryLocation } from "./discoveryLocation";
+import { MAX_COVERAGE_STREAMS } from "./discoveryCoverage";
 import {
   MAX_SEARCH_WORDS,
   normalizeSearchWords,
@@ -39,14 +40,12 @@ export const MAX_STORED_CAMPAIGNS = 5_000;
 const MAX_TOP_FITS = 5;
 /** The server returns 1 to 50 places a page; a stored page is capped the same. */
 const MAX_PENDING_PLACES = 50;
-const STORE_VERSION = 4;
+const STORE_VERSION = 5;
 /**
  * Provider ids a campaign remembers, to tell its own repeats apart. A city or
  * province searched by in-place area can see far more than one search's 400.
  */
 export const MAX_SEEN_PROVIDER_PLACE_IDS = 2_000;
-// Three tag streams for each of the chosen place and its six nearby areas.
-const MAX_COVERAGE_STREAMS = 21;
 const MAX_PAGE_LOGS = 25;
 
 export type TopFit = { id: string; name: string; fit: number };
@@ -60,6 +59,8 @@ export type CampaignInternals = {
   /** New offsets held with a paid page until every place on it is saved. */
   pendingTagCursors: Array<number | null> | null;
   pagesFetched: number;
+  /** Pages fetched since the last explicit Find more approval. */
+  pagesInRound: number;
   /** True once this campaign has a terminal reason for every query stream. */
   exhausted: boolean;
   /** Places that were already in Leads, so not added again. */
@@ -270,7 +271,7 @@ function parseCoverage(value: unknown): DiscoveryCoverage[] {
     }
   }
   return [...cursors]
-    .slice(0, MAX_COVERAGE_STREAMS)
+    .slice(-MAX_COVERAGE_STREAMS)
     .map(([queryKey, nextSkip]) => ({
       queryKey,
       nextSkip,
@@ -452,6 +453,10 @@ export function parseCampaign(raw: unknown): StoredCampaign | null {
       ? parseTagCursors(value.pendingTagCursors, pickedTags.length)
       : null,
     pagesFetched: nonNegativeInt(value.pagesFetched),
+    pagesInRound:
+      value.pagesInRound === undefined
+        ? nonNegativeInt(value.pagesFetched)
+        : nonNegativeInt(value.pagesInRound),
     exhausted: value.exhausted === true,
     pendingPost: value.pendingPost === true,
     postState:
@@ -485,6 +490,7 @@ export function parseStoredState(raw: string | null): StoredState {
     (value.version !== 1 &&
       value.version !== 2 &&
       value.version !== 3 &&
+      value.version !== 4 &&
       value.version !== STORE_VERSION) ||
     !Array.isArray(value.campaigns)
   ) {
@@ -609,6 +615,7 @@ export function toPublicCampaign(campaign: StoredCampaign): DiscoveryCampaign {
     endReason: campaign.endReason ?? null,
     runLog: campaign.pageLog.map((entry) => ({ ...entry })),
     pagesFetched: campaign.pagesFetched,
+    pagesInRound: campaign.pagesInRound,
     areasSearched: areasSearched(campaign),
     nearbyAreasLeft: nearbyAreasLeft(campaign),
     suburbsSearched: suburbsSearched(campaign),
