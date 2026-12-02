@@ -14,6 +14,7 @@ type StartPrebuiltHireAgentInput = {
   employeePubkey: string;
   functionId: FunctionId;
   hireId: string;
+  jobId?: string;
   onStatus?: (status: PrebuiltHireStartup | null) => void;
   relayUrl: string;
   signerPubkey: string;
@@ -37,7 +38,7 @@ function startKey(input: StartPrebuiltHireAgentInput) {
 }
 
 function statusKey(input: StartPrebuiltHireAgentInput) {
-  return `${input.communityId}\u0000${input.functionId}`;
+  return `${input.communityId}\u0000${input.functionId}\u0000${input.jobId ?? "head"}`;
 }
 
 function failureMessage(error: unknown) {
@@ -65,6 +66,7 @@ export function startPrebuiltHireAgent(
     employeePubkey: input.employeePubkey,
     functionId: input.functionId,
     hireId: input.hireId,
+    ...(input.jobId ? { jobId: input.jobId } : {}),
     status: "starting",
   };
   writePrebuiltHireStartup(input.communityId, starting);
@@ -79,7 +81,11 @@ export function startPrebuiltHireAgent(
   const task = start.then(
     () => {
       if (!ownsStatus()) return;
-      clearPrebuiltHireStartup(input.communityId, input.functionId);
+      clearPrebuiltHireStartup(
+        input.communityId,
+        input.functionId,
+        input.jobId,
+      );
       input.onStatus?.(null);
     },
     (error: unknown) => {

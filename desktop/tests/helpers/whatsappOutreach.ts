@@ -32,6 +32,7 @@ declare global {
       connectCalls: number;
       holdConnect?: boolean;
       releaseConnect?: () => void;
+      notContactedCalls?: number;
     };
   }
 }
@@ -143,6 +144,18 @@ export type WhatsAppMockActor = {
   relayLatencyMs?: number;
   /** The relay refuses every stage move with this message. */
   rejectContactMoves?: string;
+  /** Relay-owned candidates returned by the new Pipeline query. */
+  notContactedLeads?: readonly {
+    leadId: string;
+    businessName: string;
+    phone: string;
+    website?: string | null;
+    logoUrl?: string | null;
+    placePhotoUrl?: string | null;
+    listNames?: readonly string[];
+  }[];
+  /** Simulate a relay release that predates the Not contacted query. */
+  notContactedUnsupported?: boolean;
   /** Seed owner-only outreach safety and unknown-send recovery states. */
   outreachSafetyFixture?: boolean;
   /** Make optional safety queries behave like an older relay that has no endpoint. */
@@ -1428,6 +1441,8 @@ export async function installWhatsAppRelayMock(
         deskFixture,
         outreachSafetyFixture,
         outreachSafetyUnsupported,
+        notContactedLeads,
+        notContactedUnsupported,
         oakleafWaId,
         queuedFixture,
         queuedLeadWaId,
@@ -1451,6 +1466,7 @@ export async function installWhatsAppRelayMock(
         suppressions: [] as Array<Record<string, unknown>>,
         businessStops: [] as Array<Record<string, unknown>>,
         unknownSends: [] as Array<Record<string, unknown>>,
+        notContactedCalls: 0,
       });
       const routeSearch = new URLSearchParams(
         window.location.hash.split("?")[1] ?? "",
@@ -2266,6 +2282,53 @@ export async function installWhatsAppRelayMock(
               };
             case "contacts":
               return { contacts: clone(state.contacts) };
+            case "not_contacted": {
+              state.notContactedCalls += 1;
+              if (notContactedUnsupported) {
+                throw Object.assign(
+                  new Error(
+                    "unknown query: use the supported WhatsApp queries",
+                  ),
+                  { status: 400 },
+                );
+              }
+              const query =
+                typeof body.search === "string"
+                  ? body.search.trim().toLocaleLowerCase()
+                  : "";
+              const matching = (notContactedLeads ?? []).filter((lead) =>
+                `${lead.businessName} ${lead.phone} ${(lead.listNames ?? []).join(" ")}`
+                  .toLocaleLowerCase()
+                  .includes(query),
+              );
+              const before =
+                typeof body.before === "string" ? body.before : null;
+              const start = before
+                ? Math.max(
+                    0,
+                    matching.findIndex(
+                      (lead) => lead.phone.replace(/\D/gu, "") === before,
+                    ) + 1,
+                  )
+                : 0;
+              const limit = typeof body.limit === "number" ? body.limit : 50;
+              const page = matching.slice(start, start + limit);
+              const hasMore = start + page.length < matching.length;
+              return {
+                notContacted: matching.length,
+                leads: clone(page).map((lead) => ({
+                  ...lead,
+                  website: lead.website ?? null,
+                  logoUrl: lead.logoUrl ?? null,
+                  placePhotoUrl: lead.placePhotoUrl ?? null,
+                  listNames: lead.listNames ?? [],
+                  otherListCount: 0,
+                })),
+                nextCursor: hasMore
+                  ? (page.at(-1)?.phone.replace(/\D/gu, "") ?? null)
+                  : null,
+              };
+            }
             case "call_closers":
               return { closers: clone(callClosers) };
             case "designers":
@@ -2843,6 +2906,8 @@ export async function installWhatsAppRelayMock(
       deskFixture: actor.deskFixture === true,
       outreachSafetyFixture: actor.outreachSafetyFixture === true,
       outreachSafetyUnsupported: actor.outreachSafetyUnsupported === true,
+      notContactedLeads: actor.notContactedLeads ?? [],
+      notContactedUnsupported: actor.notContactedUnsupported === true,
       oakleafWaId: OAKLEAF_WA_ID,
       queuedFixture: actor.queuedFixture === true,
       queuedLeadWaId: QUEUED_LEAD_WA_ID,

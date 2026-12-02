@@ -1,4 +1,8 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import { useCommunities } from "@/features/communities/useCommunities";
@@ -12,6 +16,7 @@ import {
   loadWhatsAppDesigners,
   loadWhatsAppContacts,
   loadWhatsAppDrafts,
+  loadWhatsAppNotContactedPage,
   loadWhatsAppPendingBatchDetails,
   loadWhatsAppSafetyLedger,
   loadWhatsAppStageCounts,
@@ -61,6 +66,8 @@ export const whatsappOutreachQueryKeys = {
     [...ROOT_QUERY_KEY, relayUrl, "contacts"] as const,
   contactCounts: (relayUrl: string | null) =>
     [...ROOT_QUERY_KEY, relayUrl, "contact-counts"] as const,
+  notContacted: (relayUrl: string | null, search: string) =>
+    [...ROOT_QUERY_KEY, relayUrl, "not-contacted", search] as const,
   batches: (relayUrl: string | null, state?: string) =>
     [...ROOT_QUERY_KEY, relayUrl, "batches", state ?? "all"] as const,
   batch: (relayUrl: string | null, batchId: string) =>
@@ -194,6 +201,30 @@ export function useWhatsAppStageCountsQuery(enabled = true, poll = false) {
     },
     staleTime: 60_000,
     ...outreachPolling(poll, STAGE_COUNTS_REFETCH_MS),
+  });
+}
+
+/** Relay-owned candidates, fetched in 50-row pages. The relay count is independent of loaded rows. */
+export function useWhatsAppNotContactedQuery(search: string, enabled = true) {
+  const relayUrl = useWhatsAppRelayUrl();
+  const normalizedSearch = search.trim().toLocaleLowerCase();
+  return useInfiniteQuery({
+    enabled: enabled && relayUrl !== null,
+    queryKey: whatsappOutreachQueryKeys.notContacted(
+      relayUrl,
+      normalizedSearch,
+    ),
+    queryFn: async ({ pageParam }) => {
+      if (!relayUrl) throw new Error("The active community relay is missing.");
+      return loadWhatsAppNotContactedPage(relayUrl, {
+        ...(typeof pageParam === "string" ? { before: pageParam } : {}),
+        ...(normalizedSearch ? { search: normalizedSearch } : {}),
+      });
+    },
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    initialPageParam: null as string | null,
+    staleTime: 45_000,
+    ...PASSIVE_OUTREACH_QUERY,
   });
 }
 

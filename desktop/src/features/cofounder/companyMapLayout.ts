@@ -9,8 +9,16 @@ export type CompanyMapSide = -1 | 1;
 export type CompanyMapJobPosition = {
   functionId: FunctionId;
   name: string;
+  jobId?: string;
+  assigneePubkey?: string;
   side: CompanyMapSide;
   point: CompanyMapPoint;
+};
+export type CompanyMapCustomJob = {
+  functionId: FunctionId;
+  jobId: string;
+  name: string;
+  assigneePubkey: string;
 };
 export type CompanyMapPartPosition = {
   functionId: FunctionId;
@@ -52,7 +60,9 @@ const PART_Y: Record<FunctionId, number> = {
 const JOB_PITCH: Record<CompanyMapSide, number> = { 1: 54, [-1]: 48 };
 
 /** Match the measured arm and job coordinates in the approved company board. */
-export function buildCompanyMapLayout(): CompanyMapLayout {
+export function buildCompanyMapLayout(
+  customJobs: readonly CompanyMapCustomJob[] = [],
+): CompanyMapLayout {
   const parts: CompanyMapPartPosition[] = FUNCTION_ORDER.map((functionId) => ({
     functionId,
     side: companyMapPartSide(functionId),
@@ -64,14 +74,29 @@ export function buildCompanyMapLayout(): CompanyMapLayout {
   const jobs: CompanyMapJobPosition[] = [];
 
   for (const functionId of FUNCTION_ORDER) {
-    const names = COMPANY_MAP_JOBS[functionId];
+    const names: {
+      name: string;
+      jobId?: string;
+      assigneePubkey?: string;
+    }[] = [
+      ...COMPANY_MAP_JOBS[functionId].map((name) => ({ name })),
+      ...customJobs
+        .filter((job) => job.functionId === functionId)
+        .map((job) => ({
+          name: job.name,
+          jobId: job.jobId,
+          assigneePubkey: job.assigneePubkey,
+        })),
+    ];
     const side = companyMapPartSide(functionId);
     const pitch = JOB_PITCH[side];
     // A part's jobs are centred on the part.
-    names.forEach((name, index) => {
+    names.forEach(({ name, jobId, assigneePubkey }, index) => {
       jobs.push({
         functionId,
         name,
+        ...(jobId ? { jobId } : {}),
+        ...(assigneePubkey ? { assigneePubkey } : {}),
         side,
         point: {
           x: COMPANY_MAP_CENTER.x + side * 480,

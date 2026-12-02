@@ -84,7 +84,8 @@
         "whatsapp-decided-card.spec.ts",
         "whatsapp-polish.spec.ts",
         "whatsapp-dock-narrow.spec.ts",
-        "whatsapp-inbound-media.spec.ts"
+        "whatsapp-inbound-media.spec.ts",
+        "whatsapp-pipeline-drag.spec.ts"
       ],
       "titles": [
         "send a message and see it in timeline",
@@ -114,6 +115,8 @@
         "rejected and fully sent batches have no actions",
         "genuinely missing batch is one plain line with no actions",
         "cannot use send now on an approved card",
+        "shows the counted Not contacted column as a read-only first stage",
+        "hides Not contacted when the relay does not support its query",
         "channel content and actions stay reachable beside the dock at owner size",
         "whatsapp header keeps the label and unread badge inside the action at every requested width",
         "every type shows properly in the chat and stays inside its card at 1440x900",
