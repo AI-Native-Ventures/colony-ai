@@ -80,6 +80,10 @@ export type DiscoveryContinuation = {
    * searched so far have no more results. Nearest first.
    */
   nearbyAreas?: string[];
+  /** The first places the next approval round will try, inside then around the selection. */
+  nextAreas?: string[];
+  /** The last searched area will resume before moving to any unsearched place. */
+  continuingInArea?: string | null;
   /**
    * Set when continuing means searching in-place areas: city suburbs or
    * province towns. These are inside the place the owner chose. Search order.
@@ -150,6 +154,8 @@ export type DiscoveryCampaign = {
   runLog?: DiscoveryPageLog[];
   /** Pages saved so far, including pages from any in-place continuation. */
   pagesFetched?: number;
+  /** Pages saved since the most recent explicit Find more approval. */
+  pagesInRound?: number;
   /** Every area this campaign has searched, the chosen place first. */
   areasSearched?: string[];
   /** Nearby areas not searched yet, nearest first. Searched only after a yes. */
@@ -187,10 +193,13 @@ export type DiscoveryCampaignProvider = {
     campaignId: string,
     settings: CampaignQualificationSettings,
   ) => Promise<DiscoveryCampaign>;
-  /** Describes whether the current short campaign can safely continue in place. */
-  getContinuation: () => DiscoveryContinuation | null;
+  /** Describes whether the current campaign can safely continue in place. */
+  getContinuation: (additionalTarget?: number) => DiscoveryContinuation | null;
   /** Describes whether one named campaign can safely continue in place. */
-  getContinuationFor: (campaignId: string) => DiscoveryContinuation | null;
+  getContinuationFor: (
+    campaignId: string,
+    additionalTarget?: number,
+  ) => DiscoveryContinuation | null;
   /** Continues the current campaign, optionally after a newly approved amount. */
   continueCampaign: (additionalBudgetUsd?: number) => Promise<void>;
   /** Continues one named campaign without changing which campaign is visible. */
@@ -198,6 +207,8 @@ export type DiscoveryCampaignProvider = {
     campaignId: string,
     additionalBudgetUsd?: number,
   ) => Promise<void>;
+  /** Raises the target and starts one bounded, explicitly approved round. */
+  findMoreFor: (campaignId: string, additionalTarget: number) => Promise<void>;
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   cancel: () => Promise<void>;
