@@ -7,7 +7,10 @@ import { mapShellTrailForPath } from "@/app/topBarBreadcrumbs";
 import { mapCanvasTrailForHref } from "@/app/mapCanvasTrail";
 import { companyMapWindowJobForRoute } from "@/features/cofounder/companyMapJobRoutes";
 import { FUNCTION_DETAILS } from "@/features/cofounder/functions";
-import { useNeedsYouSummary } from "@/features/cofounder/needsYouSummary";
+import {
+  needsYouSummaryButtonLabel,
+  useNeedsYouSummary,
+} from "@/features/cofounder/needsYouSummary";
 import {
   setCompanyMapOpenPart,
   useCompanyMapOpenPart,
@@ -96,6 +99,8 @@ type MapShellProps = {
   isPresencePending: boolean;
   profile?: Profile;
   searchFocusRequest: number;
+  /** Bumped by Cmd/Ctrl+F: opens search scoped to the current channel. */
+  scopeSearchFocusRequest: number;
   selfUserStatus?: UserStatus;
   unreadChannelIds: ReadonlySet<string>;
   unreadChannelCounts: ReadonlyMap<string, number>;
@@ -162,12 +167,7 @@ function NeedYouButton({
   count: number | undefined;
   onClick: () => void;
 }) {
-  const label =
-    count === undefined
-      ? "Needs you"
-      : count > 0
-        ? `${count} need you`
-        : "Nothing needs you";
+  const label = needsYouSummaryButtonLabel(count);
 
   return (
     <button
@@ -343,6 +343,7 @@ export function MapShell({
   isPresencePending,
   profile,
   searchFocusRequest,
+  scopeSearchFocusRequest,
   selfUserStatus,
   unreadChannelIds,
   unreadChannelCounts,
@@ -529,6 +530,7 @@ export function MapShell({
             currentChannelId={currentChannelId}
             currentPubkey={currentPubkey}
             focusRequest={searchFocusRequest}
+            scopeFocusRequest={scopeSearchFocusRequest}
             onBrowseChannels={onBrowseChannels}
             onCreateAgent={onCreateAgent}
             onCreateChannel={onCreateChannel}

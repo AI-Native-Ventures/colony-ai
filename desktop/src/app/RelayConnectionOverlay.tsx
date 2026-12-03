@@ -13,6 +13,15 @@ type RelayConnectionOverlayProps = {
   card: ReturnType<typeof useSidebarRelayConnectionCard>;
   errorMessage?: string;
   hasCommunityRail?: boolean;
+  /**
+   * Where the notices sit. "sidebar" (default): bottom-left, shown only while
+   * the sidebar surface is hidden. "top": the map shell, which has no sidebar,
+   * so they are always shown, at the top left just under the top bar (a fixed
+   * layer: it never covers the bar and never moves the map or the conversation;
+   * the top centre is taken by the map's zoom controls, and the channel's name
+   * stays readable in the bar).
+   */
+  placement?: "sidebar" | "top";
 };
 
 /**
@@ -29,6 +38,7 @@ export function RelayConnectionOverlay({
   card,
   errorMessage,
   hasCommunityRail,
+  placement = "sidebar",
 }: RelayConnectionOverlayProps) {
   const { open: sidebarOpen, openMobile } = useSidebar();
   const isMobile = useIsMobile();
@@ -37,7 +47,8 @@ export function RelayConnectionOverlay({
   // Show the overlay when the sidebar surface isn't visible:
   // - Desktop: sidebar is collapsed (open === false)
   // - Mobile: the sheet is closed (openMobile === false)
-  const isSidebarSurfaceHidden = isMobile ? !openMobile : !sidebarOpen;
+  const isSidebarSurfaceHidden =
+    placement === "top" || (isMobile ? !openMobile : !sidebarOpen);
   const shouldShowReconnectCard =
     card.showSidebarRelayConnectionCard && isSidebarSurfaceHidden;
 
@@ -52,15 +63,19 @@ export function RelayConnectionOverlay({
     isSidebarSurfaceHidden &&
     !shouldShowReconnectCard;
 
-  return (
+  const notices = (
     <AnimatePresence>
       {shouldShowReconnectCard ? (
         <motion.div
           animate={{ opacity: 1, y: 0 }}
           className={cn(
-            "colony-floating-notice pointer-events-none fixed z-50 w-75",
-            hasCommunityRail ? "left-38" : "left-22",
-            "bottom-5.5",
+            "colony-floating-notice pointer-events-none z-50 w-75 max-w-[calc(100vw-24px)]",
+            placement === "top"
+              ? "relative"
+              : cn(
+                  "fixed bottom-5.5",
+                  hasCommunityRail ? "left-38" : "left-22",
+                ),
           )}
           exit={{ opacity: 0, y: 20 }}
           initial={{ opacity: 0, y: -20 }}
@@ -82,9 +97,13 @@ export function RelayConnectionOverlay({
         <motion.div
           animate={{ opacity: 1, y: 0 }}
           className={cn(
-            "pointer-events-none fixed z-50 w-[284px]",
-            hasCommunityRail ? "left-[68px]" : "left-3",
-            "bottom-3",
+            "pointer-events-none z-50 w-[284px] max-w-[calc(100vw-24px)]",
+            placement === "top"
+              ? "relative"
+              : cn(
+                  "fixed bottom-3",
+                  hasCommunityRail ? "left-[68px]" : "left-3",
+                ),
           )}
           exit={{ opacity: 0, y: 20 }}
           initial={{ opacity: 0, y: -20 }}
@@ -103,5 +122,15 @@ export function RelayConnectionOverlay({
         </motion.div>
       ) : null}
     </AnimatePresence>
+  );
+
+  if (placement !== "top") return notices;
+  return (
+    <div
+      className="pointer-events-none fixed left-3 top-[72px] z-50 flex flex-col items-start gap-2"
+      data-testid="relay-connection-overlay-top"
+    >
+      {notices}
+    </div>
   );
 }

@@ -181,6 +181,8 @@ export async function prepareMapShell(
     referenceWorkspaceLeadCount?: number;
     referenceWorkspaceDiscoveryStandIn?: boolean;
     mock?: MapShellMock;
+    /** Adjust the map-shell fixture's mock before the bridge is installed. */
+    customizeMock?: (base: MapShellMock) => MapShellMock;
     /** What the unread observer finds in other workspaces, by relay URL. */
     observedWorkspaces?: NonNullable<MapShellMock["observedWorkspaces"]>;
   },
@@ -269,15 +271,16 @@ export async function prepareMapShell(
   }
   await installMockBridge(
     page,
-    options.mock ?? {
-      ...mapShellFixture(
-        options.cofounderEnabled,
-        options.extraChannels,
-        options.referenceWorkspaceLeadCount,
-        options.referenceWorkspaceDiscoveryStandIn,
-      ),
-      observedWorkspaces: options.observedWorkspaces,
-    },
+    options.mock ??
+      (options.customizeMock ?? ((base: MapShellMock) => base))({
+        ...mapShellFixture(
+          options.cofounderEnabled,
+          options.extraChannels,
+          options.referenceWorkspaceLeadCount,
+          options.referenceWorkspaceDiscoveryStandIn,
+        ),
+        observedWorkspaces: options.observedWorkspaces,
+      }),
     {
       identity: options.identity,
       skipCommunitySeed: Boolean(options.workspaces),
