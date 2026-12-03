@@ -959,6 +959,7 @@ export function AppShell() {
                           scopeSearchFocusRequest,
                         ]}
                         onSelectHome={() => void goHome()}
+                        onSelectNeedsYou={() => void goNeedsYou()}
                         onSelectTeam={() => void goTeam()}
                         onSelectClients={() => void goClients()}
                         onSelectSettings={handleOpenSettings}
