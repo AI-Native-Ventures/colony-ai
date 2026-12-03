@@ -1195,9 +1195,8 @@ export async function installBridge(page: Page, options: BridgeOptions) {
       identity?.pubkey,
     );
   }
-  // Most existing E2E specs exercise the legacy shell. Keep that intent
-  // explicit even though map_home now follows the production default. Specs
-  // that exercise manifest defaults pass `seedPreviewFeatures: false`.
+  // Most E2E specs explicitly seed map_home from requestedShell. The sidebar
+  // is the production default, so default-behavior specs pass false here.
   if (options.seedPreviewFeatures !== false) {
     await seedPreviewFeaturesEnabled(page, {
       map_home: requestedShell() === "map",

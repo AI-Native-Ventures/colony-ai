@@ -1,6 +1,8 @@
 import type * as React from "react";
+import { ListChecks } from "lucide-react";
 
 import { ProfileAvatar } from "@/features/profile/ui/ProfileAvatar";
+import { needsYouSummaryButtonLabel } from "@/features/cofounder/needsYouSummary";
 import { GatedDestination } from "@/features/sidebar/ui/SidebarDestinationList";
 import {
   SIDEBAR_DESTINATIONS,
@@ -23,10 +25,12 @@ type SidebarCollapsedNavProps = {
   destinationContext: SidebarDestinationContext;
   directMessages: CollapsedDirectMessage[];
   homeBadgeCount: number;
+  needsYouCount: number | undefined;
   isActivityActive: boolean;
   hasUnreadChannels: boolean;
   onExpand: () => void;
   onSelectChannel: (channelId: string) => void;
+  onSelectNeedsYou: () => void;
   onSelectHome: () => void;
 };
 
@@ -69,14 +73,32 @@ export function SidebarCollapsedNav({
   destinationContext,
   directMessages,
   homeBadgeCount,
+  needsYouCount,
   isActivityActive,
   hasUnreadChannels,
   onExpand,
   onSelectChannel,
+  onSelectNeedsYou,
   onSelectHome,
 }: SidebarCollapsedNavProps) {
   return (
     <div className="colony-collapsed-nav" data-testid="sidebar-collapsed-nav">
+      <CollapsedItem
+        active={destinationContext.pathname === "/today/needs-you"}
+        ariaLabel={needsYouSummaryButtonLabel(needsYouCount)}
+        onClick={onSelectNeedsYou}
+        testId="sidebar-collapsed-needs-you"
+      >
+        <ListChecks size={20} />
+        {needsYouCount !== undefined && needsYouCount > 0 ? (
+          <span
+            className="colony-collapsed-badge"
+            data-testid="sidebar-collapsed-needs-you-count"
+          >
+            {needsYouCount}
+          </span>
+        ) : null}
+      </CollapsedItem>
       <CollapsedItem
         active={isActivityActive}
         ariaLabel={

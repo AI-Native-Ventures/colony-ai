@@ -17,9 +17,14 @@ test("cut experiments are not offered in the preview features manifest", () => {
   }
 });
 
-test("map home is enabled by default on desktop", () => {
+test("map layout is an opt-in desktop experiment", () => {
   const mapHome = manifest.features.find(({ id }) => id === "map_home");
 
-  assert.equal(mapHome?.defaultEnabled, true);
+  assert.equal(mapHome?.name, "Map layout");
+  assert.equal(
+    mapHome?.description,
+    "Experimental: the company map as home, with a top bar. The sidebar is the normal layout.",
+  );
+  assert.equal(mapHome?.defaultEnabled, false);
   assert.deepEqual(mapHome?.platforms, ["desktop"]);
 });

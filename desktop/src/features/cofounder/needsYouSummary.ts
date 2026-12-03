@@ -21,6 +21,12 @@ export type NeedsYouSummary = {
   byJob: Record<string, number>;
 };
 
+/** The accessible label shared by the map button and sidebar destination. */
+export function needsYouSummaryButtonLabel(count: number | undefined): string {
+  if (count === undefined) return "Needs you";
+  return count > 0 ? `${count} need you` : "Nothing needs you";
+}
+
 export type NeedsYouSummarySources = {
   model: NeedsYouModel;
   paymentLinks?: readonly MoneyLinkCard[];
