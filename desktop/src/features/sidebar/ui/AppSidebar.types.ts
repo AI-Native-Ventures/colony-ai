@@ -73,6 +73,7 @@ export type AppSidebarProps = {
   onCreateAgent: () => void;
   onSelectTeam: () => void;
   onSelectClients?: () => void;
+  onSelectNeedsYou: () => void;
   onSelectHome: () => void;
   onSelectChannel: (channelId: string) => void;
   onOpenSearchResult: (hit: SearchHit, query: string) => void;

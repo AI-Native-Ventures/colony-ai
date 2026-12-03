@@ -7,7 +7,10 @@ import { mapShellTrailForPath } from "@/app/topBarBreadcrumbs";
 import { mapCanvasTrailForHref } from "@/app/mapCanvasTrail";
 import { companyMapWindowJobForRoute } from "@/features/cofounder/companyMapJobRoutes";
 import { FUNCTION_DETAILS } from "@/features/cofounder/functions";
-import { useNeedsYouSummary } from "@/features/cofounder/needsYouSummary";
+import {
+  needsYouSummaryButtonLabel,
+  useNeedsYouSummary,
+} from "@/features/cofounder/needsYouSummary";
 import {
   setCompanyMapOpenPart,
   useCompanyMapOpenPart,
@@ -164,12 +167,7 @@ function NeedYouButton({
   count: number | undefined;
   onClick: () => void;
 }) {
-  const label =
-    count === undefined
-      ? "Needs you"
-      : count > 0
-        ? `${count} need you`
-        : "Nothing needs you";
+  const label = needsYouSummaryButtonLabel(count);
 
   return (
     <button

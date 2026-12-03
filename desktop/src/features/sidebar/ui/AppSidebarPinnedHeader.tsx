@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ListChecks } from "lucide-react";
 import { isMacPlatform } from "@/shared/lib/platform";
 import { useIsFullscreen } from "@/shared/lib/useIsFullscreen";
 import { TopbarSearch } from "@/features/search/ui/TopbarSearch";
@@ -14,6 +14,7 @@ import {
 } from "@/shared/ui/sidebar";
 import { SidebarMenuLabel } from "@/shared/ui/sidebar-menu-label";
 import { useSidebar } from "@/shared/ui/sidebar";
+import { needsYouSummaryButtonLabel } from "@/features/cofounder/needsYouSummary";
 import {
   ActivityIcon,
   CollapseSidebarIcon,
@@ -62,6 +63,8 @@ type AppSidebarPinnedHeaderProps = {
 
 type AppSidebarPrimaryMenuProps = {
   homeBadgeCount: number;
+  needsYouCount: number | undefined;
+  onSelectNeedsYou: () => void;
   onSelectHome: () => void;
   suppressActivitySelection?: boolean;
   selectedView: SidebarSelectedView;
@@ -206,6 +209,8 @@ export function AppSidebarPinnedHeader({
 
 export function AppSidebarPrimaryMenu({
   homeBadgeCount,
+  needsYouCount,
+  onSelectNeedsYou,
   onSelectHome,
   suppressActivitySelection = false,
   selectedView,
@@ -217,6 +222,30 @@ export function AppSidebarPrimaryMenu({
       data-testid="sidebar-primary-menu"
     >
       <SidebarMenu className="sidebar-primary-menu">
+        <SidebarMenuItem data-testid="sidebar-needs-you-item">
+          <SidebarMenuButton
+            aria-label={needsYouSummaryButtonLabel(needsYouCount)}
+            data-testid="sidebar-needs-you"
+            isActive={selectedView === "today"}
+            onClick={(event) => {
+              const button = event.currentTarget;
+              onSelectNeedsYou();
+              window.requestAnimationFrame(() => {
+                if (button.isConnected) button.focus({ preventScroll: true });
+              });
+            }}
+            tooltip="Needs you"
+            type="button"
+          >
+            <ListChecks />
+            <SidebarMenuLabel>Needs you</SidebarMenuLabel>
+          </SidebarMenuButton>
+          {needsYouCount !== undefined && needsYouCount > 0 ? (
+            <SidebarMenuBadge data-testid="sidebar-needs-you-count">
+              {needsYouCount}
+            </SidebarMenuBadge>
+          ) : null}
+        </SidebarMenuItem>
         <SidebarMenuItem data-testid="sidebar-activity-item">
           <SidebarMenuButton
             data-testid="sidebar-activity-button"
