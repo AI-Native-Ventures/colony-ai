@@ -189,7 +189,7 @@ test("person approves task and site, confirms consequences, and takeover fences 
   );
   expect(
     await page.evaluate(() => window.colonyBrowserControlFixture?.confirmed()),
-  ).toBe(4);
+  ).toBe(5);
   await allow(page);
   await controls(page)
     .getByRole("button", { name: "Stop", exact: true })
