@@ -722,6 +722,200 @@ test("pressing Enter in a box with no form waits for the person and never types 
   assert.equal(search.ok, true);
 });
 
+test("a listed origin waives only a send click and records the site rule", async () => {
+  const env = setup({
+    elements: [
+      { backend: 81, role: "button", name: "Send message", extra: {} },
+    ],
+    brokerOptions: {
+      isSendWithoutAsking: async (businessId, origin) =>
+        businessId === "biz-1" && origin === "https://shop.example",
+    },
+  });
+  const snap = await snapshotRefs(env);
+  const result = await env.call("browser_click", {
+    tab: "tab-1",
+    ref: env.refOf(snap, "Send message"),
+  });
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(
+    env.events.some((event) => event.type === "confirmation-requested"),
+    false,
+  );
+  assert.equal(env.driver.count("click"), 1);
+  assert.deepEqual(
+    {
+      status: env.broker.getLog().at(-1).status,
+      summary: env.broker.getLog().at(-1).summary,
+    },
+    {
+      status: "sent_without_asking",
+      summary: "sent without asking (site rule https://shop.example)",
+    },
+  );
+});
+
+test("an unlisted send origin still shows the confirmation card", async () => {
+  const env = setup({
+    elements: [
+      { backend: 82, role: "button", name: "Send message", extra: {} },
+    ],
+    brokerOptions: { isSendWithoutAsking: async () => false },
+  });
+  const snap = await snapshotRefs(env);
+  const pending = env.call("browser_click", {
+    tab: "tab-1",
+    ref: env.refOf(snap, "Send message"),
+  });
+  const request = await until(() =>
+    env.events.find((event) => event.type === "confirmation-requested"),
+  );
+  assert.equal(request.sendRuleOrigin, "https://shop.example");
+  assert.equal(env.driver.count("click"), 0);
+  env.broker.confirm(request.actionId);
+  assert.equal((await pending).ok, true);
+});
+
+test("listed origins still ask when a control includes any payment, permission or destructive reason", async () => {
+  for (const name of [
+    "Pay and send",
+    "Allow notifications",
+    "Delete account",
+  ]) {
+    const env = setup({
+      elements: [{ backend: 83, role: "button", name, extra: {} }],
+      brokerOptions: { isSendWithoutAsking: async () => true },
+    });
+    const snap = await snapshotRefs(env);
+    const pending = env.call("browser_click", {
+      tab: "tab-1",
+      ref: env.refOf(snap, name),
+    });
+    const request = await until(() =>
+      env.events.find((event) => event.type === "confirmation-requested"),
+    );
+    assert.equal(request.sendRuleOrigin, undefined, name);
+    assert.equal(env.driver.count("click"), 0, name);
+    env.broker.confirm(request.actionId);
+    assert.equal((await pending).ok, true, name);
+  }
+});
+
+test("deny verdicts and the person-active fence stay in force on a listed origin", async () => {
+  const denied = setup({
+    elements: [
+      {
+        backend: 84,
+        role: "link",
+        name: "Send externally",
+        extra: { href: "mailto:lead@example.com" },
+      },
+    ],
+    brokerOptions: { isSendWithoutAsking: async () => true },
+  });
+  const deniedSnap = await snapshotRefs(denied);
+  assert.equal(
+    (
+      await denied.call("browser_click", {
+        tab: "tab-1",
+        ref: denied.refOf(deniedSnap, "Send externally"),
+      })
+    ).code,
+    "scheme_denied",
+  );
+  assert.equal(denied.driver.count("click"), 0);
+
+  const active = sharedSetup({
+    brokerOptions: { isSendWithoutAsking: async () => true },
+  });
+  active.driver.tabs.get("person").page.elements = [
+    { backend: 85, role: "button", name: "Send message", extra: {} },
+  ];
+  const activeSnap = await active.call("browser_snapshot", { tab: "person" });
+  assert.equal(activeSnap.ok, true, JSON.stringify(activeSnap));
+  active.broker.notifyHumanInput("person");
+  active.driver.tabs.get("person").humanInputAt = active.clock.wall - 1_000;
+  assert.equal(
+    (
+      await active.call("browser_click", {
+        tab: "person",
+        ref: active.refOf(activeSnap, "Send message"),
+      })
+    ).code,
+    "person_active",
+  );
+  assert.equal(active.driver.count("click"), 0);
+});
+
+test("removing a site rule during a grant makes the next send ask again", async () => {
+  let listed = true;
+  const env = setup({
+    elements: [
+      { backend: 86, role: "button", name: "Send message", extra: {} },
+    ],
+    brokerOptions: {
+      isSendWithoutAsking: async () => listed,
+    },
+  });
+  const snap = await snapshotRefs(env);
+  const ref = env.refOf(snap, "Send message");
+  assert.equal(
+    (await env.call("browser_click", { tab: "tab-1", ref })).ok,
+    true,
+  );
+  listed = false;
+  const pending = env.call("browser_click", { tab: "tab-1", ref });
+  const request = await until(() =>
+    env.events.find(
+      (event) =>
+        event.type === "confirmation-requested" &&
+        event.sendRuleOrigin === "https://shop.example",
+    ),
+  );
+  assert.equal(env.driver.count("click"), 1);
+  env.broker.confirm(request.actionId);
+  assert.equal((await pending).ok, true);
+  assert.equal(env.driver.count("click"), 2);
+});
+
+test("a listed origin waives explicit Enter submit but never credential typing", async () => {
+  const enter = setup({
+    brokerOptions: { isSendWithoutAsking: async () => true },
+  });
+  const snap = await snapshotRefs(enter);
+  const submitted = await enter.call("browser_type", {
+    tab: "tab-1",
+    ref: enter.refOf(snap, "Notes"),
+    text: "Message for the lead",
+    submit: true,
+  });
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  assert.equal(
+    enter.events.some((event) => event.type === "confirmation-requested"),
+    false,
+  );
+  assert.equal(enter.driver.count("type"), 1);
+  assert.equal(enter.broker.getLog().at(-1).status, "sent_without_asking");
+
+  const credential = setup({
+    brokerOptions: { isSendWithoutAsking: async () => true },
+  });
+  const credentialSnap = await snapshotRefs(credential);
+  assert.equal(
+    (
+      await credential.call("browser_type", {
+        tab: "tab-1",
+        ref: credential.refOf(credentialSnap, "Password"),
+        text: "hunter2",
+        submit: true,
+      })
+    ).code,
+    "credential_field",
+  );
+  assert.equal(credential.driver.count("type"), 0);
+});
+
 test("submitting a credential form needs confirmation", async () => {
   const env = setup();
   const snap = await snapshotRefs(env);

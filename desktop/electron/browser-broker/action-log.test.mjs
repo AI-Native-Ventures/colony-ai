@@ -73,6 +73,10 @@ test("unknown statuses fall back to error so the UI never trusts free text", () 
     log.append({ ...base, status: "confirmation_requested" }).status,
     "confirmation_requested",
   );
+  assert.equal(
+    log.append({ ...base, status: "sent_without_asking" }).status,
+    "sent_without_asking",
+  );
   assert.equal(log.append(undefined).status, "error");
 });
 

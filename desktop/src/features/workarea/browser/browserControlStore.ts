@@ -4,12 +4,13 @@ import {
   type BrowserBrokerEvent,
   type BrowserConfirmation,
   type BrowserGrant,
-} from "@/shared/api/browserBroker";
+} from "../../../shared/api/browserBroker.ts";
+import { browserSendRules } from "../../../shared/api/browserSendRules.ts";
 import {
   redactText,
   sanitizeUntrusted,
 } from "../../../../electron/browser-broker/redaction.mjs";
-import { browserApprovalOrigin } from "./browserTaskScope";
+import { browserApprovalOrigin } from "./browserTaskScope.ts";
 
 export type BrowserControlState = {
   enabled: boolean;
@@ -25,6 +26,7 @@ export type BrowserControlState = {
   grant: BrowserGrant | null;
   pending: readonly BrowserConfirmation[];
   requestedSites: readonly string[];
+  sendOrigins: readonly string[];
   log: readonly BrowserActionEntry[];
 };
 
@@ -35,12 +37,14 @@ export function createBrowserControlStore({
   taskId,
   communityOrigin,
   api = browserBroker,
+  sendRules = browserSendRules,
 }: {
   businessId: string;
   tabId: string;
   taskId: string | null;
   communityOrigin: string | null;
   api?: typeof browserBroker;
+  sendRules?: typeof browserSendRules;
 }) {
   let state: BrowserControlState = {
     enabled: false,
@@ -52,6 +56,7 @@ export function createBrowserControlStore({
     grant: null,
     pending: [],
     requestedSites: [],
+    sendOrigins: [],
     log: [],
   };
   const listeners = new Set<() => void>();
@@ -61,6 +66,7 @@ export function createBrowserControlStore({
   let revision = 0;
   let operationId = 0;
   let unsubscribe = () => {};
+  let unsubscribeSendRules = () => {};
   let refreshPromise: Promise<void> | null = null;
   let refreshAgain = false;
   const siteRequests = new Map<string, readonly string[]>();
@@ -140,10 +146,11 @@ export function createBrowserControlStore({
             enabled: true,
             defaultAccess: status.defaultAccess === true,
           });
-          const [grants, pending, log] = await Promise.all([
+          const [grants, pending, log, sendOrigins] = await Promise.all([
             api.grants(),
             api.pending(),
             api.log({ tabId, limit: 50 }),
+            businessId ? sendRules.list(businessId) : Promise.resolve([]),
           ]);
           if (!live()) return;
           if (version !== revision) {
@@ -160,6 +167,7 @@ export function createBrowserControlStore({
           update({
             pending: safePending(pending),
             log: mergeLog(log, [...state.log]),
+            sendOrigins: [...sendOrigins],
             requestedSites: awaitingApproval(grant),
           });
           if (!refreshAgain) return;
@@ -302,6 +310,13 @@ export function createBrowserControlStore({
       unsubscribe = api.onEvent((message) => {
         if (alive && session === lifetime) event(message);
       });
+      unsubscribeSendRules = sendRules.onChange((change) => {
+        if (alive && session === lifetime && change.businessId === businessId) {
+          revision += 1;
+          if (refreshPromise) refreshAgain = true;
+          update({ sendOrigins: [...change.origins] });
+        }
+      });
       return refresh();
     },
     refresh,
@@ -313,6 +328,7 @@ export function createBrowserControlStore({
       refreshPromise = null;
       refreshAgain = false;
       unsubscribe();
+      unsubscribeSendRules();
     },
     approve(agentId: string, origin: string) {
       const site = browserApprovalOrigin(origin);
@@ -379,15 +395,37 @@ export function createBrowserControlStore({
         return result;
       });
     },
-    confirm(actionId: string, approve: boolean) {
-      if (!state.pending.some((item) => item.actionId === actionId))
+    removeSendOrigin(origin: string) {
+      if (!state.sendOrigins.includes(origin))
+        return Promise.reject(new Error("No send rule exists for this site"));
+      return run("send-rule", async () => {
+        const origins = await sendRules.remove(businessId, origin);
+        update({ sendOrigins: [...origins] });
+        return origins;
+      });
+    },
+    confirm(actionId: string, approve: boolean, rememberSendOrigin?: string) {
+      const pending = state.pending.find((item) => item.actionId === actionId);
+      if (!pending)
         return Promise.reject(new Error("No action is awaiting confirmation"));
+      if (rememberSendOrigin && pending.sendRuleOrigin !== rememberSendOrigin)
+        return Promise.reject(
+          new Error("This send rule does not match the action"),
+        );
       return run("confirm", async () => {
-        const result = await (approve
-          ? api.confirm(actionId)
-          : api.reject(actionId));
+        const result = approve
+          ? rememberSendOrigin
+            ? await sendRules.confirmSend(
+                actionId,
+                businessId,
+                rememberSendOrigin,
+              )
+            : await api.confirm(actionId)
+          : await api.reject(actionId);
         if (!result.resolved)
           throw new Error("The action is no longer awaiting confirmation");
+        if (rememberSendOrigin)
+          update({ sendOrigins: [...(await sendRules.list(businessId))] });
         return result;
       });
     },

@@ -4,6 +4,7 @@ import { createActionLog, summarizeToolArgs } from "./action-log.mjs";
 import {
   classifyAction,
   confirmationSummary,
+  isCredentialField,
   isPaymentLinkCreateControl,
 } from "./classifier.mjs";
 import {
@@ -83,6 +84,11 @@ const MESSAGES = {
 };
 
 const ENDING_EVENTS = new Set(["revoked", "expired", "taken-over"]);
+const SEND_RULE_REASON_CODES = new Set([
+  "send_or_post",
+  "enter_submit",
+  "enter_submit_no_form",
+]);
 const FENCE_CODES = new Set([
   "fenced",
   "grant_revoked",
@@ -170,6 +176,7 @@ export function createBroker({
   maxScreenshotBytes = 2 * 1024 * 1024,
   maxActionMs = 60_000,
   controlTimeoutMs = 5_000,
+  isSendWithoutAsking = async () => false,
 } = {}) {
   const registries = new Map();
   const documentIds = new Map();
@@ -380,7 +387,7 @@ export function createBroker({
 
   async function requestConfirmation(
     ctx,
-    { tabId, summary, result, paymentLinkStep },
+    { tabId, summary, result, paymentLinkStep, sendRuleOrigin },
   ) {
     if (listeners.size === 0) throw new BrokerError("confirmation_required");
     const actionId = randomUUID();
@@ -397,6 +404,7 @@ export function createBroker({
         timer,
         summary,
         category: result.category,
+        ...(sendRuleOrigin ? { sendRuleOrigin } : {}),
         ...(paymentLinkStep ? { paymentLinkStep } : {}),
         expiresAt: now() + confirmationTimeoutMs,
       });
@@ -413,6 +421,7 @@ export function createBroker({
         summary,
         category: result.category,
         reasons: result.reasons.map((reason) => reason.code),
+        ...(sendRuleOrigin ? { sendRuleOrigin } : {}),
         ...(paymentLinkStep ? { paymentLinkStep } : {}),
         expiresAt: now() + confirmationTimeoutMs,
       });
@@ -745,15 +754,34 @@ export function createBroker({
     };
 
     if (verdict.decision === "confirm") {
+      const sendRuleAction =
+        action === "click" || (action === "type" && submit === true);
+      const sendOnlyReasons =
+        verdict.reasons.length > 0 &&
+        verdict.reasons.every((reason) =>
+          SEND_RULE_REASON_CODES.has(reason.code),
+        );
+      const sendRuleEligible =
+        sendRuleAction &&
+        action !== "upload" &&
+        !(action === "type" && isCredentialField(input.element)) &&
+        sendOnlyReasons &&
+        origin !== "";
+      const sendRuleEnabled =
+        sendRuleEligible &&
+        (await isSendWithoutAsking(ctx.grant.businessId, origin)) === true;
+      if (sendRuleEnabled) ctx.sendWithoutAskingOrigin = origin;
       const paymentLinkStep = paymentLinkConfirmation
         ? browserPaymentLinkStep(input, info.url)
         : undefined;
-      await requestConfirmation(ctx, {
-        tabId: args.tab,
-        summary: confirmationSummary(input, verdict),
-        result: verdict,
-        ...(paymentLinkStep ? { paymentLinkStep } : {}),
-      });
+      if (!sendRuleEnabled)
+        await requestConfirmation(ctx, {
+          tabId: args.tab,
+          summary: confirmationSummary(input, verdict),
+          result: verdict,
+          ...(paymentLinkStep ? { paymentLinkStep } : {}),
+          ...(sendRuleEligible ? { sendRuleOrigin: origin } : {}),
+        });
       await recheckDescribedElement();
     }
     ctx.check();
@@ -1193,12 +1221,25 @@ export function createBroker({
       ctx.check();
       const data = await Promise.race([TOOL_IMPL[name](ctx, args), aborted]);
       ctx.check();
-      record(grant, name, args, "ok", started, {
-        summary: `${name} ok`,
-        origin: typeof data?.origin === "string" ? data.origin : undefined,
-      });
+      const sendRuleOrigin = ctx.sendWithoutAskingOrigin;
+      record(
+        grant,
+        name,
+        args,
+        sendRuleOrigin ? "sent_without_asking" : "ok",
+        started,
+        {
+          summary: sendRuleOrigin
+            ? `sent without asking (site rule ${sendRuleOrigin})`
+            : `${name} ok`,
+          origin: typeof data?.origin === "string" ? data.origin : undefined,
+        },
+      );
       return { ok: true, ...data };
     } catch (error) {
+      const sendRuleNote = ctx.sendWithoutAskingOrigin
+        ? `sent without asking (site rule ${ctx.sendWithoutAskingOrigin}); `
+        : "";
       if (ctx.signal.aborted) {
         const verdict = ctx.fence?.check();
         const code = ctx.timedOut
@@ -1208,7 +1249,7 @@ export function createBroker({
             : "fenced";
         record(grant, name, args, "fenced", started, {
           code,
-          summary: `${name}: ${code}`,
+          summary: `${sendRuleNote}${name}: ${code}`,
         });
         return fail(code);
       }
@@ -1222,20 +1263,20 @@ export function createBroker({
               : "error";
         record(grant, name, args, status, started, {
           code: error.code,
-          summary: `${name}: ${error.code}`,
+          summary: `${sendRuleNote}${name}: ${error.code}`,
         });
         return fail(error.code, error.message, error.extra);
       }
       if (isDriverError(error)) {
         record(grant, name, args, "error", started, {
           code: error.driverCode,
-          summary: `${name}: ${error.driverCode}`,
+          summary: `${sendRuleNote}${name}: ${error.driverCode}`,
         });
         return fail(error.driverCode, DRIVER_ERROR_CODES[error.driverCode]);
       }
       record(grant, name, args, "error", started, {
         code: "driver_error",
-        summary: `${name}: driver_error`,
+        summary: `${sendRuleNote}${name}: driver_error`,
       });
       return fail("driver_error");
     } finally {
@@ -1290,6 +1331,9 @@ export function createBroker({
         tabId: entry.tabId,
         summary: entry.summary,
         category: entry.category,
+        ...(entry.sendRuleOrigin
+          ? { sendRuleOrigin: entry.sendRuleOrigin }
+          : {}),
         ...(entry.paymentLinkStep
           ? { paymentLinkStep: entry.paymentLinkStep }
           : {}),

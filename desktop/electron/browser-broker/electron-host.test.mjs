@@ -142,6 +142,7 @@ async function fixture(t, options = {}) {
     socketPath: path.join(dir, "s", "b.sock"),
     gateEnvironment: options.gateEnvironment ?? {},
     hostOptions: options.hostOptions ?? {},
+    rememberSendOrigin: options.rememberSendOrigin,
     proxyFactory: () => ({
       start: async () => 9999,
       stop: async () => network.push("stop-proxy"),
@@ -295,6 +296,84 @@ test("broker IPC accepts only the registered main window main frame", async () =
     ipc({ sender: contents, senderFrame: frame }, "agent-grant"),
     /Untrusted/u,
   );
+});
+
+test("only the main confirmation path can remember a pending send origin", async (t) => {
+  const remembered = [];
+  const f = await fixture(t, {
+    rememberSendOrigin: async (businessId, origin) => {
+      remembered.push([businessId, origin]);
+      return [origin];
+    },
+  });
+  const grant = await f.grant();
+  const actionId = "11111111-1111-4111-8111-111111111111";
+  f.host.broker.pendingConfirmations = () => [
+    {
+      actionId,
+      grantId: grant.id,
+      tabId: f.tab.id,
+      sendRuleOrigin: "https://example.com",
+    },
+  ];
+  const confirmed = [];
+  f.host.broker.confirm = (id) => {
+    confirmed.push(id);
+    return true;
+  };
+  const frame = { url: "colony://app/" };
+  const contents = { id: f.sender.id, mainFrame: frame };
+  const windows = new Map([
+    [contents.id, { label: "main", window: { webContents: contents } }],
+  ]);
+  const brokerIpc = createBrowserBrokerIpcHandler({
+    windows,
+    trusted: (url) => url === "colony://app/",
+    getHost: () => f.host,
+  });
+
+  await assert.rejects(
+    brokerIpc(
+      { sender: contents, senderFrame: frame },
+      "agent-confirm-send-rule",
+      { grantId: grant.id, actionId, origin: "https://example.com" },
+    ),
+    /Unsupported/u,
+  );
+  await assert.rejects(
+    f.host.confirmWithSendRule({
+      actionId,
+      businessId: "another-business",
+      origin: "https://example.com",
+      senderId: f.sender.id,
+    }),
+    /does not match/u,
+  );
+  assert.deepEqual(remembered, []);
+
+  assert.deepEqual(
+    await f.host.confirmWithSendRule({
+      actionId,
+      businessId: "business-a",
+      origin: "https://example.com",
+      senderId: f.sender.id,
+    }),
+    { resolved: true, origins: ["https://example.com"] },
+  );
+  assert.deepEqual(remembered, [["business-a", "https://example.com"]]);
+  assert.deepEqual(confirmed, [actionId]);
+
+  f.host.broker.pendingConfirmations = () => [];
+  assert.deepEqual(
+    await f.host.confirmWithSendRule({
+      actionId,
+      businessId: "business-a",
+      origin: "https://example.com",
+      senderId: f.sender.id,
+    }),
+    { resolved: false },
+  );
+  assert.equal(remembered.length, 1);
 });
 
 test("after the host stops, the window's polling gets an empty answer, not an error in the app log", async (t) => {

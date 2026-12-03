@@ -14,6 +14,7 @@ export const ACTION_LOG_LIMITS = Object.freeze({
 
 const STATUSES = new Set([
   "ok",
+  "sent_without_asking",
   "error",
   "denied",
   "confirmation_requested",

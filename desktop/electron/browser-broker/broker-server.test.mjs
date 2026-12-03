@@ -267,6 +267,28 @@ test("tools are empty until a grant, appear with a push, and vanish on revoke", 
   await env.cleanup();
 });
 
+test("the agent socket exposes no send-rule settings tool or mutation route", async () => {
+  const env = await start();
+  const { client } = connectClient(env.socketPath);
+  await until(() => client.isReady());
+  env.grant();
+  await until(async () => (await client.listTools()).length > 0);
+  const tools = await client.listTools();
+  assert.equal(
+    tools.some((tool) => /send.?rule/iu.test(tool.name)),
+    false,
+  );
+  const attempt = await client.callTool("browser_send_rule_add", {
+    businessId: "biz-1",
+    origin: "https://web.whatsapp.com",
+  });
+  assert.equal(attempt.ok, false);
+  assert.equal(attempt.code, "invalid_input");
+  assert.equal(env.driver.count("click"), 0);
+  client.close();
+  await env.cleanup();
+});
+
 test("a grant for one agent is invisible to every other agent", async () => {
   const env = await start();
   const a = connectClient(env.socketPath, AGENT_A);
@@ -351,7 +373,7 @@ test("production socket entrypoint bounds complete concurrent frames before disp
   await client.next((frame) => frame.type === "hello");
   env.grant();
   client.socket.write(
-    [1, 2, 3]
+    `${[1, 2, 3]
       .map((id) =>
         JSON.stringify({
           id,
@@ -360,7 +382,7 @@ test("production socket entrypoint bounds complete concurrent frames before disp
           args: {},
         }),
       )
-      .join("\n") + "\n",
+      .join("\n")}\n`,
   );
   const result = await client.next((frame) => frame.id === 3);
   assert.equal(result.code, "resource_limit");

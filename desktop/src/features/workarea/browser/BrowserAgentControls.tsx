@@ -207,6 +207,32 @@ export function BrowserAgentControls({
           </button>
         )}
       </div>
+      {state.sendOrigins.length ? (
+        <div className="flex flex-col gap-1" data-testid="browser-send-rules">
+          {state.sendOrigins.map((origin) => {
+            const host = new URL(origin).host;
+            return (
+              <div
+                className="flex min-w-0 items-center justify-between gap-2"
+                key={origin}
+              >
+                <span className="min-w-0 truncate">
+                  Agents send without asking on <strong>{host}</strong>
+                </span>
+                <button
+                  aria-label={`Ask again before sending on ${host}`}
+                  className="colony-work-area-choice shrink-0"
+                  disabled={busy}
+                  onClick={() => run(() => store.removeSendOrigin(origin))}
+                  type="button"
+                >
+                  Ask again
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
       {state.recoveryRequired ? (
         <div role="alert">
           <p>Agent access is revoked. Native browser controls need recovery.</p>
@@ -366,8 +392,25 @@ export function BrowserAgentControls({
               active={active}
               title={browserConfirmationTitle(pending.category)}
               summary={pending.summary}
+              sendRuleOrigin={
+                [
+                  "send_or_post",
+                  "enter_submit",
+                  "enter_submit_no_form",
+                ].includes(pending.category ?? "")
+                  ? pending.sendRuleOrigin
+                  : undefined
+              }
               busy={busy}
-              onConfirm={() => run(() => store.confirm(pending.actionId, true))}
+              onConfirm={(rememberSendOrigin) =>
+                run(() =>
+                  store.confirm(
+                    pending.actionId,
+                    true,
+                    rememberSendOrigin ? pending.sendRuleOrigin : undefined,
+                  ),
+                )
+              }
               onReject={() => run(() => store.confirm(pending.actionId, false))}
             />
           ))
@@ -409,6 +452,7 @@ export function BrowserAgentControls({
 function Confirmation({
   title,
   summary,
+  sendRuleOrigin,
   active,
   busy,
   onConfirm,
@@ -416,14 +460,16 @@ function Confirmation({
 }: {
   title: string;
   summary: string;
+  sendRuleOrigin?: string;
   active: boolean;
   busy: boolean;
-  onConfirm: () => void;
+  onConfirm: (rememberSendOrigin: boolean) => void;
   onReject: () => void;
 }) {
   const rejectRef = React.useRef<HTMLButtonElement>(null);
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const ownedFocus = React.useRef(false);
+  const [rememberSendOrigin, setRememberSendOrigin] = React.useState(false);
   React.useLayoutEffect(() => {
     if (!active) return;
     const previous = document.activeElement;
@@ -446,6 +492,12 @@ function Confirmation({
   }, [active]);
   const titleId = React.useId();
   const textId = React.useId();
+  let sendRuleHost: string | null = null;
+  try {
+    if (sendRuleOrigin) sendRuleHost = new URL(sendRuleOrigin).host;
+  } catch {
+    sendRuleHost = null;
+  }
   return (
     <div
       aria-describedby={textId}
@@ -465,11 +517,24 @@ function Confirmation({
         <p className="text-muted-foreground">Page text</p>
         <blockquote className="break-words">{summary}</blockquote>
       </div>
+      {sendRuleHost ? (
+        <label className="flex items-center gap-2">
+          <input
+            checked={rememberSendOrigin}
+            disabled={busy}
+            onChange={(event) => setRememberSendOrigin(event.target.checked)}
+            type="checkbox"
+          />
+          <span>
+            Don&apos;t ask again for sending on <strong>{sendRuleHost}</strong>
+          </span>
+        </label>
+      ) : null}
       <div className="flex gap-2">
         <button
           className="colony-work-area-choice"
           disabled={busy}
-          onClick={onConfirm}
+          onClick={() => onConfirm(rememberSendOrigin)}
           type="button"
         >
           Confirm action
