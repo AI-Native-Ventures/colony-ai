@@ -17,6 +17,7 @@ const windowLabel =
 const listeners = new Map();
 const browserListeners = new Set();
 const browserBrokerListeners = new Set();
+const browserSendRulesListeners = new Set();
 const updaterListeners = new Set();
 let sequence = 0;
 
@@ -60,6 +61,16 @@ ipcRenderer.on("colony:browser-broker-event", (_event, message) => {
   }
 });
 
+ipcRenderer.on("colony:browser-send-rules-changed", (_event, message) => {
+  for (const callback of browserSendRulesListeners) {
+    try {
+      callback(message);
+    } catch {
+      /* Isolate renderer observers. */
+    }
+  }
+});
+
 contextBridge.exposeInMainWorld("colonyBrowserBroker", {
   request: (action, payload = {}) =>
     ipcRenderer.invoke("colony:browser-broker", action, payload),
@@ -70,6 +81,29 @@ contextBridge.exposeInMainWorld("colonyBrowserBroker", {
     return () => browserBrokerListeners.delete(callback);
   },
 });
+
+if (windowLabel === "main")
+  contextBridge.exposeInMainWorld("colonyBrowserSendRules", {
+    list: (businessId) =>
+      ipcRenderer.invoke("colony:browser-send-rules", "list", { businessId }),
+    remove: (businessId, origin) =>
+      ipcRenderer.invoke("colony:browser-send-rules", "remove", {
+        businessId,
+        origin,
+      }),
+    confirmSend: (actionId, businessId, origin) =>
+      ipcRenderer.invoke("colony:browser-send-rules", "confirm-send", {
+        actionId,
+        businessId,
+        origin,
+      }),
+    onChange: (callback) => {
+      if (typeof callback !== "function")
+        throw new Error("Invalid browser send-rule listener");
+      browserSendRulesListeners.add(callback);
+      return () => browserSendRulesListeners.delete(callback);
+    },
+  });
 
 async function browserRequest(action, payload = {}) {
   const reply = await ipcRenderer.invoke("colony:browser", action, payload);

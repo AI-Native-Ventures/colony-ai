@@ -42,6 +42,8 @@ export function browserConfirmationTitle(category?: string | null): string {
     case "payment":
       return "Confirm this purchase or payment?";
     case "send_or_post":
+    case "enter_submit":
+    case "enter_submit_no_form":
       return "Send or publish this content?";
     case "permission":
       return "Change site permissions?";

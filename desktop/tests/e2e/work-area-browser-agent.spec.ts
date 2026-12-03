@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
 import { installMockBridge } from "../helpers/bridge";
 import { waitForAnimations } from "../helpers/animations";
 import { installBrowserHostFake } from "./helpers/browserHostFake";
 import { installBrowserBrokerFake } from "./helpers/browserBrokerFake";
 
 const agentId = "a".repeat(64);
+const proofDir = "/Users/mac/worktrees/.lanes/wa-send-switch-proof";
 
 async function boot(page: Page, enabled = true, channelName = "alice-tyler") {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -101,17 +103,25 @@ test("person approves task and site, confirms consequences, and takeover fences 
     ["send_or_post", "Send message", "Send or publish this content?"],
     ["send_or_post", "Publish post", "Send or publish this content?"],
     ["permission", "Allow notifications", "Change site permissions?"],
+    ["destructive", "Delete account", "Confirm this action?"],
   ]) {
     const nativeCallsBefore = await page.evaluate(
       () => window.__browserFake?.calls.length ?? 0,
     );
     await page.evaluate(
       ({ category, summary }) =>
-        window.colonyBrowserControlFixture?.confirmation(category, summary),
+        window.colonyBrowserControlFixture?.confirmation(
+          category,
+          summary,
+          "https://example.com",
+        ),
       { category, summary },
     );
     const dialog = controls(page).getByRole("alertdialog", { name: title });
     await expect(dialog).toBeVisible();
+    if (category === "send_or_post")
+      await expect(dialog.getByRole("checkbox")).toHaveCount(1);
+    else await expect(dialog.getByRole("checkbox")).toHaveCount(0);
     await expect(
       dialog.getByRole("button", { name: "Reject", exact: true }),
     ).toBeFocused();
@@ -179,7 +189,7 @@ test("person approves task and site, confirms consequences, and takeover fences 
   );
   expect(
     await page.evaluate(() => window.colonyBrowserControlFixture?.confirmed()),
-  ).toBe(4);
+  ).toBe(5);
   await allow(page);
   await controls(page)
     .getByRole("button", { name: "Stop", exact: true })
@@ -187,6 +197,72 @@ test("person approves task and site, confirms consequences, and takeover fences 
   await expect(page.getByTestId("browser-controller")).toHaveText(
     "You’re browsing",
   );
+});
+
+test("send rule checkbox persists the site and Ask again removes it", async ({
+  page,
+}) => {
+  await boot(page);
+  await allow(page);
+  await page.evaluate(() =>
+    window.colonyBrowserControlFixture?.confirmation(
+      "send_or_post",
+      "Send this approved WhatsApp message",
+      "https://web.whatsapp.com",
+    ),
+  );
+
+  const dialog = controls(page).getByRole("alertdialog", {
+    name: "Send or publish this content?",
+  });
+  const checkbox = dialog.getByRole("checkbox", {
+    name: "Don't ask again for sending on web.whatsapp.com",
+  });
+  await expect(checkbox).toBeVisible();
+  await waitForAnimations(page);
+  await mkdir(proofDir, { recursive: true });
+  await page.screenshot({ path: `${proofDir}/send-card.png` });
+
+  await checkbox.check();
+  await dialog.getByRole("button", { name: "Confirm action" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(controls(page).getByTestId("browser-send-rules")).toContainText(
+    "Agents send without asking on web.whatsapp.com",
+  );
+  expect(
+    await page.evaluate(() =>
+      window.colonyBrowserControlFixture?.getSendRules(),
+    ),
+  ).toEqual(["https://web.whatsapp.com"]);
+  expect(
+    await page.evaluate(
+      () =>
+        window.colonyBrowserControlFixture?.calls.find(
+          (call) => call.action === "send-rule-confirm",
+        )?.payload.origin,
+    ),
+  ).toBe("https://web.whatsapp.com");
+  await waitForAnimations(page);
+  await page.screenshot({ path: `${proofDir}/agent-controls.png` });
+
+  await controls(page)
+    .getByRole("button", {
+      name: "Ask again before sending on web.whatsapp.com",
+    })
+    .click();
+  await expect(page.getByTestId("browser-send-rules")).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      window.colonyBrowserControlFixture?.getSendRules(),
+    ),
+  ).toEqual([]);
+  expect(
+    await page.evaluate(() =>
+      window.colonyBrowserControlFixture?.calls.some(
+        (call) => call.action === "send-rule-remove",
+      ),
+    ),
+  ).toBe(true);
 });
 
 test("failed native Stop keeps access revoked and exposes control recovery", async ({

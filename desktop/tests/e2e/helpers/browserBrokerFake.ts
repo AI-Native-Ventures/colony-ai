@@ -8,11 +8,17 @@ import type {
 /** What a spec can do with the fake broker, through `window`. */
 export type BrowserControlFixture = {
   calls: { action: string; payload: Record<string, unknown> }[];
+  getSendRules(): string[];
+  setSendRules(origins: string[]): void;
   grant(): { defaultAccess?: boolean; allowedOrigins: string[] } | null;
   confirmed(): number;
   holdConfirmation(): void;
   failNextStop(): void;
-  confirmation(category: string, summary: string): void;
+  confirmation(
+    category: string,
+    summary: string,
+    sendRuleOrigin?: string,
+  ): void;
   /** The agent's browser call reached main and it has no browser yet. */
   requestAccess(
     agentId: string,
@@ -54,6 +60,10 @@ export async function installBrowserBrokerFake(
       const pending = new Map<string, BrowserConfirmation>();
       const accessRequests = new Map<string, BrowserBrokerEvent>();
       const listeners = new Set<(event: BrowserBrokerEvent) => void>();
+      const sendRuleListeners = new Set<
+        (change: { businessId: string; origins: string[] }) => void
+      >();
+      let sendOrigins: string[] = [];
       const calls: { action: string; payload: Record<string, unknown> }[] = [];
       let holdConfirm = false;
       let held: ((result: { resolved: boolean }) => void) | null = null;
@@ -196,9 +206,51 @@ export async function installBrowserBrokerFake(
           }
         },
       };
+      window.colonyBrowserSendRules = {
+        async list() {
+          return [...sendOrigins];
+        },
+        async remove(businessId, origin) {
+          calls.push({
+            action: "send-rule-remove",
+            payload: { businessId, origin },
+          });
+          sendOrigins = sendOrigins.filter((value) => value !== origin);
+          const change = { businessId, origins: [...sendOrigins] };
+          for (const listener of sendRuleListeners) listener(change);
+          return [...sendOrigins];
+        },
+        async confirmSend(actionId, businessId, origin) {
+          calls.push({
+            action: "send-rule-confirm",
+            payload: { actionId, businessId, origin },
+          });
+          sendOrigins = [...new Set([...sendOrigins, origin])];
+          const result = (await window.colonyBrowserBroker?.request(
+            "agent-confirm",
+            { actionId },
+          )) as { resolved: boolean };
+          const change = { businessId, origins: [...sendOrigins] };
+          for (const listener of sendRuleListeners) listener(change);
+          return { ...result, origins: [...sendOrigins] };
+        },
+        onChange(callback) {
+          sendRuleListeners.add(callback);
+          return () => sendRuleListeners.delete(callback);
+        },
+      };
       Object.assign(window, {
         colonyBrowserControlFixture: {
           calls,
+          getSendRules: () => [...sendOrigins],
+          setSendRules(origins: string[]) {
+            sendOrigins = [...origins];
+            const change = {
+              businessId: grant?.businessId ?? "",
+              origins: [...sendOrigins],
+            };
+            for (const listener of sendRuleListeners) listener(change);
+          },
           grant: () => grant,
           confirmed: () => confirmed,
           failNextStop: () => {
@@ -207,7 +259,11 @@ export async function installBrowserBrokerFake(
           holdConfirmation: () => {
             holdConfirm = true;
           },
-          confirmation(category: string, summary: string) {
+          confirmation(
+            category: string,
+            summary: string,
+            sendRuleOrigin?: string,
+          ) {
             if (!grant) throw new Error("No task");
             const entry = {
               actionId: crypto.randomUUID(),
@@ -215,6 +271,7 @@ export async function installBrowserBrokerFake(
               tabId: grant.primaryTabId,
               summary,
               category,
+              ...(sendRuleOrigin ? { sendRuleOrigin } : {}),
               expiresAt: Date.now() + 30_000,
             };
             pending.set(entry.actionId, entry);

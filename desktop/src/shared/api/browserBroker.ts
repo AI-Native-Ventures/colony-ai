@@ -37,6 +37,8 @@ export type BrowserConfirmation = {
   tabId: string;
   summary: string;
   category?: string | null;
+  /** Exact page origin for the person-only send rule checkbox. */
+  sendRuleOrigin?: string;
   expiresAt?: number;
   paymentLinkStep?: {
     host: string;

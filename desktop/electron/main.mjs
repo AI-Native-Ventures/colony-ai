@@ -26,6 +26,12 @@ import {
   createBrowserBrokerIpcHandler,
   BROWSER_BROKER_EVENT_CHANNEL,
 } from "./browser-broker/electron-host.mjs";
+import { createBrowserSendRuleStore } from "./browser-broker/send-rules.mjs";
+import {
+  BROWSER_SEND_RULES_CHANGED_CHANNEL,
+  BROWSER_SEND_RULES_CHANNEL,
+  createBrowserSendRulesIpcHandler,
+} from "./browser-broker/send-rules-ipc.mjs";
 import {
   applyWindowAction,
   createAppWindow,
@@ -119,6 +125,7 @@ app.setPath(
     env: process.env,
   }),
 );
+const browserSendRules = createBrowserSendRuleStore(app.getPath("userData"));
 // Kill switch for the visible browser tab. It is on by default; setting
 // COLONY_DISABLE_BROWSER_TAB=1 removes the renderer bridge and refuses tabs.
 const browserTabEnabled = process.env.COLONY_DISABLE_BROWSER_TAB !== "1";
@@ -287,6 +294,14 @@ async function boot() {
     scriptPath: fileURLToPath(
       new URL("./browser-broker/mcp-server.mjs", import.meta.url),
     ),
+    rememberSendOrigin: (businessId, origin) =>
+      browserSendRules.add(businessId, origin),
+    hostOptions: {
+      brokerOptions: {
+        isSendWithoutAsking: (businessId, origin) =>
+          browserSendRules.has(businessId, origin),
+      },
+    },
     chooseFile: async () => {
       const result = await dialog.showOpenDialog(mainWindow, {
         properties: ["openFile"],
@@ -518,6 +533,29 @@ async function boot() {
       windows,
       trusted,
       getHost: () => browserAgentHost,
+    }),
+  );
+
+  ipcMain.handle(
+    BROWSER_SEND_RULES_CHANNEL,
+    createBrowserSendRulesIpcHandler({
+      windows,
+      trusted,
+      getHost: () => browserAgentHost,
+      sendRules: browserSendRules,
+      onChange: ({ businessId, origins }) => {
+        for (const entry of windows.values()) {
+          if (
+            entry.label === "main" &&
+            !entry.window.isDestroyed() &&
+            !entry.window.webContents.isDestroyed()
+          )
+            entry.window.webContents.send(BROWSER_SEND_RULES_CHANGED_CHANNEL, {
+              businessId,
+              origins,
+            });
+        }
+      },
     }),
   );
 

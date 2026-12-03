@@ -25,6 +25,7 @@ export async function createElectronBrowserAgentHost({
   fixturePrivateExceptions = [],
   proxyFactory = createEgressProxy,
   hostOptions = {},
+  rememberSendOrigin,
 } = {}) {
   if (!enabled) return createBrowserAgentHost({ enabled: false });
   const packagedGate = await readPackagedGate(gateEnvironment);
@@ -347,6 +348,29 @@ export async function createElectronBrowserAgentHost({
     return result;
   }
 
+  async function confirmWithSendRule({
+    actionId,
+    businessId,
+    origin,
+    senderId,
+  }) {
+    if (stopped) throw new Error("The agent browser is stopped");
+    if (typeof rememberSendOrigin !== "function")
+      throw new Error("Browser send rules are unavailable.");
+    const pending = host.broker
+      .pendingConfirmations()
+      .find((entry) => entry.actionId === actionId);
+    if (!pending) return { resolved: false };
+    const grant = ownedGrant(pending.grantId, senderId);
+    if (grant.businessId !== businessId || pending.sendRuleOrigin !== origin)
+      throw new Error("The send confirmation does not match this site rule.");
+    const origins = await rememberSendOrigin(grant.businessId, origin);
+    return {
+      resolved: host.broker.confirm(actionId),
+      origins,
+    };
+  }
+
   return {
     ...host,
     /** True once the app began shutting the agent browser down. */
@@ -368,6 +392,7 @@ export async function createElectronBrowserAgentHost({
         else listener(event);
       }),
     handleRequest,
+    confirmWithSendRule,
     async stop() {
       stopped = true;
       unsubscribe();
