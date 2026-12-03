@@ -728,6 +728,7 @@ export function AppShell() {
       presenceStatus={presenceSession.currentStatus}
       isPresencePending={presenceSession.isPending}
       profile={profileQuery.data}
+      scopeSearchFocusRequest={scopeSearchFocusRequest}
       searchFocusRequest={searchFocusRequest}
       selfUserStatus={
         deferredPubkey
@@ -958,6 +959,7 @@ export function AppShell() {
                           scopeSearchFocusRequest,
                         ]}
                         onSelectHome={() => void goHome()}
+                        onSelectNeedsYou={() => void goNeedsYou()}
                         onSelectTeam={() => void goTeam()}
                         onSelectClients={() => void goClients()}
                         onSelectSettings={handleOpenSettings}
@@ -1068,6 +1070,7 @@ export function AppShell() {
                       card={relayConnectionCard}
                       errorMessage={channelsErrorDisplay}
                       hasCommunityRail={hasCommunityRail}
+                      placement={mapShellEnabled ? "top" : "sidebar"}
                     />
                   </div>
                 )}

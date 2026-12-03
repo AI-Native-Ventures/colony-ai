@@ -14,6 +14,7 @@ import {
   type ChannelSection,
 } from "@/features/sidebar/lib/useChannelSections";
 import { useActiveWorkingChannelsById } from "@/features/sidebar/lib/useActiveWorkingChannelsById";
+import { useNeedsYouSummary } from "@/features/cofounder/needsYouSummary";
 import { useDmSidebarMetadata } from "@/features/sidebar/useDmSidebarMetadata";
 import { sortDmChannelsForSidebar } from "@/features/sidebar/lib/dmSidebarSort";
 import {
@@ -124,6 +125,7 @@ export function AppSidebar({
   onCreateAgent,
   onSelectTeam,
   onSelectClients,
+  onSelectNeedsYou,
   onSelectHome,
   onSelectChannel,
   onOpenSearchResult,
@@ -151,6 +153,8 @@ export function AppSidebar({
   const { status: updateStatus } = useUpdaterContext();
   const canShowSidebarUpdateCard = shouldShowSidebarUpdateCard(updateStatus);
   const { open: sidebarOpen, openMobile, toggleSidebar } = useSidebar();
+  const { data: needsYouSummary } = useNeedsYouSummary();
+  const needsYouCount = needsYouSummary?.total;
   const isMobile = useIsMobile();
   const isCollapsedRail = !isMobile && !sidebarOpen;
   const [isSidebarUpdateCardDismissed, setIsSidebarUpdateCardDismissed] =
@@ -602,6 +606,8 @@ export function AppSidebar({
               {!isCollapsedRail ? (
                 <AppSidebarPrimaryMenu
                   homeBadgeCount={homeBadgeCount}
+                  needsYouCount={needsYouCount}
+                  onSelectNeedsYou={onSelectNeedsYou}
                   onSelectHome={onSelectHome}
                   suppressActivitySelection={suppressActivitySelection}
                   selectedView={selectedView}
@@ -626,11 +632,13 @@ export function AppSidebar({
                     unreadChannelIds.has(channel.id),
                   )}
                   homeBadgeCount={homeBadgeCount}
+                  needsYouCount={needsYouCount}
                   isActivityActive={
                     selectedView === "home" && !suppressActivitySelection
                   }
                   onExpand={toggleSidebar}
                   onSelectChannel={onSelectChannel}
+                  onSelectNeedsYou={onSelectNeedsYou}
                   onSelectHome={onSelectHome}
                 />
               ) : null}

@@ -152,6 +152,7 @@
         "map-row-menu.spec.ts",
         "map-plus-buttons.spec.ts",
         "map-workspace-unread.spec.ts",
+        "map-shell-parity.spec.ts",
         "shell-helpers.spec.ts",
         "fullmap-slice1.spec.ts",
         "fullmap-slice2.spec.ts"

@@ -9,9 +9,9 @@
     },
     {
       "id": "map_home",
-      "name": "Map home",
-      "description": "Preview the company-map home and top bar",
-      "defaultEnabled": true,
+      "name": "Map layout",
+      "description": "Experimental: the company map as home, with a top bar. The sidebar is the normal layout.",
+      "defaultEnabled": false,
       "platforms": ["desktop"]
     }
   ]

@@ -1,6 +1,8 @@
 import * as React from "react";
 import { BellOff } from "lucide-react";
 
+import { useIsOtherSetupAgent } from "@/features/agents/useKnownAgentPubkeys";
+import { OtherSetupAgentMarker } from "@/features/agents/ui/OtherSetupAgentMarker";
 import { useOpenDmMutation } from "@/features/channels/hooks";
 import { useFunctionSlotsQuery } from "@/features/cofounder/hooks";
 import { useCommunities } from "@/features/communities/useCommunities";
@@ -46,6 +48,15 @@ import {
 } from "@/shared/ui/popover";
 
 const CUSTOMER_CHAT_LIMIT = 8;
+/** The sidebar's label for the cloud mark (kept in step by the shared marker). */
+const OTHER_SETUP_LABEL = "Not managed on this device";
+
+/** A chat with exactly one other person: the sidebar marks that person's agent. */
+function singleDmAgentPubkey(
+  participants: Array<{ pubkey: string }> | undefined,
+): string | undefined {
+  return participants?.length === 1 ? participants[0].pubkey : undefined;
+}
 const HOVER_CLOSE_DELAY_MS = 180;
 
 export type ChatsMenuProps = {
@@ -78,6 +89,7 @@ function displayCustomerName(contact: WhatsAppContact): string {
 }
 
 function ChatRow({
+  agentPubkey,
   channelRow = false,
   icon,
   isMuted = false,
@@ -90,6 +102,11 @@ function ChatRow({
   testId,
   unread,
 }: {
+  /**
+   * The one agent this chat is with. When it is not managed on this device the
+   * row carries the sidebar's cloud mark, with the same label.
+   */
+  agentPubkey?: string;
   channelRow?: boolean;
   icon: React.ReactNode;
   isMuted?: boolean;
@@ -112,8 +129,10 @@ function ChatRow({
       rowRef.current?.focus();
     }
   }, [menuChannelId]);
+  const isOtherSetupAgent = useIsOtherSetupAgent(agentPubkey);
   const accessibleName = [
     label,
+    isOtherSetupAgent ? OTHER_SETUP_LABEL : null,
     unread ? `${unread} unread` : null,
     isMuted ? "muted" : null,
   ]
@@ -135,6 +154,12 @@ function ChatRow({
       <span className={`map-shell-row-label${isUnread ? " is-unread" : ""}`}>
         {label}
       </span>
+      {isOtherSetupAgent ? (
+        <OtherSetupAgentMarker
+          className="map-shell-provenance-mark"
+          testId={testId ? `${testId}-provenance` : undefined}
+        />
+      ) : null}
       {isMuted ? (
         <BellOff aria-hidden="true" className="map-shell-muted-mark" />
       ) : null}
@@ -569,6 +594,9 @@ export function ChatsMenuContent({
           );
           return (
             <ChatRow
+              agentPubkey={singleDmAgentPubkey(
+                dmParticipantsByChannelId[channel.id],
+              )}
               icon={
                 <DirectMessageIcon
                   channel={channel}
@@ -618,6 +646,9 @@ export function ChatsMenuContent({
               );
               return (
                 <ChatRow
+                  agentPubkey={singleDmAgentPubkey(
+                    dmParticipantsByChannelId[channel.id],
+                  )}
                   icon={
                     <DirectMessageIcon
                       channel={channel}
