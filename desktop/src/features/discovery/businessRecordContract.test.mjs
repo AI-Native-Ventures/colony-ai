@@ -25,26 +25,28 @@ function event(id, created_at, dTag, content = "{}") {
   };
 }
 
-test("latestByDTag chooses the newest valid record and a stable id tie-break", () => {
-  const rows = latestByDTag(
-    [
-      event("a", 10, "record:one", '{"value":1}'),
-      event("z", 11, "record:one", '{"value":2}'),
-      event("b", 11, "record:one", '{"value":3}'),
-      event("c", 12, "record:one", "not-json"),
-    ],
-    (item) => {
-      try {
-        return JSON.parse(item.content);
-      } catch {
-        return null;
-      }
-    },
-  );
+test("latestByDTag uses the relay's lowest-id tie-break in either arrival order", () => {
+  const earlier = event("a", 10, "record:one", '{"value":1}');
+  const higherId = event("z", 11, "record:one", '{"value":"higher"}');
+  const lowerId = event("b", 11, "record:one", '{"value":"lower"}');
+  const invalid = event("c", 12, "record:one", "not-json");
+  const parse = (item) => {
+    try {
+      return JSON.parse(item.content);
+    } catch {
+      return null;
+    }
+  };
 
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].event.id, "z");
-  assert.deepEqual(rows[0].record, { value: 2 });
+  for (const tiedEvents of [
+    [higherId, lowerId],
+    [lowerId, higherId],
+  ]) {
+    const rows = latestByDTag([earlier, ...tiedEvents, invalid], parse);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].event.id, "b");
+    assert.deepEqual(rows[0].record, { value: "lower" });
+  }
 });
 
 test("proposal conversion ids stay fixed for retries of the same version", async () => {

@@ -8,25 +8,14 @@ import {
   W10Page,
 } from "./BusinessCommon";
 import { STAGES, type LeadContext } from "./leadShared";
+import { groupPipelineProspects } from "./pipelineRows";
 
 export { LeadDetailScreen } from "./LeadDetailScreen";
 export { LeadsScreen } from "./LeadsScreen";
 
 export function PipelineScreen(context: LeadContext) {
   const navigate = useNavigate();
-  const prospects = context.records.prospects.filter(
-    ({ record }) =>
-      record.status === "active" &&
-      record.prospect.qualification === "qualified",
-  );
-  const openProspects = prospects.filter(
-    ({ record }) => !["won", "lost"].includes(record.prospect.stage),
-  );
-  const potentialValue = openProspects.reduce(
-    (total, { record }) =>
-      total + (record.prospect.potentialMonthlyValueMinor ?? 0),
-    0,
-  );
+  const pipeline = groupPipelineProspects(context.records.prospects);
 
   return (
     <W10Page wide testId="w10-pipeline-page">
@@ -46,25 +35,21 @@ export function PipelineScreen(context: LeadContext) {
       <section aria-label="Pipeline summary" className="w10-metrics">
         <Metric
           label="Open opportunities"
-          value={openProspects.length.toString()}
+          value={pipeline.openProspects.length.toString()}
         />
         <Metric
           label="New clients"
-          value={prospects
-            .filter(({ record }) => record.prospect.stage === "won")
-            .length.toString()}
+          value={pipeline.newClientsCount.toString()}
         />
         <Metric
           label="Monthly opportunity"
-          value={formatZar(potentialValue)}
+          value={formatZar(pipeline.potentialValueMinor)}
           note="Potential service value"
         />
       </section>
       <div className="w10-pipeline-board">
         {STAGES.map((item) => {
-          const cards = prospects.filter(
-            ({ record }) => record.prospect.stage === item.value,
-          );
+          const cards = pipeline.byStage.get(item.value) ?? [];
           return (
             <section
               aria-label={item.label}

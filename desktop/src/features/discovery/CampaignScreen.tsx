@@ -80,17 +80,21 @@ import { OutreachBatchDialog } from "./OutreachBatchDialog";
 import { OutreachFilterControls } from "./OutreachFilterControls";
 import {
   EMPTY_OUTREACH_FILTERS,
-  filterOutreachRows,
   type OutreachFilters,
-  type OutreachWhatsAppStatus,
 } from "./outreachSelection";
+import {
+  buildCampaignFilterRows,
+  buildCampaignProspectRows,
+  buildVisibleCampaignRows,
+} from "./campaignRows";
+import { buildBusinessProspectIndex } from "./businessRecordIndexes";
 import { buildLeadLink } from "@/shared/lib/entityLink";
 import {
-  findWhatsAppContactForLead,
   getWhatsAppLeadStatus,
   useWhatsAppLeadData,
 } from "@/features/whatsapp-outreach/whatsappLeadStatus";
 import { whatsappLeadStatusLabel } from "@/features/whatsapp-outreach/whatsappOutreachModels";
+import { buildWhatsAppContactIndexes } from "@/features/whatsapp-outreach/whatsappContactIndexes";
 import type { OutreachBatchLead } from "./outreachBatch";
 import { calculateOutreachFitScore } from "./outreachFitScore";
 import { findScoutDirectMessage } from "./leadShared";
@@ -169,6 +173,15 @@ export function CampaignScreen(context: CampaignContext) {
   const [pendingBulkUpdate, setPendingBulkUpdate] =
     React.useState<PendingBulkProspectUpdate | null>(null);
   const whatsapp = useWhatsAppLeadData();
+  const prospectsById = React.useMemo(
+    () => buildBusinessProspectIndex(context.records.prospects),
+    [context.records.prospects],
+  );
+  const contactsByLeadId = React.useMemo(
+    () =>
+      buildWhatsAppContactIndexes(whatsapp.contactsQuery.data ?? []).byLeadId,
+    [whatsapp.contactsQuery.data],
+  );
   const recordsRef = React.useRef(context.records);
   recordsRef.current = context.records;
 
@@ -290,9 +303,6 @@ export function CampaignScreen(context: CampaignContext) {
     }
   }, [openedGroupHasCampaign, selectedGroupId]);
 
-  if (!provider || (!selectedCampaign && !openedGroup)) {
-    return null;
-  }
   const group = selectedGroup ?? openedGroup;
   const activeMultiCityTab =
     group &&
@@ -330,82 +340,56 @@ export function CampaignScreen(context: CampaignContext) {
   const campaign = allCities
     ? summaryCampaign
     : (activeCityCampaign ?? selectedCampaign ?? summaryCampaign);
-  if (!campaign) return null;
+  const campaignRows = React.useMemo(
+    () => (campaign ? buildCampaignProspectRows(campaign, prospectsById) : []),
+    [campaign, prospectsById],
+  );
+  const qualificationHeadsByLeadId = React.useMemo(
+    () =>
+      new Map(
+        context.records.qualificationObservations.map((head) => [
+          head.record.leadId,
+          head.record,
+        ]),
+      ),
+    [context.records.qualificationObservations],
+  );
+  const campaignFilterRows = React.useMemo(
+    () =>
+      buildCampaignFilterRows(
+        campaignRows,
+        contactsByLeadId,
+        whatsapp.inBatchLeadIds,
+        getWhatsAppLeadStatus,
+      ),
+    [campaignRows, contactsByLeadId, whatsapp.inBatchLeadIds],
+  );
+  const visibleRows = React.useMemo(
+    () =>
+      buildVisibleCampaignRows({
+        rows: campaignFilterRows,
+        outreachFilters,
+        query,
+        filter,
+        sort,
+        matchesFilter,
+        compareFit: (left, right) =>
+          compareDiscoveryTagFit(
+            left.discoveryTags ?? [],
+            left.fitScore,
+            right.discoveryTags ?? [],
+            right.fitScore,
+          ),
+      }),
+    [campaignFilterRows, filter, outreachFilters, query, sort],
+  );
+  if (!provider || (!selectedCampaign && !openedGroup) || !campaign) {
+    return null;
+  }
   const currentCampaign = campaign;
   const sourceCampaignId = allCities ? undefined : campaign.id;
   const campaignRunner = campaign.runBy;
 
-  const campaignRows = campaign.prospectIds
-    .slice(0, Math.min(campaign.count, campaign.prospectIds.length))
-    .map((prospectId) =>
-      context.records.prospects.find(
-        (candidate) => candidate.record.prospectId === prospectId,
-      ),
-    )
-    .filter((row): row is CampaignProspect =>
-      Boolean(row && row.record.status === "active"),
-    );
-  const qualificationHeadsByLeadId = new Map(
-    context.records.qualificationObservations.map((head) => [
-      head.record.leadId,
-      head.record,
-    ]),
-  );
-  const campaignFilterRows = campaignRows.map((row) => {
-    const prospect = row.record.prospect;
-    const contact = findWhatsAppContactForLead(
-      row.record.prospectId,
-      whatsapp.contactsQuery.data ?? [],
-    );
-    const whatsappStatus: OutreachWhatsAppStatus =
-      contact?.stage === "not_on_whatsapp"
-        ? "no-number"
-        : getWhatsAppLeadStatus(
-            contact,
-            whatsapp.inBatchLeadIds.has(row.record.prospectId),
-          );
-    const stage =
-      prospect.qualification === "unreviewed" ? "new" : prospect.stage;
-    return {
-      campaign: row,
-      id: row.record.prospectId,
-      searchableText: [
-        prospect.party.displayName,
-        prospect.location ?? "",
-        prospect.vertical,
-        prospect.contactName ?? "",
-        prospect.phone ?? "",
-      ].join(" "),
-      hasPhone: Boolean(
-        prospect.whatsappPhone?.trim() ||
-          prospect.phone?.trim() ||
-          contact?.e164,
-      ),
-      whatsappStatus,
-      stage,
-      prospect,
-      contact,
-    };
-  });
-  const visibleRows = filterOutreachRows(
-    campaignFilterRows,
-    outreachFilters,
-    query,
-  )
-    .filter(({ prospect }) => matchesFilter(prospect, filter))
-    .sort((left, right) => {
-      if (sort === "name") {
-        return left.prospect.party.displayName.localeCompare(
-          right.prospect.party.displayName,
-        );
-      }
-      return compareDiscoveryTagFit(
-        left.prospect.discoveryTags ?? [],
-        left.prospect.fitScore,
-        right.prospect.discoveryTags ?? [],
-        right.prospect.fitScore,
-      );
-    });
   const pageSize = 7;
   const pageCount = Math.max(1, Math.ceil(visibleRows.length / pageSize));
   const pageRows = visibleRows.slice(page * pageSize, (page + 1) * pageSize);
@@ -434,10 +418,9 @@ export function CampaignScreen(context: CampaignContext) {
   ).length;
   const allMatchingSelected =
     visibleRows.length > 0 && visibleRows.every(({ id }) => selected.has(id));
+  const visibleLeadIds = new Set(visibleRows.map(({ id }) => id));
   const selectedLeadIds = campaign.prospectIds.filter(
-    (prospectId) =>
-      selected.has(prospectId) &&
-      visibleRows.some(({ id }) => id === prospectId),
+    (prospectId) => selected.has(prospectId) && visibleLeadIds.has(prospectId),
   );
   const selectedBatchLeads: OutreachBatchLead[] = selectedRows.map(
     ({ record }) => ({

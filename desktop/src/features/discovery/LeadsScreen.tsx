@@ -47,10 +47,10 @@ import {
   type PendingBulkProspectUpdate,
 } from "./bulkProspectUpdate";
 import {
-  findWhatsAppContactForLead,
   getWhatsAppLeadStatus,
   useWhatsAppLeadData,
 } from "@/features/whatsapp-outreach/whatsappLeadStatus";
+import { buildWhatsAppContactIndexes } from "@/features/whatsapp-outreach/whatsappContactIndexes";
 import {
   MapOutreachDeskHeader,
   MapOutreachDeskSetupState,
@@ -176,20 +176,24 @@ export function LeadsScreen(context: LeadContext) {
       ),
     [customerRecordsQuery.data],
   );
-  const activeProspects = context.records.prospects.filter(
-    ({ record }) => record.status === "active",
+  const activeProspects = React.useMemo(
+    () =>
+      context.records.prospects.filter(
+        ({ record }) => record.status === "active",
+      ),
+    [context.records.prospects],
+  );
+  const contactsByLeadId = React.useMemo(
+    () => buildWhatsAppContactIndexes(contactsQuery.data ?? []).byLeadId,
+    [contactsQuery.data],
   );
   const outreachRows = React.useMemo(() => {
-    const contacts = contactsQuery.data ?? [];
     return activeProspects.map((row) => {
       const prospect = row.record.prospect;
       const customerRecord = customerRecordByPartyId.get(
         prospect.party.partyId,
       );
-      const contact = findWhatsAppContactForLead(
-        row.record.prospectId,
-        contacts,
-      );
+      const contact = contactsByLeadId.get(row.record.prospectId) ?? null;
       const whatsappStatus: OutreachWhatsAppStatus =
         contact?.stage === "not_on_whatsapp"
           ? "no-number"
@@ -227,7 +231,7 @@ export function LeadsScreen(context: LeadContext) {
     });
   }, [
     activeProspects,
-    contactsQuery.data,
+    contactsByLeadId,
     customerRecordByPartyId,
     inBatchLeadIds,
   ]);
@@ -273,8 +277,12 @@ export function LeadsScreen(context: LeadContext) {
       ),
     [activeProspects, qualificationHeadsByLeadId],
   );
-  const filteredRows = filterOutreachRows(outreachRows, filters, query).filter(
-    ({ id }) => qualifiedLeadIds.has(id),
+  const filteredRows = React.useMemo(
+    () =>
+      filterOutreachRows(outreachRows, filters, query).filter(({ id }) =>
+        qualifiedLeadIds.has(id),
+      ),
+    [filters, outreachRows, qualifiedLeadIds, query],
   );
   const outreachFitLeads = React.useMemo(
     () =>

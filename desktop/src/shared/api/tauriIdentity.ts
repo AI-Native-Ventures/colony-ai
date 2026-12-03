@@ -1,5 +1,6 @@
 import { forgetAllBrowserProfiles } from "@/shared/api/browserProfiles";
 import { invokeTauri } from "@/shared/api/tauri";
+import { clearAllBusinessRecordSnapshots } from "@/features/discovery/businessRecordSnapshotStore";
 import type { Identity, IdentityStorage } from "@/shared/api/types";
 import {
   getNativeIdentity,
@@ -51,6 +52,7 @@ export async function persistCurrentIdentity(): Promise<Identity> {
  */
 export async function signOut(): Promise<void> {
   requireNativeCapability("identity-recovery");
+  await clearAllBusinessRecordSnapshots();
   // No browser login or cookie stays on this device. Never throws: a profile
   // the host could not clear yet is recorded and cleared at the next start.
   await forgetAllBrowserProfiles();
@@ -64,6 +66,7 @@ export async function signOut(): Promise<void> {
  */
 export async function signOutKeepData(): Promise<void> {
   requireNativeCapability("identity-recovery");
+  await clearAllBusinessRecordSnapshots();
   await invokeTauri("sign_out_keep_data");
 }
 

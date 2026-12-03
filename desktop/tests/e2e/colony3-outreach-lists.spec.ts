@@ -30,6 +30,14 @@ const RUN_FINISHED_TITLE = /^(Search complete|Found \d+ of \d+)$/;
 const OUT = process.env.OL_UI_PROOF_DIR ?? "test-results/outreach-lists-ui";
 const RELAY_SECRET = generateSecretKey();
 const RELAY_SELF = getPublicKey(RELAY_SECRET);
+const RESTAURANTS_IDENTITY_SECRET = generateSecretKey();
+const RESTAURANTS_IDENTITY = {
+  privateKey: bytesToHex(RESTAURANTS_IDENTITY_SECRET),
+  pubkey: getPublicKey(RESTAURANTS_IDENTITY_SECRET),
+  username: "restaurants-fixture",
+};
+const RESTAURANTS_RELAY_SECRET = generateSecretKey();
+const RESTAURANTS_RELAY_SELF = getPublicKey(RESTAURANTS_RELAY_SECRET);
 const LIST_NAME = "Melville guesthouses, Nov";
 const STATUS_LIST_ID = "3f1a7000-0000-4000-9000-000000000001";
 const STATUS_SCOUT_LIST_ID = "3f1a7000-0000-4000-9000-000000000002";
@@ -176,6 +184,20 @@ async function openReference(
   theme: "light" | "dark" = "light",
   options: ReferenceOptions = {},
 ) {
+  // The combined leads/campaign test swaps from the 108-lead fixture to a
+  // separate 41-restaurant fixture. Keep each synthetic dataset in its own
+  // on-disk snapshot and mock-relay persistence scope. A real relay would not
+  // replace a workspace's records with a different, older fixture on reload.
+  const fixtureIdentity = options.restaurantsBoard
+    ? RESTAURANTS_IDENTITY
+    : undefined;
+  const fixtureRelaySecret = options.restaurantsBoard
+    ? RESTAURANTS_RELAY_SECRET
+    : RELAY_SECRET;
+  const fixtureRelaySelf = options.restaurantsBoard
+    ? RESTAURANTS_RELAY_SELF
+    : RELAY_SELF;
+  const fixtureUserPubkey = fixtureIdentity?.pubkey ?? "deadbeef".repeat(8);
   mkdirSync(OUT, { recursive: true });
   await page.clock.setFixedTime(johannesburgTodayAt(10, 0));
   await page.setViewportSize({ width, height: width === 390 ? 844 : 1200 });
@@ -485,13 +507,13 @@ async function openReference(
         approveEveryDiscoveryCampaign: false,
       },
     },
-    companyMemberRelayPrivateKeyHex: bytesToHex(RELAY_SECRET),
+    companyMemberRelayPrivateKeyHex: bytesToHex(fixtureRelaySecret),
     companyCustomerRecords: [
       {
         ...cedarCafeLeadRecord({
           scoutPubkey: REFERENCE_AGENTS.scout.pubkey,
           ayaPubkey: REFERENCE_AGENTS.aya.pubkey,
-          ownerPubkey: "deadbeef".repeat(8),
+          ownerPubkey: fixtureUserPubkey,
         }),
         partyId: REFERENCE_PROSPECT_IDS.stillroom,
         leadId: REFERENCE_PROSPECT_IDS.stillroom,
@@ -523,7 +545,7 @@ async function openReference(
               displayName: "Scout",
               jobTitle: "Chief of Staff",
               isAgent: true,
-              ownerPubkey: "deadbeef".repeat(8),
+              ownerPubkey: fixtureUserPubkey,
             },
             {
               pubkey: REFERENCE_OUTREACH_PEOPLE.aya.pubkey,
@@ -575,7 +597,7 @@ async function openReference(
         ? [
             {
               pubkey: REFERENCE_AGENTS.scout.pubkey,
-              ownerPubkey: "deadbeef".repeat(8),
+              ownerPubkey: fixtureUserPubkey,
               name: REFERENCE_AGENTS.scout.name,
               channelIds: [
                 REFERENCE_CHANNEL_IDS.scoutDm,
@@ -587,10 +609,13 @@ async function openReference(
     whatsappGuesthouses: options.whatsappGuesthouses,
     relayRole: "owner",
     relayRequiresMembership: true,
-    relayMembers: [{ pubkey: "deadbeef".repeat(8), role: "owner" }],
-    relaySelf: RELAY_SELF,
+    relayMembers: [{ pubkey: fixtureUserPubkey, role: "owner" }],
+    relaySelf: fixtureRelaySelf,
   };
-  await installMockBridge(page, mockBridge, mapShellOptions);
+  await installMockBridge(page, mockBridge, {
+    ...mapShellOptions,
+    ...(fixtureIdentity ? { identity: fixtureIdentity } : {}),
+  });
   await page.goto(`/#${route}`);
   await page.reload();
   if (route.startsWith("/channels/")) {
