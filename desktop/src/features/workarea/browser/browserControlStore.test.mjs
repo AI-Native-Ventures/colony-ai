@@ -37,6 +37,8 @@ function fixture(communityOrigin = "https://relay.example") {
   let grants = [structuredClone(grant)];
   let pending = [];
   let logs = [];
+  let sendOrigins = [];
+  const sendRuleListeners = new Set();
   const api = {
     async status() {
       return { enabled: true, defaultAccess: api.defaultAccess === true };
@@ -113,9 +115,33 @@ function fixture(communityOrigin = "https://relay.example") {
   const emit = (event) => {
     for (const listener of listeners) listener(event);
   };
+  const sendRules = {
+    async list() {
+      return [...sendOrigins];
+    },
+    async remove(businessId, origin) {
+      calls.push(["send-rule-remove", businessId, origin]);
+      sendOrigins = sendOrigins.filter((value) => value !== origin);
+      for (const listener of sendRuleListeners)
+        listener({ businessId, origins: [...sendOrigins] });
+      return [...sendOrigins];
+    },
+    async confirmSend(actionId, businessId, origin) {
+      calls.push(["send-rule-confirm", actionId, businessId, origin]);
+      sendOrigins = [...new Set([...sendOrigins, origin])];
+      for (const listener of sendRuleListeners)
+        listener({ businessId, origins: [...sendOrigins] });
+      return { ...(await api.confirm(actionId)), origins: [...sendOrigins] };
+    },
+    onChange(listener) {
+      sendRuleListeners.add(listener);
+      return () => sendRuleListeners.delete(listener);
+    },
+  };
   const store = createBrowserControlStore({
     communityOrigin,
     api,
+    sendRules,
     businessId: "business-one",
     tabId: "tab-one",
     taskId,
@@ -126,6 +152,11 @@ function fixture(communityOrigin = "https://relay.example") {
     calls,
     emit,
     listeners,
+    sendRules,
+    getSendOrigins: () => [...sendOrigins],
+    setSendOrigins: (value) => {
+      sendOrigins = [...value];
+    },
     setGrants: (value) => {
       grants = value;
     },
@@ -169,6 +200,55 @@ test("task and origin approval come from conversation facts, not page text", () 
   assert.equal(browserApprovalOrigin("file:///private/secret"), null);
   for (const category of ["payment", "send_or_post", "permission"])
     assert.notEqual(browserConfirmationTitle(category), "Confirm this action?");
+});
+
+test("send rules load for the business and the Stop action removes a site", async () => {
+  const f = fixture();
+  f.setSendOrigins(["https://web.whatsapp.com"]);
+  await f.store.start();
+  assert.deepEqual(f.store.getSnapshot().sendOrigins, [
+    "https://web.whatsapp.com",
+  ]);
+  await f.store.removeSendOrigin("https://web.whatsapp.com");
+  assert.deepEqual(f.store.getSnapshot().sendOrigins, []);
+  assert.deepEqual(f.calls.at(-1), [
+    "send-rule-remove",
+    "business-one",
+    "https://web.whatsapp.com",
+  ]);
+  f.store.dispose();
+});
+
+test("checking the send rule persists it through the person-only confirmation path", async () => {
+  const f = fixture();
+  await f.store.start();
+  const confirmation = {
+    actionId: "action-send",
+    grantId: grant.id,
+    tabId: "tab-one",
+    summary: "Send message",
+    category: "send_or_post",
+    sendRuleOrigin: "https://web.whatsapp.com",
+  };
+  f.setPending([confirmation]);
+  f.emit({ type: "confirmation-requested", ...confirmation });
+
+  await f.store.confirm(
+    confirmation.actionId,
+    true,
+    confirmation.sendRuleOrigin,
+  );
+  assert.deepEqual(f.getSendOrigins(), ["https://web.whatsapp.com"]);
+  assert.deepEqual(f.calls.slice(-2), [
+    [
+      "send-rule-confirm",
+      "action-send",
+      "business-one",
+      "https://web.whatsapp.com",
+    ],
+    ["confirm", "action-send"],
+  ]);
+  f.store.dispose();
 });
 
 test("untrusted notifications never approve a site or an action", async () => {
