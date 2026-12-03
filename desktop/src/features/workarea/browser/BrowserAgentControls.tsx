@@ -220,13 +220,13 @@ export function BrowserAgentControls({
                   Agents send without asking on <strong>{host}</strong>
                 </span>
                 <button
-                  aria-label={`Stop sending without asking on ${host}`}
+                  aria-label={`Ask again before sending on ${host}`}
                   className="colony-work-area-choice shrink-0"
                   disabled={busy}
                   onClick={() => run(() => store.removeSendOrigin(origin))}
                   type="button"
                 >
-                  Stop
+                  Ask again
                 </button>
               </div>
             );

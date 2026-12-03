@@ -199,7 +199,7 @@ test("person approves task and site, confirms consequences, and takeover fences 
   );
 });
 
-test("send rule checkbox persists the site and Stop removes it", async ({
+test("send rule checkbox persists the site and Ask again removes it", async ({
   page,
 }) => {
   await boot(page);
@@ -247,7 +247,7 @@ test("send rule checkbox persists the site and Stop removes it", async ({
 
   await controls(page)
     .getByRole("button", {
-      name: "Stop sending without asking on web.whatsapp.com",
+      name: "Ask again before sending on web.whatsapp.com",
     })
     .click();
   await expect(page.getByTestId("browser-send-rules")).toHaveCount(0);
