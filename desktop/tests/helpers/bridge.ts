@@ -216,6 +216,8 @@ type MockBridgeOptions = {
   referenceWorkspaceLongLeadNames?: boolean;
   /** Add bounded synthetic lead rows for dense Leads screen proof. */
   referenceWorkspaceLeadCount?: number;
+  /** Delay each business-record history REQ to model relay round trips. */
+  referenceBusinessRecordReadDelayMs?: number;
   /** Give Form & Field a phone for outreach-list mock browser flows. */
   referenceWorkspaceOutreachReady?: boolean;
   /** Seed the approved dense Leads selection board fixture. */

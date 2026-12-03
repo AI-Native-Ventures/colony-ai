@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { DiscoveryScreen } from "./DiscoveryScreen";
 import { CampaignScreen } from "./CampaignScreen";
+import { businessProspectIndex } from "./businessRecordIndexes";
 import { OutreachListScreen } from "./OutreachListScreen";
 import { TENANT_COMMUNITY_UNKNOWN_MESSAGE } from "@/features/communities/tenantCommunity";
 import { W10Error, W10Loading } from "./BusinessCommon";
@@ -117,7 +118,8 @@ function BusinessRecordsRoute({
     communityId: business.communityId,
     currentPubkey: business.pubkey,
     records: business.records,
-    refresh: business.refresh,
+    refresh: business.refreshIncremental,
+    refreshFull: business.refresh,
     role: business.role,
   };
   const parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -142,9 +144,7 @@ function BusinessRecordsRoute({
             (candidate) =>
               candidate.record.prospect.party.displayName === "Form & Field",
           )
-        : business.records.prospects.find(
-            (candidate) => candidate.record.prospectId === prospectId,
-          );
+        : businessProspectIndex(business.records).get(prospectId);
     screen = <LeadDetailScreen {...context} prospect={prospect ?? null} />;
   } else {
     screen = (
@@ -189,7 +189,8 @@ function CampaignRelaySyncHost({
         communityId: business.communityId,
         currentPubkey: business.pubkey,
         records: business.records,
-        refresh: business.refresh,
+        refresh: business.refreshIncremental,
+        refreshFull: business.refresh,
         role: business.role,
       }}
     />

@@ -9,6 +9,7 @@ export type LeadContext = {
   currentPubkey: string | null;
   records: BusinessRecords;
   refresh: () => Promise<void>;
+  refreshFull: () => Promise<void>;
   role: BusinessRole | null;
 };
 

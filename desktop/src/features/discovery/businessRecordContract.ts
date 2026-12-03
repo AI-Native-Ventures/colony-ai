@@ -351,6 +351,19 @@ export function firstTag(event: RelayEvent, name: string): string | null {
   return event.tags.find((tag) => tag[0] === name)?.[1] ?? null;
 }
 
+/** Returns whether a replaceable head wins the relay's timestamp/id ordering. */
+export function businessRecordHeadWins(
+  candidateCreatedAt: number,
+  candidateId: string,
+  currentCreatedAt: number,
+  currentId: string,
+): boolean {
+  return (
+    candidateCreatedAt > currentCreatedAt ||
+    (candidateCreatedAt === currentCreatedAt && candidateId < currentId)
+  );
+}
+
 export function tryParseContent<T>(event: RelayEvent): T | null {
   try {
     return JSON.parse(event.content) as T;
@@ -397,8 +410,12 @@ export function latestByDTag<T>(
     const prior = latest.get(dTag);
     if (
       !prior ||
-      event.created_at > prior.created_at ||
-      (event.created_at === prior.created_at && event.id > prior.id)
+      businessRecordHeadWins(
+        event.created_at,
+        event.id,
+        prior.created_at,
+        prior.id,
+      )
     ) {
       latest.set(dTag, event);
     }

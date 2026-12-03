@@ -1,3 +1,4 @@
+import * as React from "react";
 import { useQueries } from "@tanstack/react-query";
 import {
   contactWhatsAppStatus,
@@ -12,6 +13,28 @@ import {
   whatsappOutreachQueryKeys,
 } from "./whatsappOutreachQueries";
 import { loadWhatsAppBatch } from "./whatsappOutreachApi";
+
+function sameBatchLeadIndex(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>,
+): boolean {
+  if (left.size !== right.size) return false;
+  const leftEntries = left.entries();
+  const rightEntries = right.entries();
+  while (true) {
+    const leftEntry = leftEntries.next();
+    const rightEntry = rightEntries.next();
+    if (leftEntry.done || rightEntry.done) {
+      return leftEntry.done === rightEntry.done;
+    }
+    if (
+      leftEntry.value[0] !== rightEntry.value[0] ||
+      leftEntry.value[1] !== rightEntry.value[1]
+    ) {
+      return false;
+    }
+  }
+}
 
 export function useWhatsAppLeadData() {
   const statusQuery = useWhatsAppStatusQuery();
@@ -37,7 +60,7 @@ export function useWhatsAppLeadData() {
       retry: retryWhatsAppQuery,
     })),
   });
-  const batchIdByLeadId = new Map(
+  const nextBatchIdByLeadId = new Map(
     batchDetails.flatMap((query) =>
       (query.data?.rows ?? [])
         .filter((row) => ["ready", "sending", "held"].includes(row.state))
@@ -47,7 +70,25 @@ export function useWhatsAppLeadData() {
         }),
     ),
   );
-  const inBatchLeadIds = new Set(batchIdByLeadId.keys());
+  const stableBatchIndex = React.useRef<{
+    batchIdByLeadId: Map<string, string>;
+    inBatchLeadIds: Set<string>;
+  }>({
+    batchIdByLeadId: new Map(),
+    inBatchLeadIds: new Set(),
+  });
+  if (
+    !sameBatchLeadIndex(
+      stableBatchIndex.current.batchIdByLeadId,
+      nextBatchIdByLeadId,
+    )
+  ) {
+    stableBatchIndex.current = {
+      batchIdByLeadId: nextBatchIdByLeadId,
+      inBatchLeadIds: new Set(nextBatchIdByLeadId.keys()),
+    };
+  }
+  const { batchIdByLeadId, inBatchLeadIds } = stableBatchIndex.current;
 
   return { statusQuery, contactsQuery, inBatchLeadIds, batchIdByLeadId };
 }

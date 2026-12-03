@@ -1,7 +1,4 @@
-import {
-  findWhatsAppContactForLead,
-  getWhatsAppLeadStatus,
-} from "@/features/whatsapp-outreach/whatsappLeadStatus";
+import { getWhatsAppLeadStatus } from "@/features/whatsapp-outreach/whatsappLeadStatus";
 import {
   whatsappLeadStatusLabel,
   type WhatsAppContact,
@@ -41,10 +38,9 @@ export function stageLabel(
 export function statusLabel(
   leadId: string,
   phone: string | null,
-  contacts: readonly WhatsAppContact[] | undefined,
+  contact: WhatsAppContact | null,
   inBatchLeadIds: ReadonlySet<string>,
 ): string {
-  const contact = findWhatsAppContactForLead(leadId, contacts ?? []);
   if (contact?.stage === "not_on_whatsapp") return "No WhatsApp";
   if (!phone && !contact?.e164) return "No phone number";
   const leadStatus = getWhatsAppLeadStatus(contact, inBatchLeadIds.has(leadId));

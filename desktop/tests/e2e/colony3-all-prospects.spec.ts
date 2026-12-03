@@ -13,6 +13,10 @@ import { fixture, seedCofounderTheme } from "./cofounder-map-fixtures";
 const PROOF_DIR = process.env.ALL_PROSPECTS_PROOF_DIR;
 const CAMPAIGN_ID = "1e1a7000-0000-4000-9000-000000009001";
 const PERFORMANCE_QUERY = "olive house 1993";
+// Keep margin around the existing route/render path; the cache-speed spec
+// measures cached opens under 1 s separately from cold relay work.
+const CAMPAIGN_OPEN_BUDGET_MS = 1_500;
+const CAMPAIGN_SEARCH_RENDER_BUDGET_MS = 100;
 
 type Scenario = {
   height: number;
@@ -187,12 +191,37 @@ test("loads all 620 campaign prospects and preserves the list limit before a wri
   await expect(page.locator(".c3l-match-count")).toHaveText("620 of 620 match");
 });
 
-test("keeps campaign search and row selection responsive with 2,000 prospects", async ({
+test("opens a loaded campaign quickly and keeps its 2,000-row search within budget", async ({
   page,
 }) => {
   const startedAt = Date.now();
   await installCampaignFixture(page, { leadCount: 2_000 });
   const loadMs = Date.now() - startedAt;
+
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  await page.evaluate(() => {
+    window.location.hash = "/discovery";
+  });
+  await expect(page.getByTestId("w10-discovery-page")).toBeVisible();
+  await page
+    .getByRole("button", { name: /^Campaigns( · [\d,]+ running)?$/ })
+    .click();
+  const campaignList = page.getByTestId("discovery-campaigns-page");
+  await expect(campaignList).toBeVisible();
+  const campaignRow = campaignList
+    .getByTestId("discovery-campaign-row")
+    .filter({ hasText: "All prospects, South Africa" });
+  const openStartedAt = await page.evaluate(() => performance.now());
+  await campaignRow.click();
+  await expect(page.getByTestId("w10-campaign-page")).toBeVisible();
+  await expect(page.locator(".c3l-match-count")).toHaveText(
+    "2000 of 2000 match",
+  );
+  const campaignOpenMs = await page.evaluate(
+    (started) => performance.now() - started,
+    openStartedAt,
+  );
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 
   const searchStartedAt = await page.evaluate(() => performance.now());
   await page.getByLabel("Search prospects").fill(PERFORMANCE_QUERY);
@@ -218,9 +247,10 @@ test("keeps campaign search and row selection responsive with 2,000 prospects", 
   );
 
   console.log(
-    `all-prospects mock timings: load=${loadMs}ms search=${Math.round(searchMs)}ms select=${Math.round(selectionMs)}ms`,
+    `discovery-speed mock timings: initial-load=${loadMs}ms campaign-open=${Math.round(campaignOpenMs)}ms search=${Math.round(searchMs)}ms selection=${Math.round(selectionMs)}ms`,
   );
-  expect(searchMs).toBeLessThan(1_500);
+  expect(campaignOpenMs).toBeLessThan(CAMPAIGN_OPEN_BUDGET_MS);
+  expect(searchMs).toBeLessThan(CAMPAIGN_SEARCH_RENDER_BUDGET_MS);
   expect(selectionMs).toBeLessThan(1_500);
 });
 

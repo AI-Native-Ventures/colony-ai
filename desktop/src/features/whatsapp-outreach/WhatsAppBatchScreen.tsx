@@ -10,6 +10,7 @@ import { useSendMessageMutation } from "@/features/messages/hooks";
 import { ScoutAvatar } from "@/features/onboarding/ui/ScoutAvatar";
 import { useIdentityQuery } from "@/shared/api/hooks";
 import { useBusinessRecords } from "@/features/discovery/useBusinessRecords";
+import { businessProspectIndex } from "@/features/discovery/businessRecordIndexes";
 import { normalizePubkey } from "@/shared/lib/pubkey";
 import { useProfileQuery, useUsersBatchQuery } from "@/features/profile/hooks";
 import { UserAvatar } from "@/shared/ui/UserAvatar";
@@ -42,6 +43,7 @@ import { isRelayHttpRateLimitError } from "@/shared/api/relayHttpRequestGate";
 import { findWhatsAppBatchCreatorChannel } from "./whatsappBatchNavigation";
 import { BATCH_MANAGE_NOTE } from "./whatsappContactAccess";
 import { whatsappSendsFromLabel } from "./whatsappNumbers";
+import { buildWhatsAppContactIndexes } from "./whatsappContactIndexes";
 import "./whatsappOutreach.css";
 
 function formatTime(value: string | null): string | null {
@@ -76,15 +78,10 @@ function displayTemplateCategory(category: string): string {
 
 function contactForRow(
   row: WhatsAppBatchRow,
-  contacts: readonly WhatsAppContact[],
+  contactsByNumberDigits: ReadonlyMap<string, WhatsAppContact>,
 ): WhatsAppContact | null {
   const digits = row.to.replace(/\D/gu, "");
-  return (
-    contacts.find(
-      (contact) =>
-        contact.e164.replace(/\D/gu, "") === digits || contact.waId === digits,
-    ) ?? null
-  );
+  return contactsByNumberDigits.get(digits) ?? null;
 }
 
 function rolledByCap(row: WhatsAppBatchRow): boolean {
@@ -131,15 +128,15 @@ export function WhatsAppBatchScreen({
   const [error, setError] = React.useState("");
 
   const batch = batchQuery.data;
-  const contacts = contactsQuery.data ?? [];
+  const contactIndexes = React.useMemo(
+    () => buildWhatsAppContactIndexes(contactsQuery.data ?? []),
+    [contactsQuery.data],
+  );
+  const prospectsById = businessProspectIndex(businessData.records);
   const businessForRow = (row: WhatsAppBatchRow) => {
-    const contact = contactForRow(row, contacts);
+    const contact = contactForRow(row, contactIndexes.byNumberDigits);
     const leadId = row.leadId ?? contact?.leadId ?? null;
-    const prospect = leadId
-      ? businessData.records?.prospects.find(
-          ({ record }) => record.prospectId === leadId,
-        )?.record.prospect
-      : null;
+    const prospect = leadId ? prospectsById.get(leadId)?.record.prospect : null;
     return prospect
       ? {
           name: prospect.party.displayName,
@@ -212,7 +209,9 @@ export function WhatsAppBatchScreen({
   const rolledCount = Math.max(relayRolledCount, estimatedPendingRoll);
   const nextSend = batch?.nextSendAt ?? null;
   const firstRow = rows[0] ?? null;
-  const firstRowContact = firstRow ? contactForRow(firstRow, contacts) : null;
+  const firstRowContact = firstRow
+    ? contactForRow(firstRow, contactIndexes.byNumberDigits)
+    : null;
   const firstRowParams = firstRow
     ? (editedRows[firstRow.idx] ?? firstRow.params)
     : [];
@@ -447,7 +446,7 @@ export function WhatsAppBatchScreen({
             </div>
             {visibleRows.map((row, index) => (
               <WhatsAppBatchReviewRow
-                contact={contactForRow(row, contacts)}
+                contact={contactForRow(row, contactIndexes.byNumberDigits)}
                 business={businessForRow(row)}
                 editable={pending && canManage}
                 index={index}
@@ -805,7 +804,10 @@ export function WhatsAppBatchScreen({
                 <div className="c3wa-batch-row-list">
                   {visibleRows.map((row, index) => (
                     <WhatsAppBatchReviewRow
-                      contact={contactForRow(row, contacts)}
+                      contact={contactForRow(
+                        row,
+                        contactIndexes.byNumberDigits,
+                      )}
                       business={businessForRow(row)}
                       editable={pending && canManage}
                       index={index}

@@ -18,10 +18,8 @@ import { AppTopChromePortal } from "@/app/AppTopChromePortal";
 import { useMapShellEnabled } from "@/features/map-shell/useMapShellEnabled";
 import { useMediaBreakpoint } from "@/shared/hooks/use-mobile";
 
-import {
-  useWhatsAppLeadData,
-  findWhatsAppContactForLead,
-} from "@/features/whatsapp-outreach/whatsappLeadStatus";
+import { useWhatsAppLeadData } from "@/features/whatsapp-outreach/whatsappLeadStatus";
+import { buildWhatsAppContactIndexes } from "@/features/whatsapp-outreach/whatsappContactIndexes";
 import { buildOutreachListLink } from "@/shared/lib/entityLink";
 import { useChannelsQuery } from "@/features/channels/hooks";
 import { useProfileQuery, useUsersBatchQuery } from "@/features/profile/hooks";
@@ -158,6 +156,10 @@ export function OutreachListScreen({
     !contactsLoading &&
     contactsUnavailableReason === null &&
     contactsQuery.data !== undefined;
+  const contactsByLeadId = React.useMemo(
+    () => buildWhatsAppContactIndexes(contactsQuery.data ?? []).byLeadId,
+    [contactsQuery.data],
+  );
   const outreachProgressByListId = React.useMemo(() => {
     if (!contactsReady || !contactsQuery.data) return null;
     return new Map(
@@ -165,6 +167,7 @@ export function OutreachListScreen({
         record.listId,
         calculateOutreachListProgress({
           contacts: contactsQuery.data,
+          contactsByLeadId,
           inBatchLeadIds,
           members: record.members.map((member) => {
             const row = leadsById.get(member.leadId);
@@ -180,7 +183,14 @@ export function OutreachListScreen({
         }),
       ]),
     );
-  }, [allLists, contactsQuery.data, contactsReady, inBatchLeadIds, leadsById]);
+  }, [
+    allLists,
+    contactsByLeadId,
+    contactsQuery.data,
+    contactsReady,
+    inBatchLeadIds,
+    leadsById,
+  ]);
   const effectiveOutreachStatus = (
     record: LeadContext["records"]["outreachLists"][number]["record"],
   ) =>
@@ -241,10 +251,7 @@ export function OutreachListScreen({
     const row = leadsById.get(member.leadId);
     const prospect =
       row?.record.status === "active" ? row.record.prospect : null;
-    const contact = findWhatsAppContactForLead(
-      member.leadId,
-      contactsQuery.data ?? [],
-    );
+    const contact = contactsByLeadId.get(member.leadId) ?? null;
     return { member, prospect, contact };
   });
   const knownWhatsAppCount = listMembers.filter(
@@ -1073,7 +1080,7 @@ export function OutreachListScreen({
                   ? statusLabel(
                       member.leadId,
                       prospect.whatsappPhone ?? prospect.phone,
-                      contactsQuery.data,
+                      contact,
                       inBatchLeadIds,
                     )
                   : "Not available";
