@@ -13,6 +13,7 @@ import { distanceKm } from "./discoveryLocation.ts";
 import { provinceAreasOf } from "./discoveryProvinceAreas.ts";
 import { suburbsOf } from "./discoveryCityAreas.ts";
 import { continuationFor } from "./discoveryCampaignContinuation.ts";
+import { southAfricanPlaces } from "./discoverySouthAfricanPlaces.ts";
 
 function nearby(label, latitude, longitude) {
   return {
@@ -293,6 +294,35 @@ test("a place without an attached list still has the old non-SA behavior", () =>
     inSearchArea({ location: "Old", locationSelection: null }).location,
     "Old",
   );
+});
+
+test("campaigns that chose the same place share one nearby ordering", () => {
+  // Each stored campaign carries its own copy of the chosen place. Opening
+  // Discovery with dozens of campaigns must not rescan every South African
+  // place per campaign (owner's 79 campaigns over 23 places froze ~10 s).
+  const places = southAfricanPlaces.slice(0, 30);
+  const first = places.map((place) =>
+    nearbyAreas(southAfricanCampaign({ ...place })),
+  );
+  const second = places.map((place) =>
+    nearbyAreas(southAfricanCampaign({ ...place })),
+  );
+  for (let index = 0; index < places.length; index += 1) {
+    assert.equal(second[index], first[index], places[index].label);
+  }
+});
+
+test("the nearby preview matches the full ordering and stops at six", () => {
+  const searchedArea = nearbyAreas(southAfricanCampaign(SANDTON))[1];
+  const campaignWithLog = southAfricanCampaign(SANDTON, 0, [
+    { area: searchedArea.label },
+  ]);
+  const preview = nearbyAreasLeft(campaignWithLog);
+  const expected = nearbyAreas(campaignWithLog)
+    .filter((place) => place.label !== searchedArea.label)
+    .slice(0, 6)
+    .map((place) => place.label);
+  assert.deepEqual(preview, expected);
 });
 
 test("a short area name is the part before the first comma", () => {

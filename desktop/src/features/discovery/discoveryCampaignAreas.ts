@@ -60,9 +60,28 @@ function regionFromLabel(label: string): string {
   return parts.length >= 3 ? (parts.at(-2) ?? "") : "";
 }
 
-function placeKey(place: Pick<DiscoveryLocation, "label" | "region">): string {
+type PlaceKeyInput = Pick<DiscoveryLocation, "label" | "region">;
+
+/**
+ * Place keys are memoised per place object: the nearby ordering keys every
+ * South African place, and recomputing the Unicode normalisation for each of
+ * them on every Discovery render froze the app. The stored label and region
+ * are compared so a reused object with new text never returns a stale key.
+ */
+const placeKeyMemo = new WeakMap<
+  PlaceKeyInput,
+  { label: string; region: string | null; key: string }
+>();
+
+function placeKey(place: PlaceKeyInput): string {
+  const memo = placeKeyMemo.get(place);
+  if (memo && memo.label === place.label && memo.region === place.region) {
+    return memo.key;
+  }
   const region = place.region || regionFromLabel(place.label);
-  return `${normalizedName(shortAreaName(place.label))}|${normalizedName(region)}`;
+  const key = `${normalizedName(shortAreaName(place.label))}|${normalizedName(region)}`;
+  placeKeyMemo.set(place, { label: place.label, region: place.region, key });
+  return key;
 }
 
 function placeKeyFromLabel(label: string): string {
@@ -194,11 +213,18 @@ export function nextNearbyArea(
 export function nearbyAreasLeft(campaign: AreaCampaign): string[] {
   const areas = nearbyAreas(campaign);
   const searched = searchedNearbyKeys(campaign);
-  return areas
-    .slice(nextNearbyAreaIndex(campaign, areas))
-    .filter((place) => !searched.has(placeKey(place)))
-    .slice(0, MAX_NEARBY_AREAS_PREVIEW)
-    .map((place) => place.label);
+  // Stop at the preview size: the full ordering holds every South African
+  // place, and keying all of them per campaign froze Discovery on open.
+  const left: string[] = [];
+  for (
+    let index = nextNearbyAreaIndex(campaign, areas);
+    index < areas.length && left.length < MAX_NEARBY_AREAS_PREVIEW;
+    index += 1
+  ) {
+    const place = areas[index];
+    if (!searched.has(placeKey(place))) left.push(place.label);
+  }
+  return left;
 }
 
 /**
