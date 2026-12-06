@@ -202,12 +202,20 @@ export function useBusinessRecords(
             : delta;
         } catch (deltaError) {
           if (signal?.aborted) throw deltaError;
+          const reason =
+            deltaError instanceof Error
+              ? deltaError.message
+              : String(deltaError);
+          console.warn(
+            `Business records: delta failed, full reload: ${reason}`,
+          );
           return loadFull(startingData);
         }
       };
       const startingData =
         queryClient.getQueryData<BusinessRecords>(recordsKey);
       if (startingData) {
+        if (forceFull) console.debug("Business records: full reload requested");
         return loadBusinessRecordsByPolicy({
           current: startingData,
           forceFull,
@@ -233,6 +241,7 @@ export function useBusinessRecords(
           ? mergeBusinessRecords(records, latest)
           : records;
       }
+      console.debug("Business records: no cached or stored records, full load");
       return loadFull();
     },
   });

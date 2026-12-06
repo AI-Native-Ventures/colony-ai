@@ -185,7 +185,8 @@ async function capturedBusinessRequests(page: Page) {
       let deltaRequests = 0;
       let campaignHeadViews = 0;
       const fullHistoryFilters: unknown[] = [];
-      for (const { frame } of testWindow.__BUZZ_E2E_RELAY_FRAMES__ ?? []) {
+      const requestTimeline: string[] = [];
+      for (const { at, frame } of testWindow.__BUZZ_E2E_RELAY_FRAMES__ ?? []) {
         if (frame[0] !== "REQ") continue;
         const filters = frame.slice(2).filter((candidate) => {
           if (typeof candidate !== "object" || candidate === null) return false;
@@ -198,8 +199,10 @@ async function capturedBusinessRequests(page: Page) {
           );
         }) as Array<{ kinds: number[]; since?: unknown; until?: unknown }>;
         if (filters.length === 0) continue;
+        const kindList = filters.map((filter) => filter.kinds[0]).join(",");
         if (filters.every((filter) => typeof filter.since === "number")) {
           deltaRequests += 1;
+          requestTimeline.push(`${Math.round(at)} delta ${kindList}`);
           continue;
         }
         // CampaignRelaySync reads the current campaign heads (one filter, no
@@ -215,16 +218,19 @@ async function capturedBusinessRequests(page: Page) {
           onlyFilter.until === undefined
         ) {
           campaignHeadViews += 1;
+          requestTimeline.push(`${Math.round(at)} view ${kindList}`);
           continue;
         }
         fullHistoryRequests += 1;
         fullHistoryFilters.push(frame.slice(2));
+        requestTimeline.push(`${Math.round(at)} full ${kindList}`);
       }
       return {
         fullHistoryRequests,
         deltaRequests,
         campaignHeadViews,
         fullHistoryFilters,
+        requestTimeline,
       };
     },
     {
@@ -520,9 +526,20 @@ test("persists discovery records, merges live changes, and opens cached campaign
   page,
 }) => {
   test.setTimeout(90_000);
+  // Diagnostics for the request-count asserts: why a full load ran.
+  const pageNotes: string[] = [];
+  page.on("console", (message) => {
+    const text = message.text();
+    const businessNote = text.startsWith("Business records:");
+    const problem = message.type() === "warning" || message.type() === "error";
+    if ((businessNote || problem) && pageNotes.length < 30) {
+      pageNotes.push(`${Date.now()} ${text.slice(0, 300)}`);
+    }
+  });
   const { campaignProspectIds, coldLoadMs } =
     await installCampaignFixture(page);
   const coldRequests = await capturedBusinessRequests(page);
+  const coldDoneAt = Date.now();
   const prospectPages =
     1 +
     Math.ceil(
@@ -541,6 +558,7 @@ test("persists discovery records, merges live changes, and opens cached campaign
   expect(coldLoadMs).toBeGreaterThanOrEqual(baselineRoundTripMs * 0.8);
 
   const beforeCachedOpen = await capturedBusinessRequests(page);
+  const navigationAt = Date.now();
   const campaignList = await clickCampaignsList(page);
   const campaignRow = campaignList
     .getByTestId("discovery-campaign-row")
@@ -597,9 +615,11 @@ test("persists discovery records, merges live changes, and opens cached campaign
     beforeCachedOpen.fullHistoryRequests,
   );
   const cachedOpenFullText = JSON.stringify(cachedOpenFull);
+  const timelineText = afterCachedOpen.requestTimeline.join("; ");
+  const pageNotesText = pageNotes.join(" | ");
   expect(
     afterCachedOpen.fullHistoryRequests,
-    `full-history REQs during cached open: ${cachedOpenFullText}`,
+    `full-history REQs during cached open: ${cachedOpenFullText}; marks: cold-done=${coldDoneAt} navigation=${navigationAt}; timeline: ${timelineText}; page notes: ${pageNotesText}`,
   ).toBe(beforeCachedOpen.fullHistoryRequests);
 
   await expect
