@@ -9,6 +9,7 @@ import {
 } from "@/features/cofounder/customerHooks";
 import { useCustomerRecordCapabilities } from "@/features/cofounder/customerRecordAccess";
 import { useBusinessRecords } from "@/features/discovery/useBusinessRecords";
+import { businessProspectIndex } from "@/features/discovery/businessRecordIndexes";
 import { BusinessLogoMark } from "@/features/discovery/BusinessLogoMark";
 import { useMyRelayMembershipLookupQuery } from "@/features/community-members/hooks";
 import { useProfileQuery } from "@/features/profile/hooks";
@@ -61,6 +62,7 @@ import {
   customerRecordForContact,
   resolveOutreachContactIdentity,
 } from "./outreachDeskUtils";
+import { buildWhatsAppContactIndexes } from "./whatsappContactIndexes";
 import {
   accountRecoveryCount,
   WhatsAppSendHealthBanner,
@@ -128,6 +130,11 @@ function BatchApprovalCard({
   const command = useWhatsAppCommand();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+  const contactsById = React.useMemo(
+    () => buildWhatsAppContactIndexes(contacts),
+    [contacts],
+  );
+  const prospectsById = businessProspectIndex(businessRecords);
   const template = templates.find(
     (candidate) =>
       candidate.name.toLocaleLowerCase() ===
@@ -147,13 +154,9 @@ function BatchApprovalCard({
   >();
   for (const row of batch.rows) {
     const rowNumber = row.to.replace(/\D/gu, "");
-    const contact = contacts.find((candidate) => candidate.waId === rowNumber);
+    const contact = contactsById.byWaId.get(rowNumber);
     const leadId = row.leadId ?? contact?.leadId ?? null;
-    const lead = leadId
-      ? businessRecords?.prospects.find(
-          ({ record }) => record.prospectId === leadId,
-        )?.record.prospect
-      : null;
+    const lead = leadId ? prospectsById.get(leadId)?.record.prospect : null;
     const identity = contact
       ? resolveOutreachContactIdentity(contact, businessRecords)
       : null;

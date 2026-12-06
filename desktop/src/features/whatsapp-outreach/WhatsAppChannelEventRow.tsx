@@ -4,6 +4,7 @@ import { CheckCircle2, MessageCircle, Send, XCircle } from "lucide-react";
 
 import { useMyRelayMembershipLookupQuery } from "@/features/community-members/hooks";
 import { useBusinessRecords } from "@/features/discovery/useBusinessRecords";
+import { businessProspectIndex } from "@/features/discovery/businessRecordIndexes";
 import { useUsersBatchQuery } from "@/features/profile/hooks";
 import { requestWorkAreaTab } from "@/features/workarea/dock/workAreaRequests";
 import { useIdentityQuery } from "@/shared/api/hooks";
@@ -31,6 +32,7 @@ import {
 } from "./whatsappOutreachModels";
 import { whatsappSendsFromLabel } from "./whatsappNumbers";
 import { canSendNowWhatsAppBatch } from "./whatsappSendNowEligibility";
+import { buildWhatsAppContactIndexes } from "./whatsappContactIndexes";
 import { isRelayHttpRateLimitError } from "@/shared/api/relayHttpRequestGate";
 
 function queryErrorText(error: unknown, fallback: string): string {
@@ -52,15 +54,10 @@ function batchPrefix(content: string): string | null {
 
 function contactForRow(
   row: Pick<WhatsAppBatchRow, "to">,
-  contacts: readonly WhatsAppContact[],
+  contactsByNumberDigits: ReadonlyMap<string, WhatsAppContact>,
 ): WhatsAppContact | null {
   const digits = row.to.replace(/\D/gu, "");
-  return (
-    contacts.find(
-      (contact) =>
-        contact.e164.replace(/\D/gu, "") === digits || contact.waId === digits,
-    ) ?? null
-  );
+  return contactsByNumberDigits.get(digits) ?? null;
 }
 
 function decisionDateTimeLabel(value: string | null | undefined): string {
@@ -180,6 +177,7 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
   const [busy, setBusy] = React.useState(false);
   const [actionError, setActionError] = React.useState("");
   const businessRecords = useBusinessRecords({ createIfMissing: false });
+  const prospectsById = businessProspectIndex(businessRecords.records);
   const taggedBatchId = tagValue(message, "wa-batch");
   const prefix = taggedBatchId
     ? taggedBatchId.replaceAll("-", "").toLocaleLowerCase()
@@ -200,6 +198,10 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
         : batch?.status;
   const batchDetailsQuery = useWhatsAppBatchQuery(batch?.batchId ?? null);
   const contactsQuery = useWhatsAppContactsQuery(Boolean(batch));
+  const contactsById = React.useMemo(
+    () => buildWhatsAppContactIndexes(contactsQuery.data ?? []),
+    [contactsQuery.data],
+  );
   const templatesQuery = useWhatsAppTemplatesQuery(Boolean(batch));
   const statusQuery = useWhatsAppStatusQuery(Boolean(batch));
   const sendsFrom = statusQuery.data
@@ -295,14 +297,11 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
   const previewRow = detail?.rows.find((row) => row.state === "ready") ?? null;
   const leadNameForRow = (row: { leadId: string | null; to: string }) => {
     const digits = row.to.replace(/\D/gu, "");
-    const contact = contactsQuery.data?.find(
-      (candidate) => candidate.waId === digits,
-    );
+    const contact = contactsById.byWaId.get(digits);
     if (contact?.businessName) return contact.businessName;
     return row.leadId
-      ? (businessRecords.records?.prospects.find(
-          ({ record }) => record.prospectId === row.leadId,
-        )?.record.prospect.party.displayName ?? null)
+      ? (prospectsById.get(row.leadId)?.record.prospect.party.displayName ??
+          null)
       : null;
   };
   const previewLead = previewRow ? leadNameForRow(previewRow) : null;
@@ -518,7 +517,10 @@ function PendingBatchCard({ message }: { message: TimelineMessage }) {
                     <div className="c3wa-batch-row-list">
                       {displayedRows.map((row, index) => (
                         <WhatsAppBatchReviewRow
-                          contact={contactForRow(row, contactsQuery.data ?? [])}
+                          contact={contactForRow(
+                            row,
+                            contactsById.byNumberDigits,
+                          )}
                           editable={isPending && canManage}
                           index={index}
                           isNext={false}

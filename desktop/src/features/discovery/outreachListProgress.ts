@@ -1,8 +1,6 @@
-import {
-  findWhatsAppContactForLead,
-  getWhatsAppLeadStatus,
-} from "@/features/whatsapp-outreach/whatsappLeadStatus";
+import { getWhatsAppLeadStatus } from "@/features/whatsapp-outreach/whatsappLeadStatus";
 import type { WhatsAppContact } from "@/features/whatsapp-outreach/whatsappOutreachModels";
+import { buildWhatsAppContactIndexes } from "@/features/whatsapp-outreach/whatsappContactIndexes";
 import { outreachNotContactedReason } from "./outreachFitScore";
 
 export type OutreachListProgressMember = Readonly<{
@@ -76,14 +74,18 @@ function memberCannotReceiveFirstMessage(input: {
  */
 export function calculateOutreachListProgress(input: {
   contacts: readonly WhatsAppContact[];
+  contactsByLeadId?: ReadonlyMap<string, WhatsAppContact>;
   inBatchLeadIds: ReadonlySet<string>;
   members: readonly OutreachListProgressMember[];
 }): OutreachListProgress {
+  const contactsByLeadId =
+    input.contactsByLeadId ??
+    buildWhatsAppContactIndexes(input.contacts).byLeadId;
   let messaged = 0;
   let impossible = 0;
   let resolved = 0;
   for (const member of input.members) {
-    const contact = findWhatsAppContactForLead(member.leadId, input.contacts);
+    const contact = contactsByLeadId.get(member.leadId) ?? null;
     const attempted = hasAttemptedWhatsAppFirstMessage(
       contact,
       input.inBatchLeadIds.has(member.leadId),

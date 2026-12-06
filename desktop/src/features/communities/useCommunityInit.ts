@@ -67,6 +67,7 @@ import { resetWorkAreaState } from "@/features/workarea/dock/resetWorkAreaState"
 import { resetMembershipDenialGate } from "./membershipDenialGate";
 import { resetWhatsAppUnknownMessageStateWarning } from "@/features/whatsapp-outreach/whatsappOutreachModels";
 import { resetWhatsAppContactLoads } from "@/features/whatsapp-outreach/whatsappOutreachApi";
+import { clearAllBusinessRecordSnapshots } from "@/features/discovery/businessRecordSnapshotStore";
 
 import {
   initFirstCommunity,
@@ -121,6 +122,7 @@ async function resetCommunityState({
   resetSidebarRelayConnectionCardState();
   resetMembershipDenialGate();
   resetWhatsAppUnknownMessageStateWarning();
+  await clearAllBusinessRecordSnapshots();
   resetMultiCityDiscoveryRuntime();
   resetDiscoveryRuntime();
   resetDiscoveryNearbyAreaCache();

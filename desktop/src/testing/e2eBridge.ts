@@ -76,6 +76,13 @@ import {
 } from "@/features/agents/observerRelayStore";
 import { switchManagedAgentModel } from "@/shared/api/agentControl";
 import { mockSearchHitMatches } from "./e2eBridgeSearch.ts";
+import { referenceRelayBusinessHeadEvent } from "./referenceRelayHeadTimestamp.ts";
+import {
+  isReferenceBusinessCoordinateReplaceableKind,
+  restoreReferenceBusinessRecordEvents,
+  serializeReferenceBusinessRecordEvents,
+  upsertReferenceBusinessHead,
+} from "./referenceBusinessRecordStore.ts";
 import { applyMockAccessAction } from "./mockCompanyAccess.ts";
 import type { MockCompanyAccessRecord } from "./mockCompanyAccess.ts";
 
@@ -774,6 +781,8 @@ type E2eConfig = {
     referenceWorkspaceLongLeadNames?: boolean;
     /** Add bounded synthetic lead rows for dense Leads screen proof. */
     referenceWorkspaceLeadCount?: number;
+    /** Delay each business-record history REQ to model relay round trips. */
+    referenceBusinessRecordReadDelayMs?: number;
     /** Leave one reference lead's contact and value blank for visual proof. */
     referenceWorkspaceMissingLeadFields?: boolean;
     /** Give Form & Field a phone for outreach-list mock browser flows. */
@@ -2175,6 +2184,12 @@ declare global {
     __BUZZ_E2E_FORCE_RELAY_PACING__?: boolean;
     /** Timestamped outbound frames captured at the mock transport boundary. */
     __BUZZ_E2E_RELAY_FRAMES__?: Array<{ at: number; frame: unknown[] }>;
+    /** Opt-in, bounded capture of mock relay control replies for perf traces. */
+    __BUZZ_E2E_CAPTURE_RELAY_CONTROL_FRAMES__?: boolean;
+    __BUZZ_E2E_RELAY_CONTROL_FRAMES__?: Array<{
+      at: number;
+      frame: unknown[];
+    }>;
     /** Last payload written through the native clipboard command. */
     __BUZZ_E2E_LAST_CLIPBOARD__?: { html: string | null; text: string };
     __BUZZ_E2E_COMMANDS__?: string[];
@@ -2237,6 +2252,15 @@ declare global {
       pending?: boolean;
       /** 64-hex id required for the event to be a valid reaction target. */
       id?: string;
+    }) => RelayEvent;
+    /** Publish one replacement head into the reference business-record stream. */
+    __BUZZ_E2E_EMIT_MOCK_BUSINESS_RECORD_EVENT__?: (input: {
+      channelId: string;
+      kind: number;
+      dTag: string;
+      content: string;
+      pubkey?: string;
+      createdAt?: number;
     }) => RelayEvent;
     /** Seed and live-publish one pin (kind 40004) made by `pubkey`. */
     __BUZZ_E2E_EMIT_MOCK_PIN__?: (input: {
@@ -4542,6 +4566,7 @@ const mockChannels: MockChannel[] = [
 
 const mockMessages = new Map<string, RelayEvent[]>();
 const mockBusinessRecordEvents = new Map<string, RelayEvent[]>();
+const mockPersistedBusinessRecordEvents = new Map<string, RelayEvent[]>();
 const mockVisualThreadOnlyMessageIds = new Set<string>();
 const mockVisualContactLists = new Map<string, string[]>();
 
@@ -6291,6 +6316,7 @@ function applyReferenceWorkspace(config: E2eConfig): void {
         : {}),
   });
   mockBusinessRecordEvents.clear();
+  mockPersistedBusinessRecordEvents.clear();
   const communityId = referenceTenantCommunityId();
   if (communityId && !withoutSales) {
     for (const event of referenceSalesRecordEvents(self, communityId, {
@@ -6319,6 +6345,26 @@ function applyReferenceWorkspace(config: E2eConfig): void {
   }
   if (config.mock?.colony3Extras) {
     applyColony3Extras(config.mock.colony3Extras, self);
+  }
+  const storageKey = referenceBusinessRecordStorageKey();
+  if (storageKey) {
+    restoreReferenceBusinessRecordEvents(
+      mockPersistedBusinessRecordEvents,
+      window.sessionStorage.getItem(storageKey),
+    );
+    for (const [
+      channelId,
+      persistedEvents,
+    ] of mockPersistedBusinessRecordEvents) {
+      const events = referenceBusinessStore(channelId);
+      for (const event of persistedEvents) {
+        upsertReferenceBusinessHead(
+          events,
+          event,
+          isReferenceBusinessCoordinateReplaceableKind(event.kind),
+        );
+      }
+    }
   }
 }
 
@@ -6814,6 +6860,15 @@ function resolveRawHandler(handler: unknown): WsHandler {
 }
 
 function sendWsText(handler: WsHandler, payload: unknown[]) {
+  if (
+    window.__BUZZ_E2E_CAPTURE_RELAY_CONTROL_FRAMES__ === true &&
+    payload[0] !== "EVENT"
+  ) {
+    const frames = window.__BUZZ_E2E_RELAY_CONTROL_FRAMES__ ?? [];
+    frames.push({ at: Date.now(), frame: payload });
+    if (frames.length > 1_024) frames.splice(0, frames.length - 1_024);
+    window.__BUZZ_E2E_RELAY_CONTROL_FRAMES__ = frames;
+  }
   handler({
     type: "Text",
     data: JSON.stringify(payload),
@@ -11631,7 +11686,27 @@ function emitMockHistory(
     sendWsText(socket.handler, ["EOSE", subId]);
   };
 
-  emit();
+  const isBusinessRecordHistory = requests.some(
+    ({ filter }) =>
+      filter.limit === 500 &&
+      filter.kinds?.length === 1 &&
+      [
+        KIND_SERVICE_HEAD,
+        KIND_PROSPECT_HEAD,
+        KIND_PROPOSAL_HEAD,
+        KIND_PROPOSAL_VERSION,
+        KIND_PROPOSAL_ACCEPTANCE,
+        KIND_PROPOSAL_CONVERSION_RECEIPT,
+        KIND_OUTREACH_LIST_HEAD,
+        KIND_DISCOVERY_CAMPAIGN_HEAD,
+        KIND_QUALIFY_OBSERVATION_HEAD,
+      ].includes(filter.kinds[0]),
+  );
+  const delayMs = isBusinessRecordHistory
+    ? Math.max(0, getConfig()?.mock?.referenceBusinessRecordReadDelayMs ?? 0)
+    : 0;
+  if (delayMs > 0) window.setTimeout(emit, delayMs);
+  else emit();
 }
 
 function acceptMockSecretBindingAction(
@@ -11930,6 +12005,31 @@ function referenceBusinessStore(channelId: string): RelayEvent[] {
   return next;
 }
 
+function referenceBusinessRecordStorageKey(): string | null {
+  const relayPubkey = referenceRelaySelfPubkey();
+  if (!referenceWorkspaceActive || !relayPubkey) return null;
+  return `buzz-e2e-reference-business-records.v1:${referenceCommunityRecordId()}:${relayPubkey.toLowerCase()}`;
+}
+
+function persistReferenceBusinessRecordEvent(
+  channelId: string,
+  event: RelayEvent,
+  replaceCoordinate: boolean,
+): void {
+  const storageKey = referenceBusinessRecordStorageKey();
+  if (!storageKey) return;
+  const persistedEvents =
+    mockPersistedBusinessRecordEvents.get(channelId) ?? [];
+  mockPersistedBusinessRecordEvents.set(channelId, persistedEvents);
+  if (!upsertReferenceBusinessHead(persistedEvents, event, replaceCoordinate)) {
+    return;
+  }
+  window.sessionStorage.setItem(
+    storageKey,
+    serializeReferenceBusinessRecordEvents(mockPersistedBusinessRecordEvents),
+  );
+}
+
 function businessDTagOf(event: RelayEvent): string | null {
   return event.tags.find((tag) => tag[0] === "d")?.[1] ?? null;
 }
@@ -11953,17 +12053,13 @@ function storeReferenceBusinessEvent(
   emitLive = true,
 ): void {
   const events = referenceBusinessStore(channelId);
-  const dTag = businessDTagOf(event);
-  if (replaceCoordinate && dTag) {
-    const index = events.findIndex(
-      (candidate) =>
-        candidate.kind === event.kind && businessDTagOf(candidate) === dTag,
-    );
-    if (index >= 0) events[index] = event;
-    else events.push(event);
-  } else if (!events.some((candidate) => candidate.id === event.id)) {
-    events.push(event);
-  }
+  const relayAccepted = upsertReferenceBusinessHead(
+    events,
+    event,
+    replaceCoordinate,
+  );
+  if (!relayAccepted) return;
+  persistReferenceBusinessRecordEvent(channelId, event, replaceCoordinate);
   if (emitLive) emitMockLiveEvent(channelId, event);
 }
 
@@ -12060,10 +12156,14 @@ function referenceRelayRecordEvent(
   source: RelayEvent,
 ): RelayEvent {
   const event = referenceRecordEvent(kind, channelId, dTag, content, source);
-  return {
-    ...event,
-    pubkey: referenceRelaySelfPubkey() ?? source.pubkey,
-  };
+  const previous = referenceBusinessRecord(channelId, kind, dTag);
+  // Action events can share a second; the real relay advances replaceable heads
+  // so random event ids cannot make a valid update look stale to the delta merge.
+  return referenceRelayBusinessHeadEvent(
+    event,
+    previous,
+    referenceRelaySelfPubkey(),
+  );
 }
 
 function applyReferenceOutreachListAction(
@@ -12805,7 +12905,7 @@ function publishReferenceBusinessCommand(
       return true;
     }
     const status = action.action === "archive" ? "archived" : "active";
-    const head = referenceRecordEvent(
+    const head = referenceRelayRecordEvent(
       KIND_SERVICE_HEAD,
       channelId,
       businessDTag(communityId, "service", action.serviceId),
@@ -12877,7 +12977,7 @@ function publishReferenceBusinessCommand(
     );
     storeReferenceBusinessEvent(
       channelId,
-      referenceRecordEvent(
+      referenceRelayRecordEvent(
         KIND_PARTY_HEAD,
         channelId,
         partyDTag,
@@ -12894,7 +12994,7 @@ function publishReferenceBusinessCommand(
     );
     storeReferenceBusinessEvent(
       channelId,
-      referenceRecordEvent(
+      referenceRelayRecordEvent(
         KIND_PROSPECT_HEAD,
         channelId,
         prospectDTag,
@@ -12920,7 +13020,7 @@ function publishReferenceBusinessCommand(
     const headDTag = businessDTag(communityId, "proposal", version.proposalId);
     storeReferenceBusinessEvent(
       channelId,
-      referenceRecordEvent(
+      referenceRelayRecordEvent(
         KIND_PROPOSAL_HEAD,
         channelId,
         headDTag,
@@ -12999,7 +13099,7 @@ function publishReferenceBusinessCommand(
       if (content) {
         storeReferenceBusinessEvent(
           channelId,
-          referenceRecordEvent(
+          referenceRelayRecordEvent(
             KIND_PROSPECT_HEAD,
             channelId,
             businessDTag(communityId, "prospect", content.prospectId),
@@ -22845,6 +22945,33 @@ export function maybeInstallE2eTauriMocks() {
       id,
     );
   };
+  window.__BUZZ_E2E_EMIT_MOCK_BUSINESS_RECORD_EVENT__ = ({
+    channelId,
+    kind,
+    dTag,
+    content,
+    pubkey,
+    createdAt,
+  }) => {
+    const sourceEvent = createMockEvent(
+      kind,
+      content,
+      [
+        ["h", channelId],
+        ["d", dTag],
+      ],
+      pubkey,
+      createdAt,
+    );
+    const previous = referenceBusinessRecord(channelId, kind, dTag);
+    const event = referenceRelayBusinessHeadEvent(
+      sourceEvent,
+      previous,
+      referenceRelaySelfPubkey() ?? sourceEvent.pubkey,
+    );
+    storeReferenceBusinessEvent(channelId, event, true, true);
+    return event;
+  };
   window.__BUZZ_E2E_EMIT_MOCK_PIN__ = ({
     channelName,
     targetId,
@@ -23476,14 +23603,26 @@ export function maybeInstallE2eTauriMocks() {
         ) {
           throw new Error("Qualification head fixture is invalid.");
         }
-        const event = createMockEvent(
+        const relayPubkey =
+          referenceRelaySelfPubkey() ?? DEFAULT_MOCK_IDENTITY.pubkey;
+        const sourceEvent = createMockEvent(
           KIND_QUALIFY_OBSERVATION_HEAD,
           JSON.stringify(fixture.record),
           [
             ["h", fixture.channelId],
             ["d", fixture.dTag],
           ],
-          referenceRelaySelfPubkey() ?? DEFAULT_MOCK_IDENTITY.pubkey,
+          relayPubkey,
+        );
+        const previous = referenceBusinessRecord(
+          fixture.channelId,
+          KIND_QUALIFY_OBSERVATION_HEAD,
+          fixture.dTag,
+        );
+        const event = referenceRelayBusinessHeadEvent(
+          sourceEvent,
+          previous,
+          relayPubkey,
         );
         storeReferenceBusinessEvent(fixture.channelId, event, true);
         return { eventId: event.id };
