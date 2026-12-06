@@ -177,6 +177,29 @@ function johannesburgTodayAt(hour: number, minute: number): Date {
   );
 }
 
+// Each openReference call seeds its own synthetic workspace. A test that calls
+// it twice with different fixtures (for example the outreach board, then a
+// campaign without it) must not see records the first call left behind in the
+// app's on-disk business-record snapshot or in the mock relay's session store;
+// a real relay never swaps a workspace's history for another fixture. Plain
+// reloads inside one openReference world keep both stores.
+async function resetReferencePersistence(page: Page) {
+  if (!page.url().startsWith("http")) return;
+  await page.evaluate(async () => {
+    for (const key of Object.keys(window.sessionStorage)) {
+      if (key.startsWith("buzz-e2e-reference-business-records.")) {
+        window.sessionStorage.removeItem(key);
+      }
+    }
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase("colony-business-records");
+      request.onsuccess = () => resolve();
+      request.onerror = () => resolve();
+      request.onblocked = () => resolve();
+    });
+  });
+}
+
 async function openReference(
   page: Page,
   route: string,
@@ -612,6 +635,7 @@ async function openReference(
     relayMembers: [{ pubkey: fixtureUserPubkey, role: "owner" }],
     relaySelf: fixtureRelaySelf,
   };
+  await resetReferencePersistence(page);
   await installMockBridge(page, mockBridge, {
     ...mapShellOptions,
     ...(fixtureIdentity ? { identity: fixtureIdentity } : {}),

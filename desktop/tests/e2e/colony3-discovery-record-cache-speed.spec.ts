@@ -13,6 +13,7 @@ const CAMPAIGN_PROSPECT_COUNT = 2_000;
 const REFERENCE_PROSPECT_COUNT = 6_500;
 const PROSPECT_PAGE_SIZE = 500;
 const MOCK_BUSINESS_RECORD_RTT_MS = 400;
+const COLD_LOAD_TIMEOUT_MS = 30_000;
 const CAMPAIGN_SEARCH_RENDER_BUDGET_MS = 100;
 const CACHED_CAMPAIGN_OPEN_BUDGET_MS = 1_000;
 const SNAPSHOT_RESTART_BUDGET_MS = 1_000;
@@ -155,9 +156,15 @@ async function installCampaignFixture(page: Page) {
   await expect(page.getByTestId("map-shell-bar")).toBeVisible({
     timeout: 15_000,
   });
-  await expect(page.getByTestId("w10-campaign-page")).toBeVisible();
+  // The cold load is deliberately slow (15 history requests at 400 ms each,
+  // about 7 s). Give it its own budget so the result does not depend on the
+  // project's default expect timeout (5 s in essential, 15 s in integration).
+  await expect(page.getByTestId("w10-campaign-page")).toBeVisible({
+    timeout: COLD_LOAD_TIMEOUT_MS,
+  });
   await expect(page.locator(".c3l-match-count")).toHaveText(
     `${CAMPAIGN_PROSPECT_COUNT} of ${CAMPAIGN_PROSPECT_COUNT} match`,
+    { timeout: COLD_LOAD_TIMEOUT_MS },
   );
   return {
     campaignProspectIds,
