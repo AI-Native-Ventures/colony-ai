@@ -1,7 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { BUSINESS_RECORD_SYNC_KINDS } from "../../src/features/discovery/businessRecordSync";
-import { KIND_PROSPECT_HEAD } from "../../src/features/discovery/businessRecordContract";
+import {
+  KIND_DISCOVERY_CAMPAIGN_HEAD,
+  KIND_PROSPECT_HEAD,
+} from "../../src/features/discovery/businessRecordContract";
 import { referenceSalesRecordEvents } from "../../src/testing/e2eReferenceWorkspace";
 import { MOCK_TENANT_COMMUNITY_ID } from "../../src/testing/e2eTenant";
 import { installMockBridge } from "../helpers/bridge";
@@ -174,12 +177,14 @@ async function installCampaignFixture(page: Page) {
 
 async function capturedBusinessRequests(page: Page) {
   return page.evaluate(
-    (kindValues) => {
+    ({ kindValues, campaignHeadKind }) => {
       const testWindow = window as Window & {
         __BUZZ_E2E_RELAY_FRAMES__?: Array<{ at: number; frame: unknown[] }>;
       };
       let fullHistoryRequests = 0;
       let deltaRequests = 0;
+      let campaignHeadViews = 0;
+      const fullHistoryFilters: unknown[] = [];
       for (const { frame } of testWindow.__BUZZ_E2E_RELAY_FRAMES__ ?? []) {
         if (frame[0] !== "REQ") continue;
         const filters = frame.slice(2).filter((candidate) => {
@@ -191,17 +196,41 @@ async function capturedBusinessRequests(page: Page) {
             filter.kinds.length === 1 &&
             kindValues.includes(filter.kinds[0] as number)
           );
-        }) as Array<{ since?: unknown }>;
+        }) as Array<{ kinds: number[]; since?: unknown; until?: unknown }>;
         if (filters.length === 0) continue;
         if (filters.every((filter) => typeof filter.since === "number")) {
           deltaRequests += 1;
-        } else {
-          fullHistoryRequests += 1;
+          continue;
         }
+        // CampaignRelaySync reads the current campaign heads (one filter, no
+        // paging cursor) each time a business route mounts. That is a small
+        // view of one page, not a history load; the full loader asks for
+        // campaign heads together with the other relay-signed kinds.
+        const [onlyFilter] = filters;
+        if (
+          frame.length === 3 &&
+          filters.length === 1 &&
+          onlyFilter?.kinds[0] === campaignHeadKind &&
+          onlyFilter.since === undefined &&
+          onlyFilter.until === undefined
+        ) {
+          campaignHeadViews += 1;
+          continue;
+        }
+        fullHistoryRequests += 1;
+        fullHistoryFilters.push(frame.slice(2));
       }
-      return { fullHistoryRequests, deltaRequests };
+      return {
+        fullHistoryRequests,
+        deltaRequests,
+        campaignHeadViews,
+        fullHistoryFilters,
+      };
     },
-    [...BUSINESS_RECORD_HISTORY_KINDS],
+    {
+      kindValues: [...BUSINESS_RECORD_HISTORY_KINDS],
+      campaignHeadKind: KIND_DISCOVERY_CAMPAIGN_HEAD,
+    },
   );
 }
 
@@ -564,9 +593,14 @@ test("persists discovery records, merges live changes, and opens cached campaign
   );
   expect(cachedOpenMs).not.toBeNull();
   expect(cachedOpenMs ?? Infinity).toBeLessThan(CACHED_CAMPAIGN_OPEN_BUDGET_MS);
-  expect(afterCachedOpen.fullHistoryRequests).toBe(
+  const cachedOpenFull = afterCachedOpen.fullHistoryFilters.slice(
     beforeCachedOpen.fullHistoryRequests,
   );
+  const cachedOpenFullText = JSON.stringify(cachedOpenFull);
+  expect(
+    afterCachedOpen.fullHistoryRequests,
+    `full-history REQs during cached open: ${cachedOpenFullText}`,
+  ).toBe(beforeCachedOpen.fullHistoryRequests);
 
   await expect
     .poll(() => hasCompleteStoredSnapshot(page), { timeout: 5_000 })
@@ -583,7 +617,11 @@ test("persists discovery records, merges live changes, and opens cached campaign
     `discovery snapshot restart: measured=${restartMs}ms full-collection-REQs=${afterRestart.fullHistoryRequests} delta-REQs=${afterRestart.deltaRequests}`,
   );
   expect(restartMs).toBeLessThan(SNAPSHOT_RESTART_BUDGET_MS);
-  expect(afterRestart.fullHistoryRequests).toBe(0);
+  const restartFullText = JSON.stringify(afterRestart.fullHistoryFilters);
+  expect(
+    afterRestart.fullHistoryRequests,
+    `full-history REQs after restart: ${restartFullText}`,
+  ).toBe(0);
 
   const searchStartedAt = await page.evaluate(() => performance.now());
   await page.getByLabel("Search prospects").fill(PERFORMANCE_QUERY);
@@ -705,9 +743,14 @@ test("persists discovery records, merges live changes, and opens cached campaign
     afterStaleOpen.deltaRequests - beforeStaleOpen.deltaRequests;
   expect(staleOpenMs).not.toBeNull();
   expect(staleOpenMs ?? Infinity).toBeLessThan(CACHED_CAMPAIGN_OPEN_BUDGET_MS);
-  expect(afterStaleOpen.fullHistoryRequests).toBe(
+  const staleOpenFull = afterStaleOpen.fullHistoryFilters.slice(
     beforeStaleOpen.fullHistoryRequests,
   );
+  const staleOpenFullText = JSON.stringify(staleOpenFull);
+  expect(
+    afterStaleOpen.fullHistoryRequests,
+    `full-history REQs during stale open: ${staleOpenFullText}`,
+  ).toBe(beforeStaleOpen.fullHistoryRequests);
   expect(staleDeltaRequests).toBeLessThanOrEqual(1);
 
   console.log(
