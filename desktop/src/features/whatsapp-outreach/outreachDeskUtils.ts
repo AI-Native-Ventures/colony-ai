@@ -1,4 +1,5 @@
 import type { BusinessRecords } from "@/features/discovery/businessRecordRelay";
+import { businessProspectIndex } from "@/features/discovery/businessRecordIndexes";
 import type { CustomerRecordView } from "@/features/cofounder/customerRecords";
 import {
   formatWhatsAppNumber,
@@ -20,39 +21,14 @@ export type OutreachContactIdentity = Readonly<{
   isLinked: boolean;
 }>;
 
-type ProspectEntry = BusinessRecords["prospects"][number];
-
-const prospectIndexes = new WeakMap<
-  BusinessRecords,
-  Map<string, ProspectEntry>
->();
-
-/**
- * The prospects by id, built once per set of records. The first prospect with an id wins, as a
- * linear search would. A Pipeline resolves a business for every contact it holds, so a search
- * per contact is thousands of contacts times thousands of prospects on every draw.
- */
-function prospectIndex(records: BusinessRecords): Map<string, ProspectEntry> {
-  let index = prospectIndexes.get(records);
-  if (!index) {
-    index = new Map();
-    for (const entry of records.prospects) {
-      if (!index.has(entry.record.prospectId)) {
-        index.set(entry.record.prospectId, entry);
-      }
-    }
-    prospectIndexes.set(records, index);
-  }
-  return index;
-}
-
 export function resolveOutreachContactIdentity(
   contact: WhatsAppContact,
   businessRecords: BusinessRecords | null | undefined,
 ): OutreachContactIdentity {
   const lead =
     contact.leadId && businessRecords
-      ? prospectIndex(businessRecords).get(contact.leadId)?.record.prospect
+      ? businessProspectIndex(businessRecords).get(contact.leadId)?.record
+          .prospect
       : undefined;
   const rawLinkedBusinessName =
     lead?.party.displayName ?? (contact.leadId ? contact.businessName : null);

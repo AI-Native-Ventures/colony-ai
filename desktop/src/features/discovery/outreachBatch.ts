@@ -2,6 +2,7 @@ import type {
   WhatsAppContact,
   WhatsAppTemplate,
 } from "@/features/whatsapp-outreach/whatsappOutreachModels";
+import { buildWhatsAppContactIndexes } from "@/features/whatsapp-outreach/whatsappContactIndexes";
 import {
   outreachNotContactedReason,
   type OutreachFitScore,
@@ -89,8 +90,9 @@ export function buildOutreachBatchPlan(input: {
   const seenNumbers = new Set<string>();
   const rows: OutreachBatchContent["rows"] = [];
   const notContacted: OutreachBatchPlan["notContacted"] = [];
+  const contactsByLeadId = buildWhatsAppContactIndexes(input.contacts).byLeadId;
   for (const lead of input.leads) {
-    const contact = input.contacts.find((item) => item.leadId === lead.leadId);
+    const contact = contactsByLeadId.get(lead.leadId) ?? null;
     const targetPhone =
       lead.whatsappPhone?.trim() || lead.phone?.trim() || contact?.e164 || "";
     if (lead.fit !== undefined) {

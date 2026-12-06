@@ -32,7 +32,9 @@ export function CampaignRelaySync({ context }: { context: LeadContext }) {
   const mounted = React.useRef(false);
   const generation = React.useRef(0);
   const refreshRef = React.useRef(context.refresh);
+  const refreshFullRef = React.useRef(context.refreshFull);
   refreshRef.current = context.refresh;
+  refreshFullRef.current = context.refreshFull;
   React.useEffect(() => {
     mounted.current = true;
     return () => {
@@ -275,7 +277,7 @@ export function CampaignRelaySync({ context }: { context: LeadContext }) {
       <button
         disabled={pending}
         onClick={() => {
-          void refreshRef
+          void refreshFullRef
             .current()
             .catch((refreshError: unknown) => {
               setError(errorMessage(refreshError));

@@ -1605,7 +1605,7 @@ export function referenceSalesRecordEvents(
     outreachReady?: boolean;
     leadCount?: number;
     missingLeadFields?: boolean;
-    /** Use the configured relay identity for relay-owned campaign and list heads. */
+    /** Use the configured relay identity for relay-owned business heads. */
     relaySelfPubkey?: string;
   } = {},
 ): RelayEvent[] {
@@ -1629,7 +1629,7 @@ export function referenceSalesRecordEvents(
   events.push(
     referenceW10Event(
       1001,
-      selfPubkey,
+      relaySelfPubkey,
       now - 4_000,
       KIND_SERVICE_HEAD,
       channelId,
@@ -1663,7 +1663,7 @@ export function referenceSalesRecordEvents(
             )
           : REFERENCE_LEADS;
   const requestedLeadCount = Number.isInteger(options.leadCount)
-    ? Math.min(2_500, Math.max(sourceLeadSeeds.length, options.leadCount ?? 0))
+    ? Math.min(10_000, Math.max(sourceLeadSeeds.length, options.leadCount ?? 0))
     : sourceLeadSeeds.length;
   const createdProspectIds: string[] = [];
   Array.from(
@@ -1809,7 +1809,7 @@ export function referenceSalesRecordEvents(
     events.push(
       referenceW10Event(
         eventId,
-        selfPubkey,
+        relaySelfPubkey,
         now - (requestedLeadCount - index),
         KIND_PROSPECT_HEAD,
         channelId,
@@ -2162,7 +2162,7 @@ export function referenceSalesRecordEvents(
     ),
     referenceW10Event(
       1202,
-      selfPubkey,
+      relaySelfPubkey,
       now - 1_900,
       KIND_PROPOSAL_HEAD,
       channelId,

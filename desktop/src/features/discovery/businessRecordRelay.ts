@@ -41,12 +41,22 @@ import {
   type QualifyObservationHeadView,
 } from "./qualifyRecords";
 import { pickSalesStream } from "./salesChannel";
+import {
+  assertCompleteDeltaPage,
+  buildBusinessRecordDeltaFilters,
+  createBusinessRecordSyncState,
+  IncompleteBusinessRecordDeltaError,
+  mergeBusinessRecordEvents,
+  type BusinessRecordSyncState,
+} from "./businessRecordSync";
 
 export type BusinessRole = "owner" | "admin" | "member" | "guest" | "bot";
 
 export type BusinessRecords = {
   channelId: string;
   role: BusinessRole | null;
+  /** Cursors and record timestamps used for bounded incremental refreshes. */
+  sync: BusinessRecordSyncState;
   /** Kinds stopped at the bounded page ceiling. */
   truncated: BusinessRecordTruncation;
   /** Unique relay events loaded for each record kind before parsing heads. */
@@ -60,7 +70,9 @@ export type BusinessRecords = {
     version: ProposalVersion | null;
     versionEventId: string | null;
     acceptance: ProposalAcceptance | null;
+    acceptanceEventId: string | null;
     receipt: ProposalConversionReceipt | null;
+    receiptEventId: string | null;
     dTag: string;
   }>;
   outreachLists: OutreachListHeadView[];
@@ -267,6 +279,7 @@ function recordPageFilter(
   channelId: string,
   input: RecordPageInput,
   until: number | undefined,
+  since?: number,
 ): RelaySubscriptionFilter {
   return {
     kinds: [input.kind],
@@ -274,6 +287,7 @@ function recordPageFilter(
     "#h": [channelId],
     ...(input.authors ? { authors: input.authors } : {}),
     ...(until === undefined ? {} : { until }),
+    ...(since === undefined ? {} : { since }),
   };
 }
 
@@ -376,6 +390,7 @@ export async function loadBusinessRecords(
   const getChannelMembersForLoad =
     inputDependencies.getChannelMembers ?? getChannelMembers;
   const getRelaySelfForLoad = inputDependencies.getRelaySelf ?? getRelaySelf;
+  const loadStartedAt = Math.floor(Date.now() / 1_000);
   const primaryRecordInputs: readonly RecordPageInput[] = [
     { kind: KIND_SERVICE_HEAD },
     { kind: KIND_PROSPECT_HEAD },
@@ -504,16 +519,18 @@ export async function loadBusinessRecords(
     (member) =>
       member.pubkey.toLocaleLowerCase() === currentPubkey.toLocaleLowerCase(),
   )?.role as BusinessRole | undefined;
-  const services = latestByDTag<ServiceHead>(serviceEvents, (event) =>
+  const serviceHeads = latestByDTag<ServiceHead>(serviceEvents, (event) =>
     tryParseContent<ServiceHead>(event),
-  ).map(({ event, record, dTag }) => ({
+  );
+  const services = serviceHeads.map(({ event, record, dTag }) => ({
     eventId: event.id,
     record,
     dTag,
   }));
-  const prospects = latestByDTag<ProspectHead>(prospectEvents, (event) =>
+  const prospectHeads = latestByDTag<ProspectHead>(prospectEvents, (event) =>
     tryParseContent<ProspectHead>(event),
-  ).map(({ event, record, dTag }) => ({
+  );
+  const prospects = prospectHeads.map(({ event, record, dTag }) => ({
     eventId: event.id,
     record,
     dTag,
@@ -522,11 +539,12 @@ export async function loadBusinessRecords(
     proposalHeadEvents,
     (event) => tryParseContent<ProposalHead>(event),
   );
+  const versionRows = proposalVersionEvents.flatMap((event) => {
+    const record = tryParseContent<ProposalVersion>(event);
+    return record ? [{ event, record }] : [];
+  });
   const versionsById = new Map(
-    proposalVersionEvents.map((event) => [
-      event.id,
-      tryParseContent<ProposalVersion>(event),
-    ]),
+    versionRows.map(({ event, record }) => [event.id, record]),
   );
   const acceptances = latestByDTag<ProposalAcceptance>(
     acceptanceEvents,
@@ -538,70 +556,103 @@ export async function loadBusinessRecords(
   );
   const proposals = proposalHeads.map(({ event, record, dTag }) => {
     const version = versionsById.get(record.currentVersionEventId) ?? null;
-    const versions = proposalVersionEvents
-      .flatMap((versionEvent) => {
-        const parsed = tryParseContent<ProposalVersion>(versionEvent);
-        return parsed?.proposalId === record.proposalId
+    const versions = versionRows
+      .flatMap(({ event: versionEvent, record: parsed }) => {
+        return parsed.proposalId === record.proposalId
           ? [{ eventId: versionEvent.id, record: parsed }]
           : [];
       })
       .sort((left, right) => left.record.revision - right.record.revision);
-    const acceptance =
+    const acceptanceSource =
       acceptances.find(
         (candidate) =>
           candidate.record.proposalId === record.proposalId &&
           candidate.record.proposalVersionEventId ===
             record.currentVersionEventId,
-      )?.record ?? null;
-    const receipt =
+      ) ?? null;
+    const receiptSource =
       receipts.find(
         (candidate) =>
           candidate.record.proposalId === record.proposalId &&
           candidate.record.proposalVersionEventId ===
             record.currentVersionEventId,
-      )?.record ?? null;
+      ) ?? null;
     return {
       eventId: event.id,
       head: record,
       versions,
       version,
       versionEventId: version ? record.currentVersionEventId : null,
-      acceptance,
-      receipt,
+      acceptance: acceptanceSource?.record ?? null,
+      acceptanceEventId: acceptanceSource?.event.id ?? null,
+      receipt: receiptSource?.record ?? null,
+      receiptEventId: receiptSource?.event.id ?? null,
       dTag,
     };
   });
-  const outreachLists = latestByDTag<OutreachListHead>(
+  const outreachListHeads = latestByDTag<OutreachListHead>(
     outreachListEvents,
     (event) =>
       parseOutreachListHead(event, communityId, channelId)?.record ?? null,
-  ).map(({ event, record, dTag }) => ({
+  );
+  const outreachLists = outreachListHeads.map(({ event, record, dTag }) => ({
     eventId: event.id,
     dTag,
     record,
   }));
-  const discoveryCampaigns = latestByDTag<DiscoveryCampaignHead>(
+  const campaignHeads = latestByDTag<DiscoveryCampaignHead>(
     discoveryCampaignEvents,
     (event) =>
       parseDiscoveryCampaignHead(event, communityId, channelId)?.record ?? null,
-  ).map(({ event, record, dTag }) => ({
+  );
+  const discoveryCampaigns = campaignHeads.map(({ event, record, dTag }) => ({
     eventId: event.id,
     dTag,
     record,
   }));
-  const qualificationObservations = latestByDTag<QualifyObservationHead>(
+  const qualificationHeads = latestByDTag<QualifyObservationHead>(
     qualificationEvents,
     (event) =>
       parseQualifyObservationHead(event, communityId, channelId)?.record ??
       null,
-  ).map(({ event, record, dTag }) => ({
-    eventId: event.id,
-    dTag,
-    record,
-  }));
+  );
+  const qualificationObservations = qualificationHeads.map(
+    ({ event, record, dTag }) => ({
+      eventId: event.id,
+      dTag,
+      record,
+    }),
+  );
+  const retainedEvents = [
+    ...serviceHeads.map(({ event }) => event),
+    ...prospectHeads.map(({ event }) => event),
+    ...proposalHeads.map(({ event }) => event),
+    ...versionRows.map(({ event }) => event),
+    ...acceptances.map(({ event }) => event),
+    ...receipts.map(({ event }) => event),
+    ...outreachListHeads.map(({ event }) => event),
+    ...campaignHeads.map(({ event }) => event),
+    ...qualificationHeads.map(({ event }) => event),
+  ];
+  const sync = createBusinessRecordSyncState(
+    loadStartedAt,
+    [
+      { kind: KIND_SERVICE_HEAD, events: serviceEvents },
+      { kind: KIND_PROSPECT_HEAD, events: prospectEvents },
+      { kind: KIND_PROPOSAL_HEAD, events: proposalHeadEvents },
+      { kind: KIND_PROPOSAL_VERSION, events: proposalVersionEvents },
+      { kind: KIND_PROPOSAL_ACCEPTANCE, events: acceptanceEvents },
+      { kind: KIND_PROPOSAL_CONVERSION_RECEIPT, events: receiptEvents },
+      { kind: KIND_OUTREACH_LIST_HEAD, events: outreachListEvents },
+      { kind: KIND_DISCOVERY_CAMPAIGN_HEAD, events: discoveryCampaignEvents },
+      { kind: KIND_QUALIFY_OBSERVATION_HEAD, events: qualificationEvents },
+    ],
+    retainedEvents,
+  );
   return {
     channelId,
     role: role ?? null,
+    sync,
     truncated: truncation(pagedRecords),
     loaded: loadCounts(pagedRecords),
     services,
@@ -611,6 +662,55 @@ export async function loadBusinessRecords(
     discoveryCampaigns,
     qualificationObservations,
   };
+}
+
+/** Fetch one bounded, since-filtered page for every business-record kind. */
+export async function loadBusinessRecordDeltas(
+  current: BusinessRecords,
+  communityId: TenantCommunityId,
+  inputDependencies: BusinessRecordLoadDependencies = {},
+): Promise<BusinessRecords> {
+  const fetchEvents =
+    inputDependencies.fetchEvents ?? relayClient.fetchEvents.bind(relayClient);
+  const dependencies: RecordPageDependencies = {
+    fetchEvents,
+    fetchEventsForFilters:
+      inputDependencies.fetchEventsForFilters ??
+      (inputDependencies.fetchEvents
+        ? async (filters) => {
+            const pages = await Promise.all(
+              filters.map((filter) => fetchEvents(filter)),
+            );
+            return pages.flat();
+          }
+        : relayClient.fetchEventsForFilters.bind(relayClient)),
+    sleep: inputDependencies.sleep ?? abortableSleep,
+    signal: inputDependencies.signal,
+  };
+  const getRelaySelfForLoad = inputDependencies.getRelaySelf ?? getRelaySelf;
+  throwIfAborted(dependencies.signal);
+  const relaySelf = await getRelaySelfForLoad();
+  if (!relaySelf) {
+    throw new Error("This relay does not advertise a signing identity.");
+  }
+  const filters = buildBusinessRecordDeltaFilters(
+    current.channelId,
+    relaySelf,
+    current.sync,
+    BUSINESS_RECORD_PAGE_SIZE,
+  );
+  const events = await fetchRecordPageBatch(filters, dependencies);
+  assertCompleteDeltaPage(events, filters);
+  const merged = mergeBusinessRecordEvents(current, events, {
+    communityId,
+    relaySelf,
+  });
+  if (merged.requiresFullReload) {
+    throw new IncompleteBusinessRecordDeltaError(
+      "Business-record delta events could not be safely merged.",
+    );
+  }
+  return merged.records;
 }
 
 /** Fresh relay view used to make campaign backfill retries idempotent. */
